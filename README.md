@@ -109,6 +109,21 @@ Office                         ← top-level policy: Microsoft 365, 7-Zip
 - **Drag and drop**: drag computers, policies and folders anywhere. A policy stays a policy and a folder stays a folder wherever you drop it. Drop on empty space to move something to the top level.
 - **Right-click** a folder or policy for *New policy here*, *New sub-folder here*, *Rename*, *Move to top level* and *Delete*. Deleting moves its computers to *Unassigned*. Installed software is never removed.
 - **Apply changes**: edits are staged until you click *Apply changes*. A green confirmation appears next to the button, and agents pick up their new software at their next check-in.
+- **Unique names and IDs**: every policy and folder gets its own identifier (e.g. `POL-7K3M9Q`, `FLD-2H8D4X`). Policy names must be unique, and folders in the same place can't share a name.
+- **The sidebar** mirrors the tree, including changes you haven't applied yet. Click any folder or policy there to open it.
+
+### Updates and patching
+
+Policies handle installs **and** updates for their software.
+
+- **Detecting updates**: agents report the versions they have and the updates available. The **Updates** button on the Policies page (and the Dashboard) lists every update found for policy software, per policy, with the computers affected.
+- **Update mode (per policy)**:
+  - *Automatic*: agents install updates as soon as they find them.
+  - *Manual*: updates are installed only when you deploy them. Use this for production and keep a pilot or test policy on *Automatic*, or deploy to it first.
+- **Deploying**: deploy one update, everything for one policy (*Deploy updates* in the policy), or everything for all policies. Agents install it at their next check-in and the console shows the new version once their inventory refreshes.
+- **Hold updates**: tick *Hold updates* next to an app in a policy (or *Hold selected* in the Updates list) to stop it being updated, for example when a recent update has a bug. Held apps are skipped by automatic and deployed updates until you untick them.
+- **Removing software uninstalls it**: when you remove an app from a policy and apply, it is uninstalled from the computers that got it from that policy, unless they also get it from another policy or individually. This also lets you back out a bad update: remove the app, then add it back with a pinned version.
+- Every update, hold and uninstall is recorded in the server's activity log and in each computer's history.
 
 Policies from earlier versions are converted automatically: top-level policies stay policies, folders with software become policies that inherit, and empty folders stay folders.
 
@@ -147,6 +162,10 @@ The server's URL and fingerprint, and ready-to-copy commands, are on the server 
 | Remote deploy | Needs `ADMIN$` (File & Printer Sharing) and remote Service Control Manager access. For local accounts on workgroup PCs, UAC remote restrictions apply (use the built-in Administrator or `LocalAccountTokenFilterPolicy`). |
 
 Data locations: `%ProgramData%\SoftwareCentre` (machine: server state, agent config, logs, managed list) and `%LocalAppData%\SoftwareCentre` (per-user settings, audit log, managed list). Services run from `%ProgramFiles%\SoftwareCentre\SoftwareCentre.exe`, which the app copies there itself.
+
+## Appearance
+
+Choose **Light** or **Dark** under *Settings → Preferences → Appearance*, or use the quick switch at the bottom of the sidebar card. The Windows title bar follows the theme.
 
 ## Branding
 

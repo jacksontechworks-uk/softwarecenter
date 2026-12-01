@@ -1,3 +1,22 @@
+## Software Centre 1.0.4
+
+### Policy updates and patching
+- **Updates for policy software**: agents report available updates, and the new **Updates** view on the Policies page lists them per policy with the computers affected. They also appear on the **Dashboard**. Click a policy name to open it.
+- **Deploy updates** to one policy, to all policies, or select individual updates. This lets you test in a pilot or dev policy before rolling out to production.
+- **Update mode per policy**: *Automatic* (agents update as soon as they find an update) or *Manual* (updates install only when you deploy them).
+- **Hold updates**: stop specific apps being updated (for example after a bad update) from the policy's software list or the Updates view.
+- **Removing an app from a policy now uninstalls it** from the computers that got it from that policy, unless they still get it from somewhere else.
+- Updates, holds and uninstalls are written to the server activity log and to each computer's history.
+
+### Policies
+- Every policy and folder has a **unique identifier** (`POL-…` / `FLD-…`), shown in the editor and the Updates list.
+- **Duplicate names are blocked**: policy names are unique, and folders in the same place can't share a name. Imports rename clashes automatically.
+- **Sidebar policy tree fixed**: it shows folders, sub-folders and policies exactly as on the Policies page (including unapplied changes), and clicking an entry opens it.
+
+### Console
+- **Dark mode**: choose it under *Settings → Preferences → Appearance*, or use the quick switch in the sidebar card.
+- The server card in the sidebar shows the number of **connected** (green) and **disconnected** (red) agents instead of listing names. Hover for details and click to open Computers.
+
 ## Software Centre 1.0.3
 
 ### New policy layout

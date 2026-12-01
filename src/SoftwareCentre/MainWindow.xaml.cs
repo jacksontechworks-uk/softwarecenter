@@ -308,6 +308,12 @@ public partial class MainWindow : Window
             var args = new System.Windows.Input.MouseWheelEventArgs(e.MouseDevice, e.Timestamp, e.Delta) { RoutedEvent = UIElement.MouseWheelEvent, Source = _policyNavTree };
             (_policyNavTree.Parent as UIElement)?.RaiseEvent(args);
         };
+        _policyNavTree.SelectedItemChanged += (_, e) =>
+        {
+            if (_policyNavSyncing || e.NewValue is not TreeViewItem { Tag: string id }) return;
+            PoliciesPage.RequestSelect(id);
+            Navigate("policies");
+        };
         NavPanel.Children.Add(_policyNavTree);
         ServerContext.Changed += () => Dispatcher.BeginInvoke(() => { if (PoliciesPage.StagedNodes == null) RebuildPolicyNav(ServerContext.Snapshot?.Policies, null); });
         PoliciesPage.TreeShown += (nodes, selected) => Dispatcher.BeginInvoke(() => RebuildPolicyNav(nodes, selected));
