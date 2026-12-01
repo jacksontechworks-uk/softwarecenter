@@ -18,6 +18,7 @@ public sealed class AgentConfig
     public string? Token { get; set; }
     public string? Code { get; set; }
     public string? ReplaceCode { get; set; }
+    public string? JoinKey { get; set; }
 
     static string FilePath => Path.Combine(AppPaths.AgentData, "agent.json");
 
@@ -30,6 +31,8 @@ public sealed class AgentConfig
         var (url, thumb, enrol) = ReadRegistry();
         var replace = ReadRegistryValue("ReplaceCode");
         if (!string.IsNullOrWhiteSpace(replace) && !cfg.IsRegistered) cfg.ReplaceCode = replace;
+        var join = ReadRegistryValue("JoinKey");
+        if (!string.IsNullOrWhiteSpace(join)) cfg.JoinKey = join;
         if (!string.IsNullOrWhiteSpace(url))
         {
             var normalised = ServerCertificate.NormaliseServerUrl(url);
@@ -73,9 +76,11 @@ public sealed class AgentConfig
         catch { return null; }
     }
 
-    public static void WriteRegistry(string serverUrl, string thumbprint, string? enrolmentToken, string? replaceCode = null)
+    public static void WriteRegistry(string serverUrl, string thumbprint, string? enrolmentToken, string? replaceCode = null, string? joinKey = null)
     {
         using var k = Registry.LocalMachine.CreateSubKey(AppPaths.AgentRegistryKey);
+        if (string.IsNullOrWhiteSpace(joinKey)) k.DeleteValue("JoinKey", false);
+        else k.SetValue("JoinKey", joinKey.Trim());
         if (string.IsNullOrWhiteSpace(replaceCode)) k.DeleteValue("ReplaceCode", false);
         else k.SetValue("ReplaceCode", replaceCode.Trim().ToUpperInvariant());
         k.SetValue("ServerUrl", serverUrl);
@@ -92,6 +97,7 @@ public sealed class AgentConfig
             using var k = Registry.LocalMachine.OpenSubKey(AppPaths.AgentRegistryKey, true);
             k?.DeleteValue("EnrolmentToken", false);
             k?.DeleteValue("ReplaceCode", false);
+            k?.DeleteValue("JoinKey", false);
         }
         catch { }
     }

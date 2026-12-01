@@ -54,13 +54,21 @@ public static class TrayApp
 
         async Task PollAsync()
         {
+            var serverRole = ServiceControl.IsInstalled(AppPaths.ServerServiceName);
             var resp = await AgentPipe.StatusAsync();
             var s = resp?.Status;
+            if (s == null && serverRole)
+            {
+                var running = ServiceControl.Query(AppPaths.ServerServiceName) == ServiceState.Running;
+                status.Text = running ? "Management server running" : "Management server service stopped";
+                tray.Text = Trim($"{brand.ShortName}: {status.Text}");
+                return;
+            }
             if (s == null)
             {
                 status.Text = "Agent service not running";
                 tray.Text = Trim($"{brand.ShortName}: agent not running");
-                if (!ServiceControl.IsInstalled(AppPaths.AgentServiceName) && ++missingServiceChecks >= 2)
+                if (!ServiceControl.IsInstalled(AppPaths.AgentServiceName) && !serverRole && ++missingServiceChecks >= 2)
                 {
                     tray.Visible = false;
                     System.Windows.Forms.Application.Exit();
@@ -73,10 +81,10 @@ public static class TrayApp
             {
                 ClientStatus.Approved when !s.ServerReachable => "Cannot reach the management server",
                 ClientStatus.Approved when s.Busy => $"Installing: {s.CurrentActivity}",
-                ClientStatus.Approved => "Connected — managed by your organisation",
+                ClientStatus.Approved => $"Managed by {s.ServerName ?? "your organisation"}",
                 ClientStatus.Pending => "Waiting for administrator approval",
                 ClientStatus.Rejected => "Rejected by administrator",
-                _ => "Connecting…",
+                _ => s.LastError ?? "Connecting…",
             };
             status.Text = string.IsNullOrEmpty(s.AgentCode) ? text : $"{text} ({s.AgentCode})";
             tray.Text = Trim($"{brand.ShortName}: {text}");
@@ -112,9 +120,11 @@ public static class TrayApp
 
     static string Trim(string s) => s.Length > 63 ? s[..60] + "…" : s;
 
+    /// <summary>Server: open the full console. Agent-only workstation: open the limited "managed by" window.</summary>
     static void Launch()
     {
-        try { Process.Start(new ProcessStartInfo(AppPaths.ExePath, "--client") { UseShellExecute = false }); }
+        var args = ServiceControl.IsInstalled(AppPaths.ServerServiceName) ? "" : "--managed";
+        try { Process.Start(new ProcessStartInfo(AppPaths.ExePath, args) { UseShellExecute = true }); }
         catch (Exception ex) { AuditLog.Error("Tray", $"Could not open Software Centre: {ex.Message}"); }
     }
 }

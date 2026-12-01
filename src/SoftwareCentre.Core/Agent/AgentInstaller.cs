@@ -9,6 +9,7 @@ public sealed class SetupBootstrap
     public string Thumbprint { get; set; } = "";
     public string? EnrolmentToken { get; set; }
     public string? ReplaceCode { get; set; }
+    public string? JoinKey { get; set; }
 }
 
 public sealed class SetupResult
@@ -25,12 +26,12 @@ public static class AgentInstaller
 
     public static bool IsInstalled => ServiceControl.IsInstalled(AppPaths.AgentServiceName);
 
-    public static async Task<SetupResult> InstallAsync(string serverUrl, string thumbprint, string? enrolmentToken, string? replaceCode = null)
+    public static async Task<SetupResult> InstallAsync(string serverUrl, string thumbprint, string? enrolmentToken, string? replaceCode = null, string? joinKey = null)
     {
         try
         {
             AuditLog.Info("Agent setup", $"Installing the agent and connecting it to {serverUrl}…");
-            AgentConfig.WriteRegistry(serverUrl, thumbprint, enrolmentToken, replaceCode);
+            AgentConfig.WriteRegistry(serverUrl, thumbprint, enrolmentToken, replaceCode, joinKey);
 
             await ServiceControl.StopAsync(AppPaths.AgentServiceName);
             var exe = SelfDeploy.EnsureInstalledCopy();
@@ -41,8 +42,7 @@ public static class AgentInstaller
                     $"\"{exe}\" --agent-service"))
                 return new SetupResult { Success = false, Message = "The agent service could not be created.", Hostname = Environment.MachineName };
 
-            using (var run = Registry.LocalMachine.CreateSubKey(RunKey))
-                run.SetValue(AppPaths.TrayRunValueName, $"\"{exe}\" --tray");
+            EnsureTrayAtLogon(exe);
 
             if (!await ServiceControl.StartAsync(AppPaths.AgentServiceName))
                 return new SetupResult { Success = false, Message = "The agent service was installed but did not start.", Hostname = Environment.MachineName };
@@ -57,13 +57,23 @@ public static class AgentInstaller
         }
     }
 
+    /// <summary>Starts the tray icon (by the clock) for every user at sign-in.</summary>
+    public static void EnsureTrayAtLogon(string exe)
+    {
+        using var run = Registry.LocalMachine.CreateSubKey(RunKey);
+        run.SetValue(AppPaths.TrayRunValueName, $"\"{exe}\" --tray");
+    }
+
     public static async Task UninstallAsync()
     {
         await ServiceControl.DeleteAsync(AppPaths.AgentServiceName);
         try
         {
-            using var run = Registry.LocalMachine.OpenSubKey(RunKey, true);
-            run?.DeleteValue(AppPaths.TrayRunValueName, false);
+            if (!ServiceControl.IsInstalled(AppPaths.ServerServiceName))
+            {
+                using var run = Registry.LocalMachine.OpenSubKey(RunKey, true);
+                run?.DeleteValue(AppPaths.TrayRunValueName, false);
+            }
             Registry.LocalMachine.DeleteSubKeyTree(AppPaths.AgentRegistryKey, false);
         }
         catch { }

@@ -51,6 +51,7 @@ public partial class DashboardPage : UserControl, IPage
 
         UrlRun.Text = $"https://{s.Info.ServerName}:{ServerHost.LoadConfig().Port}";
         ThumbRun.Text = ServerCertificate.Format(s.Info.Thumbprint);
+        JoinKeyText.Text = FormatKey(s.JoinKey);
 
         Deployments.ItemsSource = history.Take(200).Select(x => new Deployment(
             x.h.Timestamp.LocalDateTime.ToString("dd MMM HH:mm"), x.c.Hostname, string.IsNullOrEmpty(x.h.Name) ? x.h.Id : x.h.Name,
@@ -69,11 +70,24 @@ public partial class DashboardPage : UserControl, IPage
         Attention.ItemsSource = attention;
     }
 
+    public static string FormatKey(string key) => key.Length == 8 ? $"{key[..4]} {key[4..]}" : key;
+
     void CopyMsi_Click(object sender, RoutedEventArgs e)
     {
         var s = ServerContext.Snapshot;
         if (s == null) return;
-        Ui.CopyToClipboard($"msiexec /i SoftwareCentre-Agent.msi SERVERURL=https://{s.Info.ServerName}:{ServerHost.LoadConfig().Port} THUMBPRINT={s.Info.Thumbprint} /qn");
+        Ui.CopyToClipboard($"msiexec /i SoftwareCentre-Agent.msi SERVERURL=https://{s.Info.ServerName}:{ServerHost.LoadConfig().Port} THUMBPRINT={s.Info.Thumbprint} JOINKEY={s.JoinKey} /qn");
+    }
+
+    void CopyKey_Click(object sender, RoutedEventArgs e)
+    {
+        if (ServerContext.Snapshot is { } s) Ui.CopyToClipboard(s.JoinKey);
+    }
+
+    async void RegenerateKey_Click(object sender, RoutedEventArgs e)
+    {
+        if (!Ui.Confirm("New join key", "Create a new join key? The current key stops working for new computers. Computers that have already joined are not affected.", "Create new key")) return;
+        await ServerContext.RunAsync(async c => await c.RegenerateJoinKeyAsync());
     }
 
     void Detect_Click(object sender, RoutedEventArgs e) => MainWindow.Current?.Navigate("detect");

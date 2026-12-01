@@ -18,7 +18,9 @@ namespace SoftwareCentre;
 ///   --agent-service           Agent Windows service (LocalSystem)
 ///   --server-service          Management server Windows service (LocalSystem)
 ///   --setup-service           Temporary service used by remote agent deployment
-///   --install-agent --server URL --thumbprint HEX [--token T] [--replace SC-XXXX-XXXX]   Scripted agent install (elevated)
+///   --install-agent --server URL --thumbprint HEX --joinkey 12345678 [--replace SC-XXXX-XXXX]   Scripted agent install (elevated)
+///   --managed                 Agent-mode window ("This workstation is managed by …"); what the tray opens on clients
+///   --request                 Full self-service window on a managed client
 ///   --agent-replace           Internal: agent self-update (started by the agent service)
 ///   --uninstall-agent         Remove the agent (elevated)
 ///   --update-managed [--machine]   Update software installed by Software Centre (scheduled task)
@@ -84,8 +86,8 @@ public static class Program
                 if (!SystemInfo.IsElevated) { Console.WriteLine("Run this command from an elevated prompt."); return 5; }
                 var server = a.Value("--server");
                 var thumb = a.Value("--thumbprint");
-                if (string.IsNullOrWhiteSpace(server) || string.IsNullOrWhiteSpace(thumb)) { Console.WriteLine("Usage: SoftwareCentre.exe --install-agent --server https://SERVER:8531 --thumbprint <SHA256> [--token <enrolment token>]"); return 87; }
-                var r = AgentInstaller.InstallAsync(ServerCertificate.NormaliseServerUrl(server), thumb, a.Value("--token"), a.Value("--replace")).GetAwaiter().GetResult();
+                if (string.IsNullOrWhiteSpace(server) || string.IsNullOrWhiteSpace(thumb)) { Console.WriteLine("Usage: SoftwareCentre.exe --install-agent --server https://SERVER:8531 --thumbprint <SHA256> --joinkey <8-digit key> [--replace SC-XXXX-XXXX]"); return 87; }
+                var r = AgentInstaller.InstallAsync(ServerCertificate.NormaliseServerUrl(server), thumb, a.Value("--token"), a.Value("--replace"), a.Value("--joinkey")).GetAwaiter().GetResult();
                 return r.Success ? 0 : 1;
             }
 
@@ -147,12 +149,15 @@ public static class Program
             e.Handled = true;
         };
 
-        var mode = AppModeDetector.Detect(a.Has("--client"));
-        var window = new MainWindow(mode);
+        var mode = AppModeDetector.Detect(a.Has("--client") || a.Has("--managed") || a.Has("--request"));
+        // Agent mode shows only "This workstation is managed by …"; the full self-service window opens on request.
+        Window window = mode == AppMode.Client && !a.Has("--request") ? new ManagedWindow() : new MainWindow(mode);
         single.OnSignal(() => app.Dispatcher.Invoke(() =>
         {
-            if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
-            window.Activate();
+            var w = app.MainWindow ?? window;
+            if (w.WindowState == WindowState.Minimized) w.WindowState = WindowState.Normal;
+            w.Show();
+            w.Activate();
         }));
         return app.Run(window);
     }

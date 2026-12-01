@@ -5,7 +5,17 @@
         <StackPanel MaxWidth="900" HorizontalAlignment="Left" Margin="0,0,8,8">
             <Border Style="{StaticResource Card}" Margin="0,0,0,16">
                 <StackPanel>
+                    <TextBlock Text="Joining" Style="{StaticResource H2}" />
+                    <CheckBox x:Name="RequireJoinKey" Content="Computers must use this server's 8-digit join key to join (recommended)" Margin="0,4" />
+                    <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="24,0,0,0"
+                               Text="Computers that join with the key, or are pushed from Detection &amp; deploy, are approved straight away. If this is off, any agent pointed at this server can register and waits for approval under Computers." />
+                </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+                <StackPanel>
                     <TextBlock Text="Self-service requests" Style="{StaticResource H2}" />
+                    <CheckBox x:Name="AllowSelfService" Content="Let users request software from the agent window" Margin="0,0,0,10" />
                     <TextBlock Style="{StaticResource Muted}" Margin="0,0,0,12"
                                Text="What happens when a user opens Software Centre from the agent's tray icon and asks for software that isn't assigned to their computer." />
                     <RadioButton x:Name="RequireApproval" GroupName="ss" Margin="0,4">

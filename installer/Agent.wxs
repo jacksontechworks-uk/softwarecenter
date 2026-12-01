@@ -3,7 +3,7 @@
   For single-machine or third-party deployment (GPO, Intune, RMM, SCCM). It installs the same
   self-contained SoftwareCentre.exe and registers it as the "SoftwareCentreAgent" Windows service.
 
-    msiexec /i SoftwareCentre-Agent.msi SERVERURL=https://MGMT-SRV01:8531 THUMBPRINT=<SHA-256> /qn
+    msiexec /i SoftwareCentre-Agent.msi SERVERURL=https://MGMT-SRV01:8531 THUMBPRINT=<SHA-256> JOINKEY=12345678 /qn
     optional: ENROLMENTTOKEN=<token from the server> to auto-approve on registration
     optional: REPLACEID=SC-XXXX-XXXX when this computer replaces an old one (new hardware)
 
@@ -29,6 +29,7 @@
     <Property Id="THUMBPRINT" Secure="yes" />
     <Property Id="ENROLMENTTOKEN" Secure="yes" Hidden="yes" />
     <Property Id="REPLACEID" Secure="yes" />
+    <Property Id="JOINKEY" Secure="yes" Hidden="yes" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="SoftwareCentre">
@@ -64,6 +65,10 @@
           <RegistryValue Root="HKLM" Key="SOFTWARE\SoftwareCentre\Agent" Name="EnrolmentToken" Type="string" Value="[ENROLMENTTOKEN]" KeyPath="yes" />
         </Component>
 
+        <Component Id="AgentJoinKey" Guid="5DBE6F7A-8B9C-4D4E-8F5A-6B7C8D9E0F1A" Condition="JOINKEY">
+          <RegistryValue Root="HKLM" Key="SOFTWARE\SoftwareCentre\Agent" Name="JoinKey" Type="string" Value="[JOINKEY]" KeyPath="yes" />
+        </Component>
+
         <Component Id="AgentReplace" Guid="4CAD5E6F-7A8B-4C3D-9E4F-5A6B7C8D9E0F" Condition="REPLACEID">
           <RegistryValue Root="HKLM" Key="SOFTWARE\SoftwareCentre\Agent" Name="ReplaceCode" Type="string" Value="[REPLACEID]" KeyPath="yes" />
         </Component>
@@ -77,6 +82,7 @@
       <ComponentRef Id="AgentServerConfig" />
       <ComponentRef Id="AgentEnrolment" />
       <ComponentRef Id="AgentReplace" />
+      <ComponentRef Id="AgentJoinKey" />
     </Feature>
   </Package>
 </Wix>

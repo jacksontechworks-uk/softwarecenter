@@ -25,6 +25,7 @@ public static class ServerRoleInstaller
                 $"\"{exe}\" --server-service"))
             return false;
 
+        Agent.AgentInstaller.EnsureTrayAtLogon(exe);
         await ServiceControl.RemoveFirewallRuleAsync(FirewallRuleName);
         await ServiceControl.AddFirewallRuleAsync(FirewallRuleName, port);
         AuditLog.Info("Server role", $"Firewall rule added for TCP {port} (domain/private profiles).");

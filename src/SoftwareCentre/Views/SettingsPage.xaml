@@ -73,6 +73,77 @@
                 </StackPanel>
             </Border>
 
+            <!-- ============ Local repository (server) ============ -->
+            <Border x:Name="RepoCard" Style="{StaticResource Card}" Margin="0,0,0,16">
+                <StackPanel>
+                    <DockPanel>
+                        <Border x:Name="RepoBadge" DockPanel.Dock="Right" Style="{StaticResource Badge}">
+                            <TextBlock x:Name="RepoBadgeText" FontSize="11.5" FontWeight="SemiBold" />
+                        </Border>
+                        <TextBlock Text="Local software repository" Style="{StaticResource H2}" />
+                    </DockPanel>
+                    <TextBlock Style="{StaticResource Muted}" Margin="0,0,0,12"
+                               Text="Keep a copy of winget packages on this server so agents install and update from here instead of each downloading from the internet. The repository checks winget for new versions on a schedule. Chocolatey packages still come from their configured source." />
+
+                    <CheckBox x:Name="RepoEnabled" Content="Host a local winget repository on this server" Margin="0,2,0,8" FontWeight="SemiBold" />
+                    <RadioButton x:Name="RepoScopePolicies" GroupName="rs" Margin="20,2">
+                        <StackPanel>
+                            <TextBlock Text="Software used in policies and on managed computers (recommended)" />
+                            <TextBlock Style="{StaticResource Caption}" Text="Mirrors every winget package assigned in a policy or installed by an agent. It grows automatically as you add software." />
+                        </StackPanel>
+                    </RadioButton>
+                    <RadioButton x:Name="RepoScopeCatalogue" GroupName="rs" Margin="20,6,0,2">
+                        <StackPanel>
+                            <TextBlock Text="Entire winget catalogue (latest version of every package)" />
+                            <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" MaxWidth="760" HorizontalAlignment="Left"
+                                       Text="Thousands of packages, typically hundreds of GB or more. The size is measured first and checked against the free disk space before anything is downloaded. The first full download can take many hours." />
+                        </StackPanel>
+                    </RadioButton>
+
+                    <Grid Margin="0,12,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="190" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <TextBlock Text="Storage folder" Style="{StaticResource Muted}" VerticalAlignment="Center" />
+                        <TextBox x:Name="RepoPath" Grid.Column="1" Margin="0,4" />
+                        <Button Grid.Column="2" Content="Browse…" Click="RepoBrowse_Click" Margin="8,4,0,4" />
+                        <TextBlock Grid.Row="1" Text="Check for updates every" Style="{StaticResource Muted}" VerticalAlignment="Center" />
+                        <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal" Margin="0,4">
+                            <TextBox x:Name="RepoHours" Width="70" />
+                            <TextBlock Text="hours     ·     always keep free" Style="{StaticResource Muted}" VerticalAlignment="Center" Margin="8,0" />
+                            <TextBox x:Name="RepoReserve" Width="70" />
+                            <TextBlock Text="GB on the drive" Style="{StaticResource Muted}" VerticalAlignment="Center" Margin="8,0,0,0" />
+                        </StackPanel>
+                    </Grid>
+
+                    <TextBlock Text="Agents" FontWeight="SemiBold" Margin="0,14,0,4" />
+                    <CheckBox x:Name="RepoAgentsUse" Content="Agents install and update winget software from this server instead of the internet" Margin="0,2" />
+                    <CheckBox x:Name="RepoFallback" Content="If a package isn't in the repository yet, agents may download it from the internet" Margin="0,2" />
+
+                    <Border Background="{StaticResource SurfaceAltBrush}" CornerRadius="8" Padding="14,10" Margin="0,14,0,0">
+                        <StackPanel>
+                            <TextBlock x:Name="RepoStatusText" TextWrapping="Wrap" />
+                            <ProgressBar x:Name="RepoProgress" Height="4" Margin="0,8,0,0" Visibility="Collapsed" Background="#E5E9F0" />
+                            <TextBlock x:Name="RepoEstimateText" TextWrapping="Wrap" Margin="0,8,0,0" />
+                        </StackPanel>
+                    </Border>
+
+                    <WrapPanel Margin="0,12,0,0">
+                        <Button Content="Save repository settings" Style="{StaticResource PrimaryButton}" Click="RepoSave_Click" Margin="0,0,8,8" />
+                        <Button x:Name="RepoEstimateButton" Content="Estimate size &amp; check disk" Click="RepoEstimate_Click" Margin="0,0,8,8" />
+                        <Button x:Name="RepoSyncButton" Content="Download / update now" Click="RepoSync_Click" Margin="0,0,8,8" />
+                        <Button x:Name="RepoStopButton" Content="Stop" Style="{StaticResource DangerButton}" Click="RepoStop_Click" Margin="0,0,8,8" />
+                        <Button Content="Empty repository" Click="RepoClear_Click" Margin="0,0,8,8" />
+                    </WrapPanel>
+                </StackPanel>
+            </Border>
+
             <!-- ============ Package managers ============ -->
             <Border Style="{StaticResource Card}" Margin="0,0,0,16">
                 <StackPanel>

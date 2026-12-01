@@ -53,6 +53,8 @@ public sealed class RegisterRequest
 {
     public AgentIdentity Identity { get; set; } = new();
     public string? EnrolmentToken { get; set; }
+    /// <summary>8-digit join key generated on the server (Dashboard / Settings).</summary>
+    public string? JoinKey { get; set; }
     /// <summary>Identifier of an existing computer this one replaces (new hardware).</summary>
     public string? ReplaceCode { get; set; }
 }
@@ -65,6 +67,34 @@ public sealed class RegisterResponse
     public string Token { get; set; } = "";
     public ClientStatus Status { get; set; }
     public string? Message { get; set; }
+    /// <summary>True when the server refused to join this computer (missing/invalid join key).</summary>
+    public bool Refused { get; set; }
+}
+
+public sealed class JoinVerifyRequest
+{
+    public string Nonce { get; set; } = "";
+}
+
+public sealed class JoinVerifyResponse
+{
+    /// <summary>HMAC-SHA256(joinKey, nonce + ":" + certificate thumbprint). Proves the server knows the key the user typed.</summary>
+    public string Proof { get; set; } = "";
+    public string ServerName { get; set; } = "";
+}
+
+public sealed class RepoManifestResponse
+{
+    public string Id { get; set; } = "";
+    public string Version { get; set; } = "";
+    /// <summary>winget singleton manifest; "{{SERVER}}" placeholders are replaced by the agent with its server URL.</summary>
+    public string Manifest { get; set; } = "";
+}
+
+public sealed class RepoIndexEntry
+{
+    public string Id { get; set; } = "";
+    public string Version { get; set; } = "";
 }
 
 public sealed class AgentPolicy
@@ -77,6 +107,14 @@ public sealed class AgentPolicy
     public string? ChocolateySource { get; set; }
     public bool InstallChocolateyIfMissing { get; set; } = true;
     public bool InstallWingetIfMissing { get; set; } = true;
+    /// <summary>Computers can only join with the server's 8-digit join key (or a deployment token).</summary>
+    public bool RequireJoinKey { get; set; } = true;
+    /// <summary>Users may request software from the agent window (requests go to Review).</summary>
+    public bool AllowSelfService { get; set; } = true;
+    /// <summary>Agents install winget software from the server's local repository instead of the internet.</summary>
+    public bool UseServerRepository { get; set; }
+    /// <summary>If a package isn't in the server repository, fall back to the internet.</summary>
+    public bool RepositoryInternetFallback { get; set; } = true;
     public AgentUpdateMode AgentUpdateMode { get; set; } = AgentUpdateMode.Automatic;
     /// <summary>Hour of day (0–23, agent local time) for scheduled agent updates.</summary>
     public int AgentUpdateHour { get; set; } = 2;
@@ -115,6 +153,7 @@ public sealed class CheckInResponse
     public BrandingInfo? Branding { get; set; }
     public string? Code { get; set; }
     public string? PolicyPath { get; set; }
+    public string? ServerName { get; set; }
     /// <summary>The server's agent build; agents update to it according to the update mode.</summary>
     public AgentUpdateInfo? AgentUpdate { get; set; }
 }
@@ -194,6 +233,8 @@ public sealed class AgentStatus
     public string? AgentId { get; set; }
     public string? AgentCode { get; set; }
     public string? PolicyPath { get; set; }
+    public string? ServerName { get; set; }
+    public bool AllowSelfService { get; set; } = true;
     public ClientStatus? Status { get; set; }
     public DateTimeOffset? LastCheckIn { get; set; }
     public DateTimeOffset? LastAttempt { get; set; }

@@ -34,9 +34,14 @@ public partial class SettingsPage : UserControl, IPage
             $"Signed in as {SystemInfo.CurrentUser}{(SystemInfo.IsElevated ? " (administrator)" : "")} on {SystemInfo.Hostname}{(SystemInfo.IsDomainJoined ? " · domain " + SystemInfo.Domain : "")}";
     }
 
+    readonly System.Windows.Threading.DispatcherTimer _repoTimer = new() { Interval = TimeSpan.FromSeconds(3) };
+    bool _repoLoaded;
+
     public async Task OnShownAsync()
     {
         RenderRole();
+        RepoCard.Visibility = _mode == AppMode.Server ? Visibility.Visible : Visibility.Collapsed;
+        if (_mode == AppMode.Server) await RefreshRepoAsync(loadSettings: !_repoLoaded);
         UpdateInfo.Text = $"You are running {SystemInfo.AppVersion}. Updates come from github.com/{AppSettings.Current.UpdateRepository}. Installing an update stops the Software Centre services, replaces the program, restarts the services and relaunches the app. Agents follow the server's agent update setting.";
         AutoCheck.IsChecked = AppSettings.Current.CheckForAppUpdates;
         PreReleases.IsChecked = AppSettings.Current.IncludePreReleases;
@@ -61,7 +66,7 @@ public partial class SettingsPage : UserControl, IPage
         StandaloneButton.Visibility = !serverInstalled && !agentInstalled ? Visibility.Visible : Visibility.Collapsed;
         StandaloneButton.Content = standalone ? "Leave standalone mode" : "Use standalone mode";
         ConnectButton.Visibility = !serverInstalled ? Visibility.Visible : Visibility.Collapsed;
-        ConnectButton.Content = agentInstalled ? "Connect to a different server…" : "Connect this PC to a server…";
+        ConnectButton.Content = agentInstalled ? "Join a different server…" : "Join this PC to a server…";
         DisableServerButton.Visibility = serverInstalled ? Visibility.Visible : Visibility.Collapsed;
         RemoveAgentButton.Visibility = agentInstalled ? Visibility.Visible : Visibility.Collapsed;
         RestartServiceButton.Visibility = serverInstalled || agentInstalled ? Visibility.Visible : Visibility.Collapsed;
@@ -80,8 +85,9 @@ public partial class SettingsPage : UserControl, IPage
             try { thumb = File.ReadAllText(ServerCertificate.ThumbprintPath).Trim(); } catch { }
             ServerUrl.Text = url;
             ServerThumb.Text = thumb.Length > 0 ? ServerCertificate.Format(thumb) : "(start the server service to generate)";
-            MsiCommand.Text = $"msiexec /i SoftwareCentre-Agent.msi SERVERURL={url} THUMBPRINT={thumb} /qn";
-            ExeCommand.Text = $"SoftwareCentre.exe --install-agent --server {url} --thumbprint {thumb}";
+            var key = ServerContext.Snapshot?.JoinKey ?? "<join key>";
+            MsiCommand.Text = $"msiexec /i SoftwareCentre-Agent.msi SERVERURL={url} THUMBPRINT={thumb} JOINKEY={key} /qn";
+            ExeCommand.Text = $"SoftwareCentre.exe --install-agent --server {url} --thumbprint {thumb} --joinkey {key}";
         }
         else if (agentInstalled)
         {
@@ -271,6 +277,157 @@ public partial class SettingsPage : UserControl, IPage
         AppSettings.Current.CheckForAppUpdates = AutoCheck.IsChecked == true;
         AppSettings.Current.IncludePreReleases = PreReleases.IsChecked == true;
         AppSettings.Current.Save();
+    }
+
+    // ------------------------------------------------------------------ local repository (server)
+
+    async Task RefreshRepoAsync(bool loadSettings)
+    {
+        var st = await ServerContext.GetAsync(c => c.RepositoryAsync());
+        if (st == null) return;
+        var policy = ServerContext.Snapshot?.Policy ?? new AgentPolicy();
+        if (loadSettings)
+        {
+            _repoLoaded = true;
+            RepoEnabled.IsChecked = st.Settings.Enabled;
+            RepoScopePolicies.IsChecked = st.Settings.Scope == Core.Repository.RepositoryScope.Policies;
+            RepoScopeCatalogue.IsChecked = st.Settings.Scope == Core.Repository.RepositoryScope.Catalogue;
+            RepoPath.Text = st.Settings.Path;
+            RepoHours.Text = st.Settings.RefreshHours.ToString();
+            RepoReserve.Text = st.Settings.ReserveGb.ToString();
+            RepoAgentsUse.IsChecked = policy.UseServerRepository;
+            RepoFallback.IsChecked = policy.RepositoryInternetFallback;
+            _repoTimer.Tick -= RepoTick;
+            _repoTimer.Tick += RepoTick;
+        }
+
+        RepoBadgeText.Text = !st.Settings.Enabled ? "OFF" : st.Running ? "WORKING" : "ON";
+        RepoBadge.SetResourceReference(Border.BackgroundProperty, !st.Settings.Enabled ? "NeutralSoftBrush" : st.Running ? "WarningSoftBrush" : "SuccessSoftBrush");
+        var gb = Core.Repository.LocalRepository.Gb(st.TotalBytes);
+        RepoStatusText.Text = st.Running
+            ? $"{st.Phase}: {st.Progress}"
+            : $"{st.PackageCount:N0} package(s) held ({gb}) · {Core.Repository.LocalRepository.Gb(st.FreeBytes)} free on the drive · last update {(st.LastSync == null ? "never" : Ui.Relative(st.LastSync))}"
+              + (st.LastError != null ? $" · last problem: {st.LastError}" : "");
+        RepoProgress.Visibility = st.Running ? Visibility.Visible : Visibility.Collapsed;
+        RepoProgress.Maximum = Math.Max(1, st.Total);
+        RepoProgress.Value = st.Done;
+
+        var e = st.Estimate;
+        if (e == null) RepoEstimateText.Text = "No size estimate yet.";
+        else
+        {
+            RepoEstimateText.Text = $"Estimate ({e.Scope}, {Ui.Relative(e.At)}): {e.Packages:N0} packages, ≈{Core.Repository.LocalRepository.Gb(e.TotalBytes)} measured"
+                                    + (e.UnknownSize > 0 ? $" + {e.UnknownSize:N0} of unknown size" : "")
+                                    + $". Needs ≈{Core.Repository.LocalRepository.Gb(e.RequiredBytes)} including the reserve; {Core.Repository.LocalRepository.Gb(e.FreeBytes)} free on {e.Drive}. "
+                                    + (e.Fits ? "✓ Enough disk space." : "✗ NOT enough disk space. Choose a larger drive or the recommended scope.");
+            RepoEstimateText.SetResourceReference(TextBlock.ForegroundProperty, e.Fits ? "SuccessBrush" : "DangerBrush");
+        }
+        RepoEstimateButton.IsEnabled = RepoSyncButton.IsEnabled = !st.Running;
+        RepoStopButton.IsEnabled = st.Running;
+        if (st.Running) _repoTimer.Start(); else _repoTimer.Stop();
+        _repoStatus = st;
+    }
+
+    Core.Repository.RepositoryStatus? _repoStatus;
+
+    async void RepoTick(object? sender, EventArgs e) => await RefreshRepoAsync(false);
+
+    Core.Repository.RepositorySettings? ReadRepoSettings()
+    {
+        if (!int.TryParse(RepoHours.Text, out var h) || h < 1) { Ui.Info("Check the values", "The update interval must be at least 1 hour."); return null; }
+        if (!int.TryParse(RepoReserve.Text, out var r) || r < 1) { Ui.Info("Check the values", "Keep at least 1 GB free."); return null; }
+        if (RepoPath.Text.Trim().Length < 3) { Ui.Info("Check the values", "Choose a storage folder."); return null; }
+        return new Core.Repository.RepositorySettings
+        {
+            Enabled = RepoEnabled.IsChecked == true,
+            Scope = RepoScopeCatalogue.IsChecked == true ? Core.Repository.RepositoryScope.Catalogue : Core.Repository.RepositoryScope.Policies,
+            Path = RepoPath.Text.Trim(),
+            RefreshHours = h,
+            ReserveGb = r,
+        };
+    }
+
+    async Task<bool> SaveRepoAsync()
+    {
+        var settings = ReadRepoSettings();
+        if (settings == null) return false;
+        var policy = ServerContext.Snapshot?.Policy ?? new AgentPolicy();
+        policy.UseServerRepository = RepoAgentsUse.IsChecked == true && settings.Enabled;
+        policy.RepositoryInternetFallback = RepoFallback.IsChecked == true;
+        return await ServerContext.RunAsync(async c =>
+        {
+            await c.SetRepositorySettingsAsync(settings);
+            await c.SetPolicyAsync(policy);
+        });
+    }
+
+    async void RepoSave_Click(object sender, RoutedEventArgs e)
+    {
+        if (await SaveRepoAsync())
+        {
+            await RefreshRepoAsync(false);
+            Ui.Info("Repository settings saved", RepoEnabled.IsChecked == true
+                ? "Saved. Run Estimate size & check disk, then Download / update now. After that the repository updates itself on schedule."
+                : "Saved. The local repository is off.");
+        }
+    }
+
+    void RepoBrowse_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new Microsoft.Win32.OpenFolderDialog { Title = "Choose where to store the repository" };
+        if (dlg.ShowDialog() == true) RepoPath.Text = dlg.FolderName;
+    }
+
+    async void RepoEstimate_Click(object sender, RoutedEventArgs e)
+    {
+        if (!await SaveRepoAsync()) return;
+        if (RepoScopeCatalogue.IsChecked == true && !Ui.Confirm("Estimate the entire catalogue",
+                "Measuring the entire winget catalogue queries every package and can take 30–60 minutes. Nothing is downloaded until you choose Download.", "Start estimate")) return;
+        await ServerContext.RunAsync(c => c.StartRepositoryEstimateAsync());
+        await Task.Delay(800);
+        await RefreshRepoAsync(false);
+    }
+
+    async void RepoSync_Click(object sender, RoutedEventArgs e)
+    {
+        if (!await SaveRepoAsync()) return;
+        var est = _repoStatus?.Estimate;
+        if (RepoScopeCatalogue.IsChecked == true)
+        {
+            if (est is not { Scope: Core.Repository.RepositoryScope.Catalogue })
+            {
+                Ui.Info("Estimate first", "The size of the entire catalogue has to be measured and checked against the free disk space first. Click Estimate size & check disk.");
+                return;
+            }
+            if (!est.Fits)
+            {
+                Ui.Error("Not enough disk space", $"The catalogue needs about {Core.Repository.LocalRepository.Gb(est.RequiredBytes)} but only {Core.Repository.LocalRepository.Gb(est.FreeBytes)} is free on {est.Drive}. Choose a larger drive or the recommended scope.");
+                return;
+            }
+            if (!Ui.Confirm("Download the entire catalogue", $"Download about {Core.Repository.LocalRepository.Gb(est.TotalBytes)} into {RepoPath.Text}? This can take many hours. You can stop it at any time and it resumes where it left off.", "Download")) return;
+        }
+        else if (est is { Fits: false, Scope: Core.Repository.RepositoryScope.Policies })
+        {
+            Ui.Error("Not enough disk space", $"The last estimate shows only {Core.Repository.LocalRepository.Gb(est.FreeBytes)} free; about {Core.Repository.LocalRepository.Gb(est.RequiredBytes)} is needed.");
+            return;
+        }
+        await ServerContext.RunAsync(c => c.StartRepositorySyncAsync());
+        await Task.Delay(800);
+        await RefreshRepoAsync(false);
+    }
+
+    async void RepoStop_Click(object sender, RoutedEventArgs e)
+    {
+        await ServerContext.RunAsync(c => c.StopRepositoryAsync());
+        await Task.Delay(800);
+        await RefreshRepoAsync(false);
+    }
+
+    async void RepoClear_Click(object sender, RoutedEventArgs e)
+    {
+        if (!Ui.Confirm("Empty repository", "Delete every package held in the local repository? Agents fall back to the internet (if allowed) until it is downloaded again.", "Empty", danger: true)) return;
+        await ServerContext.RunAsync(c => c.ClearRepositoryAsync());
+        await RefreshRepoAsync(false);
     }
 
     static string Fallback(string s, string d) => string.IsNullOrWhiteSpace(s) ? d : s.Trim();

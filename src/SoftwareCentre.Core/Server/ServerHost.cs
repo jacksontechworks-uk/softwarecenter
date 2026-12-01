@@ -25,6 +25,9 @@ public sealed class ServerHost : IAsyncDisposable
     public X509Certificate2? Certificate { get; private set; }
     public string Thumbprint { get; private set; } = "";
     public VulnerabilityScanner? Scanner { get; private set; }
+    public Repository.LocalRepository? Repo { get; private set; }
+    CancellationTokenSource? _scanCts;
+    readonly Dictionary<string, (int fails, DateTimeOffset since)> _joinFailures = new();
     string _selfSha = "";
     readonly CancellationTokenSource _stop = new();
 
@@ -66,6 +69,8 @@ public sealed class ServerHost : IAsyncDisposable
         try { _selfSha = Updates.AppUpdater.Sha256(AppPaths.ExePath); } catch { }
         Scanner = new VulnerabilityScanner(AppPaths.ServerData, () => Store.NvdApiKey);
         _ = Task.Run(() => DailyScanLoopAsync(_stop.Token));
+        Repo = new Repository.LocalRepository(() => Store.RepositorySettings, Store.RepositoryTargets);
+        _ = Task.Run(() => Repo.RunPeriodicAsync(_stop.Token));
 
         var app = builder.Build();
         Map(app, adminKey);
@@ -128,7 +133,50 @@ public sealed class ServerHost : IAsyncDisposable
         });
 
         // ---------------- agent ----------------
-        app.MapPost("/api/agent/register", (RegisterRequest req) => Results.Ok(s.Register(req)));
+        bool Throttled(HttpContext ctx)
+        {
+            var ip = ctx.Connection.RemoteIpAddress?.ToString() ?? "?";
+            lock (_joinFailures)
+                return _joinFailures.TryGetValue(ip, out var f) && f.fails >= 10 && DateTimeOffset.Now - f.since < TimeSpan.FromMinutes(15);
+        }
+        void Failed(HttpContext ctx)
+        {
+            var ip = ctx.Connection.RemoteIpAddress?.ToString() ?? "?";
+            lock (_joinFailures)
+            {
+                var f = _joinFailures.GetValueOrDefault(ip);
+                _joinFailures[ip] = DateTimeOffset.Now - f.since > TimeSpan.FromMinutes(15) ? (1, DateTimeOffset.Now) : (f.fails + 1, f.since == default ? DateTimeOffset.Now : f.since);
+            }
+        }
+
+        app.MapPost("/api/agent/register", (HttpContext ctx, RegisterRequest req) =>
+        {
+            if (Throttled(ctx)) return Results.StatusCode(429);
+            var resp = s.Register(req);
+            if (resp.Refused)
+            {
+                Failed(ctx);
+                return Results.Json(resp, statusCode: 403);
+            }
+            return Results.Ok(resp);
+        });
+
+        app.MapPost("/api/join/verify", (HttpContext ctx, JoinVerifyRequest req) =>
+        {
+            if (Throttled(ctx)) return Results.StatusCode(429);
+            if (string.IsNullOrWhiteSpace(req.Nonce) || req.Nonce.Length > 128) return Results.BadRequest();
+            return Results.Ok(new JoinVerifyResponse { Proof = s.JoinProof(req.Nonce, Thumbprint), ServerName = Environment.MachineName });
+        });
+
+        // Installer downloads for agents installing from the local repository (winget fetches these directly;
+        // integrity is enforced by the SHA-256 in the manifest the agent received over the pinned connection).
+        app.MapGet("/repo/files/{id}/{version}/{file}", (string id, string version, string file) =>
+        {
+            var path = Repo!.ResolveFile(id, version, file);
+            return path == null ? Results.NotFound() : Results.File(path, "application/octet-stream", Path.GetFileName(path), enableRangeProcessing: true);
+        });
+        app.MapGet("/api/repo/index", (HttpRequest http) => Agent(http, _ => Results.Ok(Repo!.Index())));
+        app.MapGet("/api/repo/manifest/{id}", (HttpRequest http, string id) => Agent(http, _ => Repo!.Manifest(id) is { } m ? Results.Ok(m) : Results.NotFound()));
 
         app.MapPost("/api/agent/checkin", (HttpRequest http, CheckInRequest req) =>
             Agent(http, c =>
@@ -188,10 +236,20 @@ public sealed class ServerHost : IAsyncDisposable
             if (!Scanner!.Report.Running)
             {
                 AuditLog.Info("Vulnerabilities", $"Vulnerability scan started by {By(h)}.");
-                _ = Task.Run(() => Scanner.ScanAsync(s.AllInventory(), _stop.Token));
+                _scanCts = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+                var token = _scanCts.Token;
+                _ = Task.Run(() => Scanner.ScanAsync(s.AllInventory(), token));
             }
             return Results.Ok();
         }));
+        app.MapPost("/api/admin/vulnerabilities/stop", (HttpRequest h) => Admin(h, () => { _scanCts?.Cancel(); AuditLog.Warn("Vulnerabilities", $"Scan stopped by {By(h)}."); return Results.Ok(); }));
+        app.MapPost("/api/admin/join-key/regenerate", (HttpRequest h) => Admin(h, () => Results.Ok(new JoinVerifyResponse { Proof = s.RegenerateJoinKey(By(h)) })));
+        app.MapGet("/api/admin/repo", (HttpRequest h) => Admin(h, () => Results.Ok(Repo!.Status())));
+        app.MapPut("/api/admin/repo/settings", (HttpRequest h, Repository.RepositorySettings r) => Admin(h, () => { s.SetRepositorySettings(r, By(h)); return Results.Ok(); }));
+        app.MapPost("/api/admin/repo/estimate", (HttpRequest h) => Admin(h, () => Repo!.StartEstimate() ? Results.Ok() : Results.Conflict("A repository job is already running.")));
+        app.MapPost("/api/admin/repo/sync", (HttpRequest h) => Admin(h, () => Repo!.StartSync() ? Results.Ok() : Results.Conflict("A repository job is already running.")));
+        app.MapPost("/api/admin/repo/stop", (HttpRequest h) => Admin(h, () => { Repo!.Stop(); return Results.Ok(); }));
+        app.MapPost("/api/admin/repo/clear", (HttpRequest h) => Admin(h, () => { Repo!.Clear(); return Results.Ok(); }));
         app.MapPut("/api/admin/nvd-key", (HttpRequest h, NvdKeyRequest r) => Admin(h, () => { s.SetNvdApiKey(r.ApiKey, By(h)); return Results.Ok(); }));
         app.MapPost("/api/admin/reviews/{id}/approve", (HttpRequest h, string id, ApproveReviewRequest r) => Admin(h, () => OkOr404(s.ApproveReview(id, r, By(h)))));
         app.MapPost("/api/admin/reviews/{id}/reject", (HttpRequest h, string id, bool? uninstall, RejectRequest r) => Admin(h, () => OkOr404(s.RejectReview(id, r, uninstall == true, By(h)))));

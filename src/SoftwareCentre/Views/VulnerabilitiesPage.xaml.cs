@@ -17,15 +17,16 @@ namespace SoftwareCentre.Views;
 /// </summary>
 public partial class VulnerabilitiesPage : UserControl, IPage
 {
-    readonly bool _server = MainWindow.Current?.Mode == AppMode.Server;
     readonly DispatcherTimer _poll = new() { Interval = TimeSpan.FromSeconds(3) };
-    VulnerabilityScanner? _local;
+    readonly VulnerabilityScanner _local = new(AppPaths.Ensure(AppPaths.UserData), () => AppSettings.Current.NvdApiKey);
+    CancellationTokenSource? _localCts;
+    VulnerabilityReport? _network;
     VulnerabilityReport? _report;
 
+    bool ShowingLocal => ViewLocal?.IsChecked == true;
+
     public string Title => "Vulnerabilities";
-    public string Subtitle => _server
-        ? "Known CVEs in software installed across managed computers, matched against the NIST National Vulnerability Database."
-        : "Known CVEs in software installed on this computer, matched against the NIST National Vulnerability Database.";
+    public string Subtitle => "Known CVEs in installed software, matched against the NIST National Vulnerability Database. Scan every managed computer (network) or this server itself.";
 
     public sealed class FindingRow
     {
@@ -46,28 +47,37 @@ public partial class VulnerabilitiesPage : UserControl, IPage
     {
         InitializeComponent();
         _poll.Tick += async (_, _) => await RefreshAsync();
-        if (!_server) _local = new VulnerabilityScanner(AppPaths.Ensure(AppPaths.UserData), () => AppSettings.Current.NvdApiKey);
     }
 
     public async Task OnShownAsync() => await RefreshAsync();
 
+    async void View_Changed(object sender, RoutedEventArgs e)
+    {
+        if (Findings != null) await RefreshAsync();
+    }
+
     async Task RefreshAsync()
     {
-        _report = _server ? await ServerContext.GetAsync(c => c.VulnerabilitiesAsync()) : _local!.Report;
+        _network = await ServerContext.GetAsync(c => c.VulnerabilitiesAsync()) ?? _network;
+        _report = ShowingLocal ? _local.Report : _network;
         Render();
-        if (_report?.Running == true) _poll.Start(); else _poll.Stop();
+        var running = _network?.Running == true || _local.Report.Running;
+        ScanButton.IsEnabled = _network?.Running != true;
+        ScanLocalButton.IsEnabled = !_local.Report.Running;
+        StopButton.IsEnabled = ShowingLocal ? _local.Report.Running : _network?.Running == true;
+        if (running) _poll.Start(); else _poll.Stop();
     }
 
     void Render()
     {
         var r = _report;
         if (r == null) return;
-        ScanButton.IsEnabled = !r.Running;
-        StatusText.Text = r.Running ? $"Scanning… {r.Progress}"
-            : r.ScannedAt == null ? "Not scanned yet. Click Scan now (the first scan can take several minutes without an NVD API key)."
-            : $"Last scanned {Ui.Relative(r.ScannedAt)} · {r.PackagesChecked} package version(s) checked · {r.PackagesUnmapped} not mappable"
-              + (r.Errors.Count > 0 ? $" · {r.Errors.Count} error(s): {r.Errors.First()}" : "")
-              + (_server ? " · rescanned daily" : "");
+        var what = ShowingLocal ? "this computer" : "all managed computers";
+        StatusText.Text = r.Running ? $"Scanning {what}… {r.Progress}"
+            : r.ScannedAt == null ? $"Not scanned yet. Click {(ShowingLocal ? "Scan this computer" : "Scan network")} (the first scan can take several minutes without an NVD API key)."
+            : $"{what}: last scanned {Ui.Relative(r.ScannedAt)} · {r.PackagesChecked} package version(s) checked · {r.PackagesUnmapped} not mappable"
+              + (r.Errors.Count > 0 ? $" · {r.Errors.Count} error(s): {r.Errors.Last()}" : "")
+              + (ShowingLocal ? "" : " · rescanned daily");
         StatPackages.Text = r.Findings.Count.ToString();
         StatCves.Text = r.Findings.SelectMany(f => f.Cves).Select(c => c.Id).Distinct().Count().ToString();
         StatHigh.Text = r.Findings.SelectMany(f => f.Cves).Where(c => c.Severity is "CRITICAL" or "HIGH").Select(c => c.Id).Distinct().Count().ToString();
@@ -77,6 +87,7 @@ public partial class VulnerabilitiesPage : UserControl, IPage
         Findings.ItemsSource = rows;
         var again = rows.FirstOrDefault(x => x.F.PackageId == selected);
         if (again != null) Findings.SelectedItem = again;
+        else { Cves.ItemsSource = null; DetailHeader.Text = "Select a package to see its CVEs"; }
     }
 
     void Findings_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -95,23 +106,38 @@ public partial class VulnerabilitiesPage : UserControl, IPage
 
     async void Scan_Click(object sender, RoutedEventArgs e)
     {
-        if (_server)
-        {
-            if (await ServerContext.RunAsync(c => c.StartVulnerabilityScanAsync())) { await Task.Delay(800); await RefreshAsync(); }
-            return;
-        }
-        ScanButton.IsEnabled = false;
+        ViewNetwork.IsChecked = true;
+        if (await ServerContext.RunAsync(c => c.StartVulnerabilityScanAsync())) { await Task.Delay(800); await RefreshAsync(); }
+    }
+
+    async void ScanLocal_Click(object sender, RoutedEventArgs e)
+    {
+        ViewLocal.IsChecked = true;
+        ScanLocalButton.IsEnabled = false;
         AuditLog.Info("Vulnerabilities", "Scanning this computer's software for known CVEs…");
-        var installed = await MainWindow.Current!.Busy(() => PackageManager.ListInstalledAsync());
-        var upgrades = (await PackageManager.ListUpgradesAsync()).ToDictionary(u => u.Key, u => u.AvailableVersion);
-        var inv = installed.Select(p => (Environment.MachineName, new InstalledPackage
+        _localCts = new CancellationTokenSource();
+        try
         {
-            Source = p.Source, Id = p.Id, Name = p.Name, Version = p.Version,
-            Available = upgrades.TryGetValue(p.Key, out var a) ? a : p.AvailableVersion,
-        })).ToList();
-        var scan = _local!.ScanAsync(inv);
-        _poll.Start();
-        await scan;
+            var installed = await MainWindow.Current!.Busy(() => PackageManager.ListInstalledAsync(_localCts.Token));
+            var upgrades = (await PackageManager.ListUpgradesAsync(_localCts.Token)).ToDictionary(u => u.Key, u => u.AvailableVersion);
+            var inv = installed.Select(p => (Environment.MachineName, new InstalledPackage
+            {
+                Source = p.Source, Id = p.Id, Name = p.Name, Version = p.Version,
+                Available = upgrades.TryGetValue(p.Key, out var a) ? a : p.AvailableVersion,
+            })).ToList();
+            var scan = _local.ScanAsync(inv, _localCts.Token);
+            _poll.Start();
+            await scan;
+        }
+        catch (OperationCanceledException) { AuditLog.Warn("Vulnerabilities", "Local scan stopped."); }
+        await RefreshAsync();
+    }
+
+    async void Stop_Click(object sender, RoutedEventArgs e)
+    {
+        if (ShowingLocal) _localCts?.Cancel();
+        else await ServerContext.RunAsync(c => c.StopVulnerabilityScanAsync());
+        await Task.Delay(500);
         await RefreshAsync();
     }
 
@@ -119,17 +145,19 @@ public partial class VulnerabilitiesPage : UserControl, IPage
     {
         var form = new FormDialog(Window.GetWindow(this), "NVD API key",
                 "Optional. A free key from nvd.nist.gov/developers/request-an-api-key raises the lookup rate limit from about 10 to about 75 packages a minute.", "Save")
-            .Text("key", "API key", _server ? "" : AppSettings.Current.NvdApiKey ?? "", _server && ServerContext.Snapshot?.HasNvdApiKey == true ? "A key is already saved on the server. Leave blank to remove it." : null);
+            .Text("key", "API key", AppSettings.Current.NvdApiKey ?? "", ServerContext.Snapshot?.HasNvdApiKey == true ? "A key is saved on the server. Leave blank to remove it." : null);
         if (!form.ShowForm()) return;
-        if (_server) await ServerContext.RunAsync(c => c.SetNvdKeyAsync(form.S("key")));
-        else { AppSettings.Current.NvdApiKey = form.S("key").Length == 0 ? null : form.S("key"); AppSettings.Current.Save(); }
+        var key = form.S("key").Length == 0 ? null : form.S("key");
+        AppSettings.Current.NvdApiKey = key;
+        AppSettings.Current.Save();
+        await ServerContext.RunAsync(c => c.SetNvdKeyAsync(key));
     }
 
     async void Update_Click(object sender, RoutedEventArgs e)
     {
         if (Findings.SelectedItem is not FindingRow row) { Ui.Info("Nothing selected", "Select a vulnerable package first."); return; }
         var item = new SoftwareItem { Source = row.F.Source, Id = row.F.PackageId, Name = row.F.Name };
-        if (_server)
+        if (!ShowingLocal)
         {
             var clients = ServerContext.Snapshot?.Clients.Where(c => row.F.Computers.Contains(c.Hostname, StringComparer.OrdinalIgnoreCase)).ToList() ?? new();
             if (!Ui.Confirm("Update affected computers", $"Queue an update of {row.Name} on {clients.Count} computer(s)?", "Queue updates")) return;

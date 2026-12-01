@@ -74,6 +74,14 @@ public sealed class AdminClient : IDisposable
     public Task ReplaceClientAsync(string newId, string oldCodeOrId) => Post($"api/admin/clients/{newId}/replace", new ReplaceClientRequest { Old = oldCodeOrId });
     public Task<Security.VulnerabilityReport> VulnerabilitiesAsync() => Get<Security.VulnerabilityReport>("api/admin/vulnerabilities");
     public Task StartVulnerabilityScanAsync() => Post("api/admin/vulnerabilities/scan");
+    public Task StopVulnerabilityScanAsync() => Post("api/admin/vulnerabilities/stop");
+    public async Task<string> RegenerateJoinKeyAsync() => (await Send<JoinVerifyResponse>(HttpMethod.Post, "api/admin/join-key/regenerate", new { }))?.Proof ?? "";
+    public Task<Repository.RepositoryStatus> RepositoryAsync() => Get<Repository.RepositoryStatus>("api/admin/repo");
+    public Task SetRepositorySettingsAsync(Repository.RepositorySettings r) => Send<object>(HttpMethod.Put, "api/admin/repo/settings", r);
+    public Task StartRepositoryEstimateAsync() => Post("api/admin/repo/estimate");
+    public Task StartRepositorySyncAsync() => Post("api/admin/repo/sync");
+    public Task StopRepositoryAsync() => Post("api/admin/repo/stop");
+    public Task ClearRepositoryAsync() => Post("api/admin/repo/clear");
     public Task SetNvdKeyAsync(string? key) => Send<object>(HttpMethod.Put, "api/admin/nvd-key", new NvdKeyRequest { ApiKey = key });
     public Task ApproveReviewAsync(string id, ApproveReviewRequest r) => Post($"api/admin/reviews/{id}/approve", r);
     public Task RejectReviewAsync(string id, RejectRequest r, bool uninstall) => Post($"api/admin/reviews/{id}/reject?uninstall={(uninstall ? "true" : "false")}", r);

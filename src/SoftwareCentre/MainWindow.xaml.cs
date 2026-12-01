@@ -233,10 +233,6 @@ public partial class MainWindow : Window
             Nav("detect", "\uE968", "Detection & deploy", () => new DetectionPage());
             Nav("policy", "\uE713", "Agent settings", () => new PolicyPage());
         }
-        else if (Mode == AppMode.Standalone)
-        {
-            Nav("vulns", "\uE72E", "Vulnerabilities", () => new VulnerabilitiesPage());
-        }
 
         Section("SYSTEM");
         Nav("activity", "", "Activity log", () => new ActivityPage());

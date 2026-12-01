@@ -18,7 +18,7 @@ public sealed class AppSettings
     /// <summary>Client/server is the default. Standalone must be chosen explicitly in first-run setup.</summary>
     public bool StandaloneMode { get; set; }
     public bool CheckForAppUpdates { get; set; } = true;
-    public bool IncludePreReleases { get; set; } = true;
+    public bool IncludePreReleases { get; set; }
     public string UpdateRepository { get; set; } = "jacksontechworks-uk/softwarecenter";
     public string? SkippedVersion { get; set; }
     /// <summary>Optional NVD API key (raises the CVE lookup rate limit).</summary>

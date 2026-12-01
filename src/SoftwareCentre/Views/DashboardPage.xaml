@@ -36,18 +36,26 @@
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <StackPanel>
-                    <TextBlock Text="Connect clients to this server" Style="{StaticResource H3}" />
-                    <TextBlock Style="{StaticResource Muted}" Margin="0,4,0,0">
-                        <Run Text="Server address " /><Run x:Name="UrlRun" FontFamily="Consolas" Foreground="{StaticResource TextBrush}" />
-                        <Run Text="   ·   Fingerprint " /><Run x:Name="ThumbRun" FontFamily="Consolas" Foreground="{StaticResource TextBrush}" />
-                    </TextBlock>
-                    <TextBlock Style="{StaticResource Caption}" Margin="0,6,0,0" TextWrapping="Wrap"
-                               Text="On a client: open Software Centre → Settings → Connect this PC to a server. Or push agents from Detection &amp; deploy, or use the agent MSI with SERVERURL and THUMBPRINT." />
+                <StackPanel Orientation="Horizontal">
+                    <StackPanel Margin="0,0,28,0">
+                        <TextBlock Text="JOIN KEY" Style="{StaticResource Caption}" FontWeight="SemiBold" />
+                        <TextBlock x:Name="JoinKeyText" FontSize="30" FontWeight="SemiBold" FontFamily="Consolas" Foreground="{DynamicResource AccentBrush}" />
+                    </StackPanel>
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock Text="Join computers to this server" Style="{StaticResource H3}" />
+                        <TextBlock Style="{StaticResource Muted}" Margin="0,4,0,0">
+                            <Run Text="Server address " /><Run x:Name="UrlRun" FontFamily="Consolas" Foreground="{StaticResource TextBrush}" />
+                            <Run Text="   ·   Fingerprint " /><Run x:Name="ThumbRun" FontFamily="Consolas" Foreground="{StaticResource TextBrush}" />
+                        </TextBlock>
+                        <TextBlock Style="{StaticResource Caption}" Margin="0,6,0,0" TextWrapping="Wrap" MaxWidth="620" HorizontalAlignment="Left"
+                                   Text="On a workstation: run Software Centre, choose Managed client and enter this server's address and join key. Or push agents from Detection &amp; deploy, or use the agent MSI with SERVERURL, THUMBPRINT and JOINKEY." />
+                    </StackPanel>
                 </StackPanel>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Content="Copy key" Click="CopyKey_Click" Margin="8,0,0,0" />
+                    <Button Content="New key" Click="RegenerateKey_Click" Margin="8,0,0,0" />
                     <Button Content="Copy MSI command" Click="CopyMsi_Click" Margin="8,0,0,0" />
-                    <Button Content="Detect &amp; deploy agents" Style="{StaticResource PrimaryButton}" Click="Detect_Click" Margin="8,0,0,0" />
+                    <Button Content="Detect &amp; deploy" Style="{StaticResource PrimaryButton}" Click="Detect_Click" Margin="8,0,0,0" />
                 </StackPanel>
             </Grid>
         </Border>

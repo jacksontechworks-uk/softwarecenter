@@ -19,6 +19,8 @@ public partial class PolicyPage : UserControl, IPage
     {
         if (ServerContext.Snapshot == null) await ServerContext.RefreshAsync();
         var p = ServerContext.Snapshot?.Policy ?? new AgentPolicy();
+        RequireJoinKey.IsChecked = p.RequireJoinKey;
+        AllowSelfService.IsChecked = p.AllowSelfService;
         RequireApproval.IsChecked = p.SelfServiceMode == SelfServiceMode.RequireApproval;
         InstallThenReview.IsChecked = p.SelfServiceMode == SelfServiceMode.InstallThenReview;
         CheckIn.Text = p.CheckInSeconds.ToString();
@@ -43,8 +45,13 @@ public partial class PolicyPage : UserControl, IPage
         if (!int.TryParse(UpdateHours.Text, out var uh) || uh < 1) { Ui.Info("Check the values", "Update interval must be at least 1 hour."); return; }
         if (!int.TryParse(InventoryHours.Text, out var ih) || ih < 1) { Ui.Info("Check the values", "Inventory interval must be at least 1 hour."); return; }
 
+        var current = ServerContext.Snapshot?.Policy ?? new AgentPolicy();
         var policy = new AgentPolicy
         {
+            RequireJoinKey = RequireJoinKey.IsChecked == true,
+            AllowSelfService = AllowSelfService.IsChecked == true,
+            UseServerRepository = current.UseServerRepository,
+            RepositoryInternetFallback = current.RepositoryInternetFallback,
             SelfServiceMode = InstallThenReview.IsChecked == true ? SelfServiceMode.InstallThenReview : SelfServiceMode.RequireApproval,
             CheckInSeconds = ci,
             UpdateCheckHours = uh,

@@ -19,9 +19,20 @@
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                 <Button Content="NVD API key…" Click="ApiKey_Click" />
                 <Button x:Name="UpdateButton" Content="Update affected software" Click="Update_Click" Margin="8,0,0,0" />
-                <Button x:Name="ScanButton" Content="Scan now" Style="{StaticResource PrimaryButton}" Click="Scan_Click" Margin="8,0,0,0" />
+                <Button x:Name="StopButton" Content="Stop scan" Style="{StaticResource DangerButton}" Click="Stop_Click" Margin="8,0,0,0" IsEnabled="False" />
+                <Button x:Name="ScanLocalButton" Content="Scan this computer" Click="ScanLocal_Click" Margin="8,0,0,0" />
+                <Button x:Name="ScanButton" Content="Scan network" Style="{StaticResource PrimaryButton}" Click="Scan_Click" Margin="8,0,0,0"
+                        ToolTip="Scans the software inventory of every managed computer" />
             </StackPanel>
-            <TextBlock x:Name="StatusText" Style="{StaticResource Muted}" VerticalAlignment="Center" />
+            <StackPanel>
+                <Border Background="{StaticResource NeutralSoftBrush}" CornerRadius="7" Padding="2" HorizontalAlignment="Left">
+                    <StackPanel Orientation="Horizontal">
+                        <RadioButton x:Name="ViewNetwork" Style="{StaticResource Segment}" GroupName="vv" Content="Network (all managed computers)" IsChecked="True" Checked="View_Changed" />
+                        <RadioButton x:Name="ViewLocal" Style="{StaticResource Segment}" GroupName="vv" Content="This computer" Checked="View_Changed" />
+                    </StackPanel>
+                </Border>
+                <TextBlock x:Name="StatusText" Style="{StaticResource Muted}" Margin="0,8,0,0" />
+            </StackPanel>
         </DockPanel>
 
         <UniformGrid Grid.Row="1" Rows="1" Margin="0,0,-12,14">

@@ -167,6 +167,21 @@ public sealed class WingetProvider : IPackageProvider
         return Interpret(job, r);
     }
 
+    /// <summary>Installs from a local manifest file (server repository). Requires the LocalManifestFiles admin setting.</summary>
+    public async Task<OperationResult> InstallManifestAsync(PackageJob job, string manifestPath, Action<string>? onLine, CancellationToken ct = default)
+    {
+        if (!IsAvailable) return new OperationResult(false, -1, "winget is not installed on this system.");
+        var r = await Run($"install --manifest {ProcessRunner.Quote(manifestPath)} --silent --accept-package-agreements {Common}", onLine, TimeSpan.FromMinutes(60), ct);
+        return Interpret(job, r);
+    }
+
+    public async Task<bool> EnableLocalManifestsAsync(CancellationToken ct = default)
+    {
+        if (!IsAvailable) return false;
+        var r = await Run("settings --enable LocalManifestFiles", timeout: TimeSpan.FromMinutes(1), ct: ct);
+        return r.Success;
+    }
+
     static OperationResult Interpret(PackageJob job, ProcessResult r)
     {
         if (r.TimedOut) return new OperationResult(false, -1, "Timed out waiting for winget.");

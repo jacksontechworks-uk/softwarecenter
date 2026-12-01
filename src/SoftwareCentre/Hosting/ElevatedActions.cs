@@ -35,7 +35,7 @@ public static class ElevatedActions
                 return 0;
 
             case "install-agent":
-                var r = await AgentInstaller.InstallAsync(a.Value("--server")!, a.Value("--thumbprint")!, a.Value("--token"), a.Value("--replace"));
+                var r = await AgentInstaller.InstallAsync(a.Value("--server")!, a.Value("--thumbprint")!, a.Value("--token"), a.Value("--replace"), a.Value("--joinkey"));
                 return r.Success ? 0 : 1;
 
             case "uninstall-agent":

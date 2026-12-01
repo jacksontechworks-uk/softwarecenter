@@ -100,6 +100,8 @@ public sealed class ServerState
     public AgentPolicy Policy { get; set; } = new();
     public List<EnrolmentToken> EnrolmentTokens { get; set; } = new();
     public string? NvdApiKey { get; set; }
+    public string? JoinKey { get; set; }
+    public Repository.RepositorySettings Repository { get; set; } = new();
 }
 
 public sealed class ServerConfig
@@ -117,6 +119,7 @@ public sealed class AdminSnapshot
     public List<ReviewItem> Reviews { get; set; } = new();
     public AgentPolicy Policy { get; set; } = new();
     public bool HasNvdApiKey { get; set; }
+    public string JoinKey { get; set; } = "";
 }
 
 public sealed class ClientView

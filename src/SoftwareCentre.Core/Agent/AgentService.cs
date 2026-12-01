@@ -92,6 +92,9 @@ public sealed class AgentService
     }
 
     bool _updateRequested;
+    DateTimeOffset _refusedUntil = DateTimeOffset.MinValue;
+    bool _trustEnsured;
+    bool _localManifestsEnabled;
     bool _updating;
 
     static AgentIdentity Identity()
@@ -122,9 +125,21 @@ public sealed class AgentService
             return;
         }
 
+        if (!_cfg.IsRegistered && DateTimeOffset.Now < _refusedUntil) return;
         if (!_cfg.IsRegistered)
         {
-            var reg = await Http().PostAsJsonAsync("api/agent/register", new RegisterRequest { Identity = Identity(), EnrolmentToken = _cfg.EnrolmentToken, ReplaceCode = _cfg.ReplaceCode }, Json.Options, ct);
+            var reg = await Http().PostAsJsonAsync("api/agent/register", new RegisterRequest { Identity = Identity(), EnrolmentToken = _cfg.EnrolmentToken, ReplaceCode = _cfg.ReplaceCode, JoinKey = _cfg.JoinKey }, Json.Options, ct);
+            if (reg.StatusCode is System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.TooManyRequests)
+            {
+                RegisterResponse? refused = null;
+                try { refused = await reg.Content.ReadFromJsonAsync<RegisterResponse>(Json.Options, ct); } catch { }
+                _status.ServerReachable = true;
+                _status.Status = null;
+                _status.LastError = refused?.Message ?? "The server refused to join this computer (join key missing or incorrect).";
+                AuditLog.Error("Agent", _status.LastError);
+                _refusedUntil = DateTimeOffset.Now.AddMinutes(5);
+                return;
+            }
             reg.EnsureSuccessStatusCode();
             var rr = (await reg.Content.ReadFromJsonAsync<RegisterResponse>(Json.Options, ct))!;
             _cfg.AgentId = rr.AgentId;
@@ -132,6 +147,7 @@ public sealed class AgentService
             _cfg.Code = rr.Code;
             _cfg.EnrolmentToken = null;
             _cfg.ReplaceCode = null;
+            _cfg.JoinKey = null;
             _cfg.Save();
             AgentConfig.ClearRegistryEnrolmentToken();
             AuditLog.Success("Agent", $"Registered with {_cfg.ServerUrl} as {rr.Code}. Status: {rr.Status}.");
@@ -172,6 +188,8 @@ public sealed class AgentService
         _status.AgentId = _cfg.AgentId;
         _status.AgentCode = ci.Code ?? _cfg.Code;
         _status.PolicyPath = ci.PolicyPath;
+        _status.ServerName = ci.ServerName;
+        _status.AllowSelfService = ci.Policy.AllowSelfService;
         if (ci.Code != null && ci.Code != _cfg.Code) { _cfg.Code = ci.Code; _cfg.Save(); }
         _status.LastCheckIn = DateTimeOffset.Now;
         _status.ServerReachable = true;
@@ -372,7 +390,7 @@ public sealed class AgentService
                         Scope = InstallScope.Machine, Version = action.Item.Version, Origin = action.Trigger,
                     };
                     _status.CurrentActivity = job.Describe();
-                    var r = await JobRunner.RunOneAsync(job, ct);
+                    var r = await RunJobAsync(job, ct);
                     Record(job, r, action.Trigger, action.Id);
                     break;
             }
@@ -387,20 +405,24 @@ public sealed class AgentService
                 continue;
             var job = new PackageJob { Action = PackageAction.Install, Source = item.Source, Id = item.Id, Name = item.DisplayName, Scope = InstallScope.Machine, Version = item.Version, Origin = "Assignment" };
             _status.CurrentActivity = job.Describe();
-            var r = await JobRunner.RunOneAsync(job, ct);
+            var r = await RunJobAsync(job, ct);
             Record(job, r, "Assignment");
             if (r.Success) _failures.Remove(item.Key);
             else _failures[item.Key] = (f.Count + 1, DateTimeOffset.Now);
             await FlushResultsAsync(ct);
         }
 
-        // 3. Keep managed software up to date.
+        // 3. Keep managed software up to date (from the server repository first, then the internet).
         if (policy.AutoUpdateManaged && DateTimeOffset.Now - _lastUpdateCheck > TimeSpan.FromHours(Math.Max(1, policy.UpdateCheckHours)))
         {
             _status.CurrentActivity = "Updating managed software";
             _lastUpdateCheck = DateTimeOffset.Now;
-            var results = await AutoUpdater.UpdateManagedAsync(machine: true, origin: "Auto-update", ct: ct);
-            foreach (var r in results) Record(r.Job, r, "Auto-update");
+            if (policy.UseServerRepository) await UpdateFromRepositoryAsync(ct);
+            if (!policy.UseServerRepository || policy.RepositoryInternetFallback)
+            {
+                var results = await AutoUpdater.UpdateManagedAsync(machine: true, origin: "Auto-update", ct: ct);
+                foreach (var r in results) Record(r.Job, r, "Auto-update");
+            }
             _lastInventory = DateTimeOffset.MinValue;
         }
 
@@ -410,6 +432,117 @@ public sealed class AgentService
             _status.CurrentActivity = "Collecting inventory";
             _lastInventory = DateTimeOffset.Now;
             await SendInventoryAsync(ct);
+        }
+    }
+
+    // ------------------------------------------------------------------ server repository
+
+    /// <summary>Runs a job, installing winget packages from the server's local repository when the policy says so.</summary>
+    async Task<JobResult> RunJobAsync(PackageJob job, CancellationToken ct)
+    {
+        var policy = _last?.Policy ?? new AgentPolicy();
+        if (job.Source == PackageSource.Winget && job.Action != PackageAction.Uninstall && policy.UseServerRepository)
+        {
+            var viaRepo = await TryRepositoryInstallAsync(job, ct);
+            if (viaRepo != null) return viaRepo;
+            if (!policy.RepositoryInternetFallback)
+            {
+                var msg = $"{job.Name} is not in the server's repository and internet installs are disabled.";
+                AuditLog.Error(job.Action.ToString(), msg);
+                return new JobResult { Job = job, Success = false, ExitCode = -1, Message = msg };
+            }
+            AuditLog.Info(job.Action.ToString(), $"{job.Name} is not in the server repository; installing from the internet.");
+        }
+        return await JobRunner.RunOneAsync(job, ct);
+    }
+
+    async Task<JobResult?> TryRepositoryInstallAsync(PackageJob job, CancellationToken ct)
+    {
+        RepoManifestResponse? m;
+        try
+        {
+            using var resp = await Http().GetAsync($"api/repo/manifest/{Uri.EscapeDataString(job.Id)}", ct);
+            if (!resp.IsSuccessStatusCode) return null;
+            m = await resp.Content.ReadFromJsonAsync<RepoManifestResponse>(Json.Options, ct);
+        }
+        catch { return null; }
+        if (m == null) return null;
+
+        await EnsureServerTrustedAsync(ct);
+        if (!_localManifestsEnabled) _localManifestsEnabled = await PackageManager.Winget.EnableLocalManifestsAsync(ct);
+
+        var dir = Path.Combine(AppPaths.AgentData, "manifests");
+        Directory.CreateDirectory(dir);
+        var file = Path.Combine(dir, string.Concat(m.Id.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c)) + ".yaml");
+        await File.WriteAllTextAsync(file, m.Manifest.Replace("{{SERVER}}", _cfg.ServerUrl!.TrimEnd('/')), ct);
+
+        var label = string.IsNullOrWhiteSpace(job.Name) ? job.Id : job.Name;
+        AuditLog.Info(job.Action.ToString(), $"Starting: {job.Describe()} from the server repository ({m.Version}).");
+        var r = await PackageManager.Winget.InstallManifestAsync(job, file, l => AuditLog.Debug(job.Action.ToString(), $"[{label}] {l}"), ct);
+        if (r.Success)
+        {
+            ManagedPackageStore.Machine.Upsert(new ManagedPackage { Source = job.Source, Id = job.Id, Name = label, Scope = InstallScope.Machine, Version = m.Version, InstalledBy = "SYSTEM", Origin = job.Origin });
+            AuditLog.Success(job.Action.ToString(), $"{job.Action} succeeded from the server repository: {label} {m.Version}.");
+        }
+        else AuditLog.Error(job.Action.ToString(), $"{job.Action} from the server repository failed: {label}. {r.Message}");
+        return new JobResult { Job = job, Success = r.Success, ExitCode = r.ExitCode, Message = r.Message, RebootRequired = r.RebootRequired };
+    }
+
+    async Task UpdateFromRepositoryAsync(CancellationToken ct)
+    {
+        List<RepoIndexEntry>? index;
+        try { index = await Http().GetFromJsonAsync<List<RepoIndexEntry>>("api/repo/index", Json.Options, ct); }
+        catch (Exception ex) { AuditLog.Warn("Auto-update", $"Could not read the server repository: {ex.Message}"); return; }
+        if (index == null) return;
+        var latest = index.ToDictionary(i => i.Id, i => i.Version, StringComparer.OrdinalIgnoreCase);
+        foreach (var m in ManagedPackageStore.Machine.Load().Where(m => m.Source == PackageSource.Winget))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!latest.TryGetValue(m.Id, out var v) || string.IsNullOrWhiteSpace(m.Version) || v == m.Version || !SemVer.IsNewer(v, m.Version)) continue;
+            var job = new PackageJob { Action = PackageAction.Upgrade, Source = m.Source, Id = m.Id, Name = m.Name, Scope = InstallScope.Machine, Origin = "Auto-update" };
+            var r = await TryRepositoryInstallAsync(job, ct);
+            if (r != null) Record(job, r, "Auto-update");
+        }
+    }
+
+    /// <summary>
+    /// winget downloads installers from the server over HTTPS, so the server's (pinned) certificate is added to this
+    /// computer's Trusted Root store. Only the exact certificate whose fingerprint the agent already trusts is added.
+    /// </summary>
+    async Task EnsureServerTrustedAsync(CancellationToken ct)
+    {
+        if (_trustEnsured) return;
+        try
+        {
+            System.Security.Cryptography.X509Certificates.X509Certificate2? seen = null;
+            var pin = ServerCertificate.Normalise(_cfg.Thumbprint);
+            using var handler = new SocketsHttpHandler
+            {
+                SslOptions = new System.Net.Security.SslClientAuthenticationOptions
+                {
+                    RemoteCertificateValidationCallback = (_, cert, _, _) =>
+                    {
+                        if (cert == null || !string.Equals(ServerCertificate.Thumbprint(cert), pin, StringComparison.OrdinalIgnoreCase)) return false;
+                        seen = System.Security.Cryptography.X509Certificates.X509CertificateLoader.LoadCertificate(cert.GetRawCertData());
+                        return true;
+                    },
+                },
+            };
+            using var http = new HttpClient(handler) { BaseAddress = new Uri(_cfg.ServerUrl!.TrimEnd('/') + "/"), Timeout = TimeSpan.FromSeconds(20) };
+            await http.GetAsync("api/info", ct);
+            if (seen == null) return;
+            using var store = new System.Security.Cryptography.X509Certificates.X509Store(System.Security.Cryptography.X509Certificates.StoreName.Root, System.Security.Cryptography.X509Certificates.StoreLocation.LocalMachine);
+            store.Open(System.Security.Cryptography.X509Certificates.OpenFlags.ReadWrite);
+            if (store.Certificates.Find(System.Security.Cryptography.X509Certificates.X509FindType.FindByThumbprint, seen.Thumbprint, false).Count == 0)
+            {
+                store.Add(seen);
+                AuditLog.Info("Agent", $"Trusted the management server's certificate ({ServerCertificate.Format(pin)}) so winget can download from the server repository.");
+            }
+            _trustEnsured = true;
+        }
+        catch (Exception ex)
+        {
+            AuditLog.Warn("Agent", $"Could not trust the server certificate for repository downloads: {ex.Message}");
         }
     }
 

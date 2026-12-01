@@ -13,11 +13,13 @@ One self-contained <code>SoftwareCentre.exe</code>, with no installer and no .NE
 > [!IMPORTANT]
 > **Client/server is the default. Set up the server first, then the clients.**
 > 1. On your management machine, run `SoftwareCentre.exe`. The first-run screen asks how the computer will be used. Choose **Management server**: the server is installed as the *SoftwareCentreServer* Windows service. Optionally, the agent is installed on the same machine so the server manages itself too.
-> 2. On each client, do one of the following:
->    * run `SoftwareCentre.exe` and choose **Managed client** (or **Settings → Connect this PC to a server**)
->    * push the agent from the server's **Detection & deploy** page
->    * deploy `SoftwareCentre-Agent.msi` with your own tooling
-> 3. New agents appear on the server under **Computers** and in **Policies → Unassigned**. Approve them and drag them into a policy.
+> 2. Join each workstation using the server's network address and its **8-digit join key** (shown on the server's Dashboard). Do one of the following:
+>    * run `SoftwareCentre.exe` and choose **Managed client** (agent-only mode)
+>    * push the agent from the server's **Detection & deploy** page (no key needed)
+>    * deploy `SoftwareCentre-Agent.msi` with `SERVERURL`, `THUMBPRINT` and `JOINKEY`
+>
+>    An agent won't activate until it has joined with the correct key. Once joined, it runs as a Windows service with an icon by the clock. Clicking the icon on a workstation shows *"This workstation is managed by SERVER"*.
+> 3. Joined computers appear on the server under **Computers** and in **Policies → Unassigned**. Drag them into a policy.
 >
 > **Standalone** (a single PC with no server) must be chosen explicitly on the first-run screen.
 
@@ -28,7 +30,7 @@ Get the latest release from **[Releases](https://github.com/jacksontechworks-uk/
 | File | Use |
 |---|---|
 | `SoftwareCentre.exe` | The application. UI, server, agent, tray and services are all in this one exe. |
-| `SoftwareCentre-Agent.msi` | Agent only, for single-machine or third-party installs (`SERVERURL`, `THUMBPRINT`, optional `ENROLMENTTOKEN`, `REPLACEID`). |
+| `SoftwareCentre-Agent.msi` | Agent only, for single-machine or third-party installs (`SERVERURL`, `THUMBPRINT`, `JOINKEY`, optional `REPLACEID`). |
 | `SoftwareCentre-x.y.z-win-x64.zip` | Both of the above plus `branding.sample.json` and this README. |
 
 Requires Windows 10 1809+, Windows 11, or Windows Server 2019+ (x64).
@@ -42,8 +44,15 @@ Requires Windows 10 1809+, Windows 11, or Windows Server 2019+ (x64).
 - Changes are staged until you click **Apply changes**. Agents then install their new software at their next check-in.
 - Approved self-service requests can be added to a policy or folder, or to individual computers.
 
+**Local software repository (server)**
+- The server can host winget packages locally, either the software used in your policies (recommended) or the **entire winget catalogue** (the latest version of every package).
+- Before downloading the full catalogue, the server **measures its size** and **checks the free disk space** on the repository drive, always keeping a reserve. The download only goes ahead if it fits.
+- The repository re-checks winget for new versions on a schedule (every 24 h by default). It can be stopped at any time and resumes where it left off.
+- **Agents can use the server as their repository**: they install and update winget software from the server instead of the internet, with optional internet fallback. Installers are hash-verified by winget. The agent trusts the server's pinned certificate so winget can download from it.
+
 **Agents & identifiers**
-- The agent runs as a Windows service (LocalSystem), with a **tray icon** for each logged-in user.
+- The agent runs as a Windows service (LocalSystem), with a **tray icon** by the clock for each logged-in user. On a workstation, clicking it opens a limited window: *This workstation is managed by SERVER*, with the identifier, policy, status, assigned software and (if allowed) *Request software…*. On the server, it opens the console.
+- Computers join with the server's **8-digit join key**. The key also proves the server's identity, so its certificate is pinned without comparing fingerprints. Keys can be regenerated, and repeated wrong attempts are throttled.
 - Every agent gets its own **identifier** (e.g. `SC-7F3K-92QD`), shown on the server, in the client app and in the tray.
 - Agents report their **hostname and MAC addresses**. When Windows is **re-installed**, the agent is recognised by MAC, keeps its identifier and approval, and its policy's software is installed again automatically.
 - **Replacement hardware**: if the old MAC is no longer on the network, enter the old computer's identifier, either when connecting the new PC (or with the MSI's `REPLACEID`) or on the server via **Computers → Actions → This computer replaces an old one**. The new PC takes over the old one's policy and software.
@@ -56,7 +65,7 @@ Requires Windows 10 1809+, Windows 11, or Windows Server 2019+ (x64).
 - **Self-service + Review**: users request software from the tray app, and the server reviews it before it's deployed (or a policy setting lets it install immediately and be reviewed afterwards).
 
 **Vulnerabilities (CVE detection)**
-- Installed software versions are matched against the **NIST National Vulnerability Database**. The scan runs on the server for every managed computer, daily and on demand. In standalone mode it scans the local computer.
+- Installed software versions are matched against the **NIST National Vulnerability Database**. From the server console, scan the **network** (every managed computer's inventory, also run daily) or **this computer**. A running scan can be **stopped**.
 - Results show CVSS severity, CVE details, and whether a CVE is **actively exploited** (CISA KEV catalogue). You can queue updates for the affected computers in one click.
 - Matching is best-effort: common software uses a curated product map, and anything else is derived from the winget Id (flagged as such). An optional free NVD API key speeds up scanning.
 
@@ -74,7 +83,8 @@ Requires Windows 10 1809+, Windows 11, or Windows Server 2019+ (x64).
 ```text
 SoftwareCentre.exe                         UI (mode detected: standalone / server console / managed client)
 SoftwareCentre.exe --client                UI in managed-client mode (what the tray opens)
-SoftwareCentre.exe --install-agent --server https://SRV:8531 --thumbprint <SHA256> [--token <enrolment token>] [--replace SC-XXXX-XXXX]
+SoftwareCentre.exe --install-agent --server https://SRV:8531 --thumbprint <SHA256> --joinkey 12345678 [--replace SC-XXXX-XXXX]
+SoftwareCentre.exe --managed               the agent-mode window ("This workstation is managed by …")
 SoftwareCentre.exe --uninstall-agent
 SoftwareCentre.exe --update-managed [--machine]     update everything Software Centre installed
 SoftwareCentre.exe --agent-console         run the agent in a console window for troubleshooting
@@ -83,7 +93,7 @@ SoftwareCentre.exe --agent-console         run the agent in a console window for
 Agent MSI (silent):
 
 ```text
-msiexec /i SoftwareCentre-Agent.msi SERVERURL=https://MGMT-SRV01:8531 THUMBPRINT=<SHA256> /qn
+msiexec /i SoftwareCentre-Agent.msi SERVERURL=https://MGMT-SRV01:8531 THUMBPRINT=<SHA256> JOINKEY=12345678 /qn
 ```
 
 The server's URL and fingerprint, and ready-to-copy commands, are on the server under **Settings → This computer's role** and on the **Dashboard**.
@@ -97,6 +107,8 @@ The server's URL and fingerprint, and ready-to-copy commands, are on the server 
 | Console → server | Local HTTPS with an admin key in `%ProgramData%\SoftwareCentre\Server` (SYSTEM + Administrators only). |
 | UI ↔ agent | Local named pipe, accessible to authenticated local users and denied over the network. |
 | Updates | App updates are downloaded from GitHub releases and checked against `SHA256SUMS.txt`. Agents download the server's own binary over the pinned HTTPS connection and check its SHA-256. |
+| Repository | Installers are served from `https://SERVER:8531/repo/files/…`. Manifests (with SHA-256) reach agents over the authenticated, pinned API, and winget verifies every installer's hash. |
+| Join key | 8 digits, compared server-side. Throttled after 10 failures per address per 15 minutes. |
 | CVE lookups | The server (or a standalone PC) queries `services.nvd.nist.gov` and the CISA KEV feed. Results are cached for 24 h. |
 | Remote deploy | Needs `ADMIN$` (File & Printer Sharing) and remote Service Control Manager access. For local accounts on workgroup PCs, UAC remote restrictions apply (use the built-in Administrator or `LocalAccountTokenFilterPolicy`). |
 
