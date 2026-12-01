@@ -30,6 +30,10 @@
                 <Button Content="+  New policy" Style="{StaticResource PrimaryButton}" Click="NewPolicy_Click" />
                 <Button x:Name="NewFolderButton" Content="+  New folder" Click="NewFolder_Click" Margin="8,0,0,0" />
                 <Button x:Name="DeleteButton" Content="Delete" Style="{StaticResource DangerButton}" Click="Delete_Click" Margin="8,0,0,0" />
+                <Border Width="1" Background="{StaticResource LineBrush}" Margin="14,4" />
+                <Button Content="Export…" Click="Export_Click" ToolTip="Save all policies (and optionally the server identity) to a backup file" />
+                <Button Content="Import…" Click="Import_Click" Margin="8,0,0,0" ToolTip="Restore policies from a backup or policy files" />
+                <Button Content="Verify agents" Click="VerifyAll_Click" Margin="8,0,0,0" ToolTip="Ask every agent to confirm it has the right policy" />
             </StackPanel>
         </DockPanel>
 
@@ -135,11 +139,32 @@
                     </Grid>
                 </DockPanel>
 
+                <!-- Unassigned -->
+                <DockPanel x:Name="UnassignedPanel" Visibility="Collapsed">
+                    <StackPanel DockPanel.Dock="Top">
+                        <TextBlock Text="Unassigned computers" Style="{StaticResource H2}" />
+                        <TextBlock Style="{StaticResource Muted}" Margin="0,0,0,12"
+                                   Text="Computers that have joined but are not in a policy yet. They only receive software assigned to them individually. Drag them onto a policy or folder, or select them below and choose Move selected to." />
+                        <DockPanel Margin="0,0,0,8">
+                            <Button DockPanel.Dock="Right" Content="Move selected to…" Click="MoveUnassigned_Click" />
+                            <TextBlock x:Name="UnassignedHeader" Style="{StaticResource H3}" VerticalAlignment="Center" />
+                        </DockPanel>
+                    </StackPanel>
+                    <ListBox x:Name="UnassignedList" SelectionMode="Extended" BorderBrush="{StaticResource LineBrush}" DisplayMemberPath="Label" />
+                </DockPanel>
+
                 <!-- Computer details -->
                 <StackPanel x:Name="ComputerPanel" Visibility="Collapsed">
                     <TextBlock x:Name="CompName" Style="{StaticResource H2}" />
                     <TextBlock x:Name="CompInfo" Style="{StaticResource Muted}" LineHeight="20" />
-                    <Button Content="Move to…" HorizontalAlignment="Left" Margin="0,12,0,0" Click="MoveThisComputer_Click" />
+                    <Border x:Name="VerifyBorder" CornerRadius="6" Padding="10,7" Margin="0,10,0,0">
+                        <TextBlock x:Name="VerifyText" TextWrapping="Wrap" />
+                    </Border>
+                    <WrapPanel Margin="0,12,0,0">
+                        <Button Content="Move to…" Click="MoveThisComputer_Click" Margin="0,0,8,0" />
+                        <Button Content="Verify policy" Click="VerifyThis_Click" Margin="0,0,8,0" />
+                        <Button Content="Reinstall agent…" Click="Reinstall_Click" />
+                    </WrapPanel>
                     <TextBlock Text="Software this computer receives" Style="{StaticResource H3}" Margin="0,18,0,6" />
                     <DataGrid x:Name="CompSoftware" MaxHeight="420" RowHeight="30">
                         <DataGrid.Columns>

@@ -21,6 +21,7 @@ public sealed class ServerStore
         foreach (var c in _state.Clients.Where(c => string.IsNullOrWhiteSpace(c.Code))) { c.Code = NewCode(); changed = true; }
         if (string.IsNullOrWhiteSpace(_state.JoinKey)) { _state.JoinKey = NewJoinKey(); changed = true; }
         if (changed) Save();
+        if (_state.Policies.Count == 0 && path == null) AutoImportPolicyFiles();
     }
 
     static string NewJoinKey() => RandomNumberGenerator.GetInt32(0, 100_000_000).ToString("D8");
@@ -133,6 +134,11 @@ public sealed class ServerStore
                 et = _state.EnrolmentTokens.FirstOrDefault(t => HashEquals(t.TokenHash, req.EnrolmentToken!));
             }
             var keyOk = !string.IsNullOrWhiteSpace(req.JoinKey) && NormaliseJoinKey(req.JoinKey) == _state.JoinKey;
+            // After a server restore/import, existing agents re-join without a key when both their identifier and a MAC match.
+            var restoreOk = existing != null && !string.IsNullOrWhiteSpace(req.PreviousCode)
+                            && string.Equals(existing.Code, req.PreviousCode, StringComparison.OrdinalIgnoreCase)
+                            && existing.Macs.Any(m => macs.Contains(SystemInfo.NormaliseMac(m)));
+            keyOk |= restoreOk;
             if (_state.Policy.RequireJoinKey && et == null && !keyOk)
             {
                 AuditLog.Warn("Server", $"Refused to join {id.Hostname} ({string.Join(", ", id.Macs)}): {(string.IsNullOrWhiteSpace(req.JoinKey) ? "no join key" : "wrong join key")}.");
@@ -170,6 +176,11 @@ public sealed class ServerStore
                 client.Status = ClientStatus.Pending;
             }
             if (how == "replacement") client.Notes = $"Replaces previous hardware ({previousHost}) since {DateTimeOffset.Now:dd MMM yyyy}.";
+            if (restoreOk && client.Status == ClientStatus.Approved)
+            {
+                client.PendingActions.Add(new AgentAction { Type = AgentActionType.VerifyPolicy, Trigger = "Re-joined after restore" });
+                client.Verification = new PolicyVerification { RequestedAt = DateTimeOffset.Now };
+            }
             Save();
 
             var detail = how switch
@@ -367,6 +378,7 @@ public sealed class ServerStore
                         Desired = desired,
                         PolicyPath = PolicyPathOf(_state.Policies, c.PolicyNodeId),
                         OutstandingCount = desired.Count(d => !managed.Contains(d.Key)),
+                        IsServer = IsServerRecord(c),
                     };
                 }).OrderBy(v => v.Record.Status).ThenBy(v => v.Hostname, StringComparer.OrdinalIgnoreCase).ToList(),
             };
@@ -432,6 +444,7 @@ public sealed class ServerStore
             };
             _state.Clients.Add(c);
             Save();
+            WritePolicyFiles();
             AuditLog.Info("Server", $"Pre-staged client {c.Hostname} ({c.MacSummary}) as {c.Code} in {PolicyPathOf(_state.Policies, c.PolicyNodeId)} by {by}.");
             return c;
         }
@@ -459,6 +472,7 @@ public sealed class ServerStore
             target.ApprovedAt = DateTimeOffset.Now;
             _state.Clients.Remove(old);
             Save();
+            WritePolicyFiles();
             AuditLog.Success("Server", $"{target.Hostname} now replaces {old.Hostname} as {target.Code} in {PolicyPathOf(_state.Policies, target.PolicyNodeId)} (by {by}). Its software will be installed.");
             return true;
         }
@@ -494,10 +508,12 @@ public sealed class ServerStore
                 string? target = c.PolicyNodeId;
                 if (update.Placements.TryGetValue(c.Id, out var placed)) target = string.IsNullOrWhiteSpace(placed) ? null : placed;
                 if (target != null && !byId.ContainsKey(target)) target = null;
+                if (IsServerRecord(c)) target = null;
                 if (target != c.PolicyNodeId) { moved++; c.PolicyNodeId = target; }
             }
             _state.Policies = nodes;
             Save();
+            WritePolicyFiles();
             AuditLog.Success("Policies", $"Policy changes applied by {by}: {nodes.Count(n => n.IsPolicy)} policies, {nodes.Count(n => !n.IsPolicy)} folders, {moved} computer(s) moved. Agents update at their next check-in.");
             return null;
         }
@@ -531,6 +547,20 @@ public sealed class ServerStore
             var item = review.Item.Clone();
             item.Scope = InstallScope.Machine;
 
+            var requester = _state.Clients.FirstOrDefault(c => c.Id == review.ClientId);
+            if (!string.IsNullOrWhiteSpace(req.CreatePolicyName))
+            {
+                var node = new PolicyNode { Name = req.CreatePolicyName.Trim(), Order = _state.Policies.Count(p => p.ParentId == null) };
+                _state.Policies.Add(node);
+                req.AddToPolicyNodeId = node.Id;
+                req.AssignClientToNodeId = node.Id;
+                AuditLog.Info("Policies", $"Policy \"{node.Name}\" created while approving {item.DisplayName} (by {by}).");
+            }
+            if (requester != null && !IsServerRecord(requester) && !string.IsNullOrWhiteSpace(req.AssignClientToNodeId) && _state.Policies.Any(p => p.Id == req.AssignClientToNodeId))
+            {
+                requester.PolicyNodeId = req.AssignClientToNodeId;
+                AuditLog.Info("Policies", $"{requester.Hostname} placed in {PolicyPathOf(_state.Policies, requester.PolicyNodeId)} (by {by}).");
+            }
             if (!string.IsNullOrWhiteSpace(req.AddToPolicyNodeId))
             {
                 var node = _state.Policies.FirstOrDefault(l => l.Id == req.AddToPolicyNodeId);
@@ -550,6 +580,7 @@ public sealed class ServerStore
             review.DecisionNote = req.Note;
             review.DeployedTo = _state.Clients.Where(c => targets.Contains(c.Id)).Select(c => c.Hostname).ToList();
             Save();
+            WritePolicyFiles();
             AuditLog.Success("Review", $"Approved {item.DisplayName} for {string.Join(", ", review.DeployedTo)} (by {by}).");
             return true;
         }
@@ -592,5 +623,192 @@ public sealed class ServerStore
             _state.EnrolmentTokens.Add(new EnrolmentToken { TokenHash = Hash(token), ExpiresAt = expires, AutoApprove = req.AutoApprove, PolicyNodeId = req.PolicyNodeId, CreatedBy = by });
         });
         return new EnrolmentTokenResponse { Token = token, ExpiresAt = expires };
+    }
+
+    // ------------------------------------------------------------------ the server itself
+
+    static readonly HashSet<string> ServerMacs = SystemInfo.MacAddresses().Select(SystemInfo.NormaliseMac).ToHashSet();
+
+    /// <summary>The server's own agent record (by hostname or MAC). It is never placed in a policy.</summary>
+    public static bool IsServerRecord(ClientRecord c) =>
+        c.Hostname.Equals(Environment.MachineName, StringComparison.OrdinalIgnoreCase) ||
+        c.Macs.Any(m => ServerMacs.Contains(SystemInfo.NormaliseMac(m)));
+
+    // ------------------------------------------------------------------ policy files, import & verification
+
+    public static string PolicyDirectory => Path.Combine(AppPaths.MachineData, "Policies");
+
+    /// <summary>One file per top-level policy (with its folders and members) so policies can be backed up and re-imported.</summary>
+    public List<PolicyFile> BuildPolicyFiles()
+    {
+        lock (_gate)
+        {
+            var files = new List<PolicyFile>();
+            foreach (var top in _state.Policies.Where(p => p.ParentId == null))
+            {
+                var folders = _state.Policies.Where(p => p.ParentId != null && Ancestors(p).Contains(top.Id)).Select(p => p.Clone()).ToList();
+                var ids = folders.Select(f => f.Id).Append(top.Id).ToHashSet();
+                files.Add(new PolicyFile
+                {
+                    Server = Environment.MachineName,
+                    Policy = top.Clone(),
+                    Folders = folders,
+                    Members = _state.Clients.Where(c => c.PolicyNodeId != null && ids.Contains(c.PolicyNodeId))
+                        .Select(c => new PolicyMember { Code = c.Code, Hostname = c.Hostname, Macs = c.Macs.ToList(), NodeId = c.PolicyNodeId!, Items = c.Items.Select(i => i.Clone()).ToList() }).ToList(),
+                });
+            }
+            return files;
+        }
+    }
+
+    IEnumerable<string> Ancestors(PolicyNode n)
+    {
+        var cur = n;
+        var guard = 0;
+        while (cur?.ParentId != null && guard++ < 64)
+        {
+            yield return cur.ParentId;
+            cur = _state.Policies.FirstOrDefault(p => p.Id == cur.ParentId);
+        }
+    }
+
+    static string SafeFileName(string s) => string.Concat(s.Select(c => Path.GetInvalidFileNameChars().Contains(c) || c == ' ' ? '_' : c));
+
+    public void WritePolicyFiles()
+    {
+        try
+        {
+            Directory.CreateDirectory(PolicyDirectory);
+            var files = BuildPolicyFiles();
+            var written = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var f in files)
+            {
+                var name = $"{SafeFileName(f.Policy.Name)}_{f.Policy.Id[..8]}.policy.json";
+                Json.WriteFile(Path.Combine(PolicyDirectory, name), f);
+                written.Add(name);
+            }
+            foreach (var old in Directory.GetFiles(PolicyDirectory, "*.policy.json"))
+                if (!written.Contains(Path.GetFileName(old))) File.Delete(old);
+        }
+        catch (Exception ex)
+        {
+            AuditLog.Warn("Policies", $"Could not write policy files: {ex.Message}");
+        }
+    }
+
+    void AutoImportPolicyFiles()
+    {
+        try
+        {
+            if (!Directory.Exists(PolicyDirectory)) return;
+            var files = Directory.GetFiles(PolicyDirectory, "*.policy.json").Select(f => Json.ReadFile<PolicyFile>(f)).Where(f => f != null).Cast<PolicyFile>().ToList();
+            if (files.Count == 0) return;
+            var r = ImportPolicies(files, "start-up (policy files found)");
+            AuditLog.Success("Policies", $"Restored {r.Policies} policies from {PolicyDirectory}.");
+        }
+        catch (Exception ex) { AuditLog.Warn("Policies", $"Policy files could not be restored: {ex.Message}"); }
+    }
+
+    /// <summary>
+    /// Imports policy files: policies/folders are replaced by id, members are matched to existing computers by identifier
+    /// then MAC (or pre-staged when not known yet), and every affected agent is asked to verify its policy.
+    /// </summary>
+    public PolicyImportResult ImportPolicies(List<PolicyFile> files, string by)
+    {
+        lock (_gate)
+        {
+            var result = new PolicyImportResult();
+            foreach (var f in files)
+            {
+                var ids = f.Folders.Select(x => x.Id).Append(f.Policy.Id).ToHashSet();
+                _state.Policies.RemoveAll(p => ids.Contains(p.Id));
+                var top = f.Policy.Clone();
+                top.ParentId = null;
+                _state.Policies.Add(top);
+                _state.Policies.AddRange(f.Folders.Select(x => x.Clone()));
+                result.Policies++;
+                result.Folders += f.Folders.Count;
+
+                foreach (var m in f.Members)
+                {
+                    var macs = m.Macs.Select(SystemInfo.NormaliseMac).ToHashSet();
+                    var c = _state.Clients.FirstOrDefault(x => x.Code.Equals(m.Code, StringComparison.OrdinalIgnoreCase))
+                            ?? _state.Clients.FirstOrDefault(x => x.Macs.Any(mac => macs.Contains(SystemInfo.NormaliseMac(mac))));
+                    if (c == null)
+                    {
+                        c = new ClientRecord { Code = m.Code, Hostname = m.Hostname, Macs = m.Macs.ToList(), Status = ClientStatus.PreStaged, Notes = "Imported from a policy file." };
+                        _state.Clients.Add(c);
+                        result.MembersPreStaged++;
+                    }
+                    else result.MembersMatched++;
+                    if (IsServerRecord(c)) continue;
+                    c.PolicyNodeId = m.NodeId;
+                    foreach (var i in m.Items.Where(i => c.Items.All(x => x.Key != i.Key))) c.Items.Add(i);
+                }
+            }
+            result.VerificationsQueued = QueueVerification(null);
+            Save();
+            WritePolicyFiles();
+            AuditLog.Success("Policies", $"Imported {result.Policies} policies ({result.Folders} folders) by {by}: {result.MembersMatched} computers matched, {result.MembersPreStaged} pre-staged, {result.VerificationsQueued} agents asked to verify.");
+            return result;
+        }
+    }
+
+    /// <summary>Asks agents (all, or one) to report their policy view so the server can confirm it matches.</summary>
+    public int QueueVerification(string? clientId)
+    {
+        lock (_gate)
+        {
+            int n = 0;
+            foreach (var c in _state.Clients.Where(c => c.Status == ClientStatus.Approved && (clientId == null || c.Id == clientId)))
+            {
+                c.PendingActions.RemoveAll(a => a.Type == AgentActionType.VerifyPolicy);
+                c.PendingActions.Add(new AgentAction { Type = AgentActionType.VerifyPolicy, Trigger = "Policy verification" });
+                c.Verification = new PolicyVerification { RequestedAt = DateTimeOffset.Now };
+                n++;
+            }
+            Save();
+            return n;
+        }
+    }
+
+    public void ReportVerification(ClientRecord client, PolicyVerifyReport report)
+    {
+        lock (_gate)
+        {
+            var expectedPath = PolicyPathOf(_state.Policies, client.PolicyNodeId);
+            var expected = DesiredFor(client).Select(d => d.Key).ToHashSet();
+            var got = report.DesiredKeys.ToHashSet();
+            var missing = expected.Except(got).Count();
+            var extra = got.Except(expected).Count();
+            var notInstalled = expected.Except(report.ManagedKeys).Count();
+            var ok = missing == 0 && extra == 0 && string.Equals(expectedPath, report.PolicyPath ?? "Unassigned", StringComparison.Ordinal);
+            client.Verification = new PolicyVerification
+            {
+                RequestedAt = client.Verification?.RequestedAt ?? DateTimeOffset.Now,
+                At = DateTimeOffset.Now,
+                Ok = ok,
+                Detail = ok
+                    ? (notInstalled == 0 ? "Verified: policy and software match" : $"Verified: policy matches; {notInstalled} app(s) still installing")
+                    : $"Mismatch: agent reports \"{report.PolicyPath}\" with {got.Count} app(s), server expects \"{expectedPath}\" with {expected.Count}. The agent re-applies at its next check-in.",
+            };
+            Save();
+            AuditLog.Write(ok ? AuditLevel.Success : AuditLevel.Warning, "Policies", $"{client.Hostname}: {client.Verification.Detail}");
+        }
+    }
+
+    /// <summary>Inventory "managed" tick: asks the agent to raise a request (it goes to Review) to manage an installed app.</summary>
+    public bool RequestManage(string clientId, SoftwareItem item, string by) => ClientOp(clientId, c =>
+    {
+        c.PendingActions.Add(new AgentAction { Type = AgentActionType.AdoptManaged, Item = item, Trigger = $"Inventory ({by})" });
+        AuditLog.Info("Review", $"Asked {c.Hostname} to request management of {item.DisplayName} (by {by}).");
+    });
+
+    public void SetJoinKey(string key, string by)
+    {
+        var k = NormaliseJoinKey(key);
+        if (k.Length != 8) throw new ArgumentException("A join key is 8 digits.");
+        Mutate(() => _state.JoinKey = k);
+        AuditLog.Warn("Server", $"Join key restored from a backup by {by}.");
     }
 }

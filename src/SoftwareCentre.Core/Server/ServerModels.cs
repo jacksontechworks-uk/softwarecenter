@@ -37,8 +37,56 @@ public sealed class ClientRecord
     public DateTimeOffset? InventoryAt { get; set; }
     public List<DeploymentResult> History { get; set; } = new();
     public List<AgentAction> PendingActions { get; set; } = new();
+    public PolicyVerification? Verification { get; set; }
 
     [JsonIgnore] public string MacSummary => string.Join(", ", Macs);
+}
+
+public sealed class PolicyVerification
+{
+    public DateTimeOffset RequestedAt { get; set; }
+    public DateTimeOffset? At { get; set; }
+    public bool? Ok { get; set; }
+    public string Detail { get; set; } = "Waiting for the agent to check in";
+}
+
+/// <summary>One top-level policy with its folders and members, as stored in %ProgramData%\SoftwareCentre\Policies and in exports.</summary>
+public sealed class PolicyFile
+{
+    public int FormatVersion { get; set; } = 1;
+    public DateTimeOffset ExportedAt { get; set; } = DateTimeOffset.Now;
+    public string? Server { get; set; }
+    public PolicyNode Policy { get; set; } = new();
+    public List<PolicyNode> Folders { get; set; } = new();
+    public List<PolicyMember> Members { get; set; } = new();
+}
+
+public sealed class PolicyMember
+{
+    public string Code { get; set; } = "";
+    public string Hostname { get; set; } = "";
+    public List<string> Macs { get; set; } = new();
+    public string NodeId { get; set; } = "";
+    public List<SoftwareItem> Items { get; set; } = new();
+}
+
+public sealed class PolicyImportResult
+{
+    public int Policies { get; set; }
+    public int Folders { get; set; }
+    public int MembersMatched { get; set; }
+    public int MembersPreStaged { get; set; }
+    public int VerificationsQueued { get; set; }
+}
+
+public sealed class ManageRequest
+{
+    public SoftwareItem Item { get; set; } = new();
+}
+
+public sealed class JoinKeyRequest
+{
+    public string Key { get; set; } = "";
 }
 
 /// <summary>
@@ -129,6 +177,8 @@ public sealed class ClientView
     public List<SoftwareItem> Desired { get; set; } = new();
     public string PolicyPath { get; set; } = "Unassigned";
     public int OutstandingCount { get; set; }
+    /// <summary>This record is the server machine itself (never placed in a policy).</summary>
+    public bool IsServer { get; set; }
 
     [JsonIgnore] public string Id => Record.Id;
     [JsonIgnore] public string Hostname => Record.Hostname;
@@ -153,6 +203,10 @@ public sealed class ApproveReviewRequest
 {
     public List<string> ClientIds { get; set; } = new();
     public string? AddToPolicyNodeId { get; set; }
+    /// <summary>Place the requesting computer in this policy/folder (used when it is unassigned).</summary>
+    public string? AssignClientToNodeId { get; set; }
+    /// <summary>Create a new top-level policy with this name, place the computer in it and add the software.</summary>
+    public string? CreatePolicyName { get; set; }
     public string? Note { get; set; }
 }
 

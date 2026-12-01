@@ -8,7 +8,7 @@ namespace SoftwareCentre.Core.Protocol;
 public enum ClientStatus { PreStaged, Pending, Approved, Rejected }
 public enum SelfServiceMode { RequireApproval, InstallThenReview }
 public enum ReviewStatus { Pending, Approved, Rejected }
-public enum AgentActionType { Install, Upgrade, Uninstall, Inventory, UpdateAll, CheckIn, UpdateAgent }
+public enum AgentActionType { Install, Upgrade, Uninstall, Inventory, UpdateAll, CheckIn, UpdateAgent, VerifyPolicy, AdoptManaged }
 public enum AgentUpdateMode { Manual, Scheduled, Automatic }
 public enum SelfServiceDecision { PendingReview, InstallNow, AlreadyAssigned, Rejected, NotApproved }
 
@@ -57,6 +57,16 @@ public sealed class RegisterRequest
     public string? JoinKey { get; set; }
     /// <summary>Identifier of an existing computer this one replaces (new hardware).</summary>
     public string? ReplaceCode { get; set; }
+    /// <summary>The identifier this agent had before (lets agents re-join a restored server without a key, when the MAC also matches).</summary>
+    public string? PreviousCode { get; set; }
+}
+
+/// <summary>Agent's view of its policy, sent when the server asks it to verify (e.g. after a policy import).</summary>
+public sealed class PolicyVerifyReport
+{
+    public string? PolicyPath { get; set; }
+    public List<string> DesiredKeys { get; set; } = new();
+    public List<string> ManagedKeys { get; set; } = new();
 }
 
 public sealed class RegisterResponse

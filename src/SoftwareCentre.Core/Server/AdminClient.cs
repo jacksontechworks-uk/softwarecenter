@@ -74,6 +74,12 @@ public sealed class AdminClient : IDisposable
     public Task ReplaceClientAsync(string newId, string oldCodeOrId) => Post($"api/admin/clients/{newId}/replace", new ReplaceClientRequest { Old = oldCodeOrId });
     public Task<Security.VulnerabilityReport> VulnerabilitiesAsync() => Get<Security.VulnerabilityReport>("api/admin/vulnerabilities");
     public Task StartVulnerabilityScanAsync() => Post("api/admin/vulnerabilities/scan");
+    public Task<List<PolicyFile>> ExportPoliciesAsync() => Get<List<PolicyFile>>("api/admin/policies/export");
+    public async Task<PolicyImportResult> ImportPoliciesAsync(List<PolicyFile> files) => (await Send<PolicyImportResult>(HttpMethod.Post, "api/admin/policies/import", files))!;
+    public Task VerifyPoliciesAsync() => Post("api/admin/policies/verify");
+    public Task VerifyClientAsync(string id) => Post($"api/admin/clients/{id}/verify");
+    public Task RequestManageAsync(string id, SoftwareItem item) => Post($"api/admin/clients/{id}/manage", new ManageRequest { Item = item });
+    public Task SetJoinKeyAsync(string key) => Send<object>(HttpMethod.Put, "api/admin/join-key", new JoinKeyRequest { Key = key });
     public Task StopVulnerabilityScanAsync() => Post("api/admin/vulnerabilities/stop");
     public async Task<string> RegenerateJoinKeyAsync() => (await Send<JoinVerifyResponse>(HttpMethod.Post, "api/admin/join-key/regenerate", new { }))?.Proof ?? "";
     public Task<Repository.RepositoryStatus> RepositoryAsync() => Get<Repository.RepositoryStatus>("api/admin/repo");

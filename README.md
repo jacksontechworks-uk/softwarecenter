@@ -43,6 +43,10 @@ Requires Windows 10 1809+, Windows 11, or Windows Server 2019+ (x64).
 - **Drag and drop** computers anywhere in the tree (policy, folder or Unassigned), and drag folders between policies.
 - Changes are staged until you click **Apply changes**. Agents then install their new software at their next check-in.
 - Approved self-service requests can be added to a policy or folder, or to individual computers.
+- **Policy files & backup**: every policy (with its folders, software and member computers) is saved as a file in `%ProgramData%\SoftwareCentre\Policies`. **Export / Import** in the Policies window saves or restores everything, optionally with the **server identity** (certificate and join key). After reinstalling the server, existing agents then reconnect by themselves, keeping their identifiers and policies. If the server starts with no policies but finds policy files, it restores them automatically.
+- **Verification**: after an import (or on demand with *Verify agents*), each agent reports the policy and software it has, and the server shows ✓ or a mismatch per computer.
+- **The server itself** is detected and shown as *This computer* under Computers. It's never placed in a policy, and the agent on the server is optional.
+- **Inventory → Managed**: ticking *Managed* on an installed app in a computer's inventory makes its agent raise a request. On approval under Review, a computer without a policy must be placed in one (or a new one is created there), and the app is added to that policy.
 
 **Local software repository (server)**
 - The server can host winget packages locally, either the software used in your policies (recommended) or the **entire winget catalogue** (the latest version of every package).
@@ -51,7 +55,7 @@ Requires Windows 10 1809+, Windows 11, or Windows Server 2019+ (x64).
 - **Agents can use the server as their repository**: they install and update winget software from the server instead of the internet, with optional internet fallback. Installers are hash-verified by winget. The agent trusts the server's pinned certificate so winget can download from it.
 
 **Agents & identifiers**
-- The agent runs as a Windows service (LocalSystem), with a **tray icon** by the clock for each logged-in user. On a workstation, clicking it opens a limited window: *This workstation is managed by SERVER*, with the identifier, policy, status, assigned software and (if allowed) *Request software…*. On the server, it opens the console.
+- The agent and server run as Windows services (LocalSystem). The services themselves start the **tray icon** by the clock in every signed-in user's session (no sign-out needed), and on Windows 11 the icon is promoted out of the overflow area. On a workstation, clicking it opens a limited window: *This workstation is managed by SERVER*, with the identifier, policy, status, assigned software and (if allowed) *Request software…*. On the server, it opens the console.
 - Computers join with the server's **8-digit join key**. The key also proves the server's identity, so its certificate is pinned without comparing fingerprints. Keys can be regenerated, and repeated wrong attempts are throttled.
 - Every agent gets its own **identifier** (e.g. `SC-7F3K-92QD`), shown on the server, in the client app and in the tray.
 - Agents report their **hostname and MAC addresses**. When Windows is **re-installed**, the agent is recognised by MAC, keeps its identifier and approval, and its policy's software is installed again automatically.

@@ -71,6 +71,8 @@ public sealed class ServerHost : IAsyncDisposable
         _ = Task.Run(() => DailyScanLoopAsync(_stop.Token));
         Repo = new Repository.LocalRepository(() => Store.RepositorySettings, Store.RepositoryTargets);
         _ = Task.Run(() => Repo.RunPeriodicAsync(_stop.Token));
+        Store.WritePolicyFiles();
+        _ = Task.Run(() => Util.TrayLauncher.RunAsync(_stop.Token));
 
         var app = builder.Build();
         Map(app, adminKey);
@@ -192,6 +194,9 @@ public sealed class ServerHost : IAsyncDisposable
         app.MapPost("/api/agent/results", (HttpRequest http, ResultReport req) =>
             Agent(http, c => { s.ReportResults(c, req); return Results.Ok(); }));
 
+        app.MapPost("/api/agent/verify", (HttpRequest http, PolicyVerifyReport req) =>
+            Agent(http, c => { s.ReportVerification(c, req); return Results.Ok(); }));
+
         app.MapPost("/api/agent/inventory", (HttpRequest http, InventoryReport req) =>
             Agent(http, c => { s.ReportInventory(c, req); return Results.Ok(); }));
 
@@ -242,6 +247,12 @@ public sealed class ServerHost : IAsyncDisposable
             }
             return Results.Ok();
         }));
+        app.MapGet("/api/admin/policies/export", (HttpRequest h) => Admin(h, () => Results.Ok(s.BuildPolicyFiles())));
+        app.MapPost("/api/admin/policies/import", (HttpRequest h, List<PolicyFile> files) => Admin(h, () => Results.Ok(s.ImportPolicies(files, By(h)))));
+        app.MapPost("/api/admin/policies/verify", (HttpRequest h) => Admin(h, () => Results.Ok(s.QueueVerification(null))));
+        app.MapPost("/api/admin/clients/{id}/verify", (HttpRequest h, string id) => Admin(h, () => Results.Ok(s.QueueVerification(id))));
+        app.MapPost("/api/admin/clients/{id}/manage", (HttpRequest h, string id, ManageRequest r) => Admin(h, () => OkOr404(s.RequestManage(id, r.Item, By(h)))));
+        app.MapPut("/api/admin/join-key", (HttpRequest h, JoinKeyRequest r) => Admin(h, () => { s.SetJoinKey(r.Key, By(h)); return Results.Ok(); }));
         app.MapPost("/api/admin/vulnerabilities/stop", (HttpRequest h) => Admin(h, () => { _scanCts?.Cancel(); AuditLog.Warn("Vulnerabilities", $"Scan stopped by {By(h)}."); return Results.Ok(); }));
         app.MapPost("/api/admin/join-key/regenerate", (HttpRequest h) => Admin(h, () => Results.Ok(new JoinVerifyResponse { Proof = s.RegenerateJoinKey(By(h)) })));
         app.MapGet("/api/admin/repo", (HttpRequest h) => Admin(h, () => Results.Ok(Repo!.Status())));

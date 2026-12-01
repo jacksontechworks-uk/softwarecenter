@@ -67,22 +67,57 @@ public partial class ReviewPage : UserControl, IPage
         if (sel.Count == 0) return;
         var s = ServerContext.Snapshot!;
         var requesting = sel.Select(r => r.ClientId).ToHashSet();
-        var others = s.Clients.Where(c => c.Record.Status == ClientStatus.Approved && !requesting.Contains(c.Id)).ToList();
+        var requesters = s.Clients.Where(c => requesting.Contains(c.Id)).ToList();
+        var unassigned = requesters.Where(c => c.Record.PolicyNodeId == null && !c.IsServer).ToList();
+        var others = s.Clients.Where(c => c.Record.Status == ClientStatus.Approved && !requesting.Contains(c.Id) && !c.IsServer).ToList();
+        var nodes = s.Policies.Select(l => (ServerStore.PolicyPathOf(s.Policies, l.Id), l.Id)).OrderBy(x => x.Item1).ToList();
+        const string NewPolicy = "__new";
 
         var form = new FormDialog(Window.GetWindow(this), "Approve software",
-                $"Approve {string.Join(", ", sel.Select(r => r.Item.DisplayName).Distinct())} for {string.Join(", ", sel.Select(r => r.Hostname).Distinct())}.", "Approve and deploy")
-            .Note("The requesting computer(s) always receive the software. You can also deploy it to other computers now, or add it to a policy or folder so every computer in it gets it.")
-            .MultiCheck("clients", "Also deploy to", others.Select(c => ($"{c.Hostname}{(c.Online ? "" : "  (offline)")}", c.Id, false)))
-            .Choice("list", "Add to policy / folder", new[] { ("Don't add to a policy", "") }.Concat(s.Policies.Select(l => (ServerStore.PolicyPathOf(s.Policies, l.Id), l.Id)).OrderBy(x => x.Item1)), "")
+                $"Approve {string.Join(", ", sel.Select(r => r.Item.DisplayName).Distinct())} for {string.Join(", ", sel.Select(r => r.Hostname).Distinct())}.", "Approve and deploy");
+
+        if (unassigned.Count > 0)
+        {
+            // To complete approval the computer must be in a policy: pick one or create it here, and the app is added to it.
+            form.Note($"{string.Join(", ", unassigned.Select(c => c.Hostname))} {(unassigned.Count == 1 ? "is" : "are")} not in a policy yet. To complete the approval, choose a policy (or create one). The computer is placed in it and the software is added to it, so it is installed and kept up to date.")
+                .Choice("assign", "Policy for this computer", new[] { ("Create a new policy…", NewPolicy) }.Concat(nodes), nodes.Count == 0 ? NewPolicy : nodes[0].Id)
+                .Text("newName", "New policy name (if creating one)", "", "e.g. Office, Classroom 4")
+                .Validate(f => f.V<string>("assign") == NewPolicy && f.S("newName").Length == 0 ? "Enter a name for the new policy." : null);
+        }
+        else
+        {
+            var current = requesters.Select(c => c.Record.PolicyNodeId).Distinct().ToList();
+            var defaultNode = current.Count == 1 && current[0] != null ? current[0]! : "";
+            form.Note("The software is added to the computer's policy (so every computer in it gets it), or to the requesting computer only.")
+                .Choice("list", "Add to", new[] { ("This computer only", "") }.Concat(nodes), defaultNode);
+        }
+        form.MultiCheck("clients", "Also deploy to (individually)", others.Select(c => ($"{c.Hostname}{(c.Online ? "" : "  (offline)")}", c.Id, false)), maxHeight: 140)
             .Text("note", "Note (optional)");
         if (!form.ShowForm()) return;
 
         var extra = form.L("clients");
-        var listId = form.V<string>("list");
+        var assign = unassigned.Count > 0 ? form.V<string>("assign") : null;
+        var newName = form.S("newName");
+        var listId = unassigned.Count > 0 ? (assign == NewPolicy ? null : assign) : form.V<string>("list");
+
         await ServerContext.RunAsync(async c =>
         {
             foreach (var r in sel)
-                await c.ApproveReviewAsync(r.Id, new ApproveReviewRequest { ClientIds = extra, AddToPolicyNodeId = string.IsNullOrEmpty(listId) ? null : listId, Note = form.S("note") });
+            {
+                var req = new ApproveReviewRequest { ClientIds = extra, Note = form.S("note"), AddToPolicyNodeId = string.IsNullOrEmpty(listId) ? null : listId };
+                if (unassigned.Any(u => u.Id == r.ClientId) || assign != null)
+                {
+                    if (assign == NewPolicy && listId == null) req.CreatePolicyName = newName;
+                    else req.AssignClientToNodeId = listId;
+                }
+                await c.ApproveReviewAsync(r.Id, req);
+                if (req.CreatePolicyName != null)
+                {
+                    // Created once; use it for the remaining requests.
+                    var snap = await c.SnapshotAsync();
+                    listId = snap.Policies.LastOrDefault(p => p.ParentId == null && p.Name == newName)?.Id;
+                }
+            }
         });
     }
 

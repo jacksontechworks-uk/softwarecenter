@@ -280,7 +280,6 @@ public sealed class PackagePickerDialog : DialogShell
         bar.Children.Add(go);
         bar.Children.Add(_query);
         Body.Children.Add(bar);
-        _results.DisplayMemberPath = nameof(PackageInfo.Name);
         _results.ItemTemplate = BuildTemplate();
         Body.Children.Add(_results);
         Body.Children.Add(_status);

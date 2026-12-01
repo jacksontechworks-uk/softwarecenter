@@ -19,6 +19,7 @@ public sealed class ClientRow
     public string Code => R.Code;
     public string PolicyPath => View.PolicyPath;
     public string Disk => R.DiskTotalGb > 0 ? $"{R.DiskFreeGb:0} GB" : "—";
+    public string VerifiedText => R.Verification switch { null => "—", { Ok: true } => "✓", { Ok: false } => "✗ mismatch", _ => "pending" };
     public string StatusText => View.StatusText;
     public string Tone => R.Status switch
     {
@@ -79,9 +80,51 @@ public partial class ClientsPage : UserControl, IPage
         if (s == null) return;
         var selected = Selected().Select(r => r.Id).ToHashSet();
         _rows.Clear();
-        foreach (var c in s.Clients) _rows.Add(new ClientRow(c));
+        foreach (var c in s.Clients.Where(c => !c.IsServer)) _rows.Add(new ClientRow(c));
+        RenderSelf(s);
         foreach (var r in _rows.Where(r => selected.Contains(r.Id))) Table.SelectedItems.Add(r);
         RenderDetails();
+    }
+
+    ClientView? _self;
+
+    /// <summary>The server is shown in its own section and never placed in a policy.</summary>
+    void RenderSelf(AdminSnapshot s)
+    {
+        _self = s.Clients.FirstOrDefault(c => c.IsServer);
+        var agent = Core.Util.ServiceControl.Query(Core.AppPaths.AgentServiceName);
+        SelfText.Text = $"{Environment.MachineName} · {Core.Util.SystemInfo.OsDescription} · {Core.Util.SystemInfo.PrimaryIPv4} · "
+                        + (_self == null
+                            ? (agent == Core.Util.ServiceState.NotInstalled ? "agent not installed (not required on the server)" : $"agent service {agent.ToString().ToLowerInvariant()}")
+                            : $"agent {_self.Record.Code}, {_self.StatusText.ToLowerInvariant()}, last seen {Ui.Relative(_self.Record.LastSeen)} · not part of any policy");
+        SelfInstallButton.Visibility = agent == Core.Util.ServiceState.NotInstalled ? Visibility.Visible : Visibility.Collapsed;
+        SelfInventoryButton.Visibility = _self != null ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    async void SelfInstall_Click(object sender, RoutedEventArgs e)
+    {
+        if (!Ui.Confirm("Install agent on this computer", "Optional: the agent lets the server keep its own software up to date. The server is not placed in any policy. Install it?", "Install agent")) return;
+        await MainWindow.Current!.Busy(() => Hosting.ElevatedActions.InvokeAsync("install-local-agent"));
+        await ServerContext.RefreshAsync();
+    }
+
+    void SelfInventory_Click(object sender, RoutedEventArgs e)
+    {
+        if (_self != null) ShowInventory(new ClientRow(_self));
+    }
+
+    async void Verify_Click(object sender, RoutedEventArgs e)
+    {
+        var sel = RequireSelection();
+        if (sel.Count == 0) return;
+        await ServerContext.RunAsync(async c => { foreach (var r in sel) await c.VerifyClientAsync(r.Id); });
+    }
+
+    async void Reinstall_Click(object sender, RoutedEventArgs e)
+    {
+        var sel = RequireSelection();
+        if (sel.Count == 0) return;
+        await AgentDeployFlow.DeployAsync(Window.GetWindow(this), sel.Select(s => s.Hostname).ToList(), reinstall: true);
     }
 
     void Filter_TextChanged(object sender, TextChangedEventArgs e) => _view?.Refresh();
@@ -280,26 +323,76 @@ public partial class ClientsPage : UserControl, IPage
     void Inventory_View_Click(object sender, RoutedEventArgs e)
     {
         var c = Selected().FirstOrDefault();
-        if (c == null) return;
+        if (c != null) ShowInventory(c);
+    }
+
+    public sealed class InventoryRow : ObservableObject
+    {
+        bool _managed;
+        public InstalledPackage P { get; init; } = new();
+        public string Name => P.Name;
+        public string Id => P.Id;
+        public string? Version => P.Version;
+        public string? Available => P.Available;
+        public string Source => P.Source == Core.Packages.PackageSource.Winget ? "winget" : "choco";
+        public bool Managed { get => _managed; set => Set(ref _managed, value); }
+        public bool WasManaged { get; init; }
+        public string? Status { get; set; }
+    }
+
+    /// <summary>
+    /// Inventory. Ticking "Managed" on an app asks the computer's agent to raise a request for it (it appears under
+    /// Review). Approving it there adds the app to the computer's policy (or a new one) so it is kept up to date.
+    /// </summary>
+    void ShowInventory(ClientRow c)
+    {
         var w = new Window
         {
             Title = $"Inventory — {c.Hostname}",
             Owner = Window.GetWindow(this),
-            Width = 900, Height = 600,
+            Width = 980, Height = 640,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Background = (System.Windows.Media.Brush)FindResource("WindowBrush"),
         };
-        var grid = new DataGrid { Margin = new Thickness(16), ItemsSource = c.R.Inventory };
-        grid.Columns.Add(new DataGridTextColumn { Header = "Name", Binding = new Binding("Name"), Width = new DataGridLength(2, DataGridLengthUnitType.Star) });
-        grid.Columns.Add(new DataGridTextColumn { Header = "Id", Binding = new Binding("Id"), Width = new DataGridLength(2, DataGridLengthUnitType.Star) });
-        grid.Columns.Add(new DataGridTextColumn { Header = "Version", Binding = new Binding("Version"), Width = new DataGridLength(1, DataGridLengthUnitType.Star) });
-        grid.Columns.Add(new DataGridTextColumn { Header = "Update", Binding = new Binding("Available"), Width = new DataGridLength(1, DataGridLengthUnitType.Star) });
-        grid.Columns.Add(new DataGridTextColumn { Header = "Source", Binding = new Binding("Source"), Width = new DataGridLength(90) });
-        grid.Columns.Add(new DataGridCheckBoxColumn { Header = "Managed", Binding = new Binding("Managed"), Width = new DataGridLength(80) });
+        var rows = c.R.Inventory.OrderBy(p => p.Name).Select(p => new InventoryRow { P = p, Managed = p.Managed, WasManaged = p.Managed }).ToList();
+        var grid = new DataGrid { Margin = new Thickness(16, 8, 16, 8), ItemsSource = rows, IsReadOnly = false };
+        grid.Columns.Add(new DataGridTextColumn { Header = "Name", Binding = new Binding("Name"), Width = new DataGridLength(2, DataGridLengthUnitType.Star), IsReadOnly = true });
+        grid.Columns.Add(new DataGridTextColumn { Header = "Id", Binding = new Binding("Id"), Width = new DataGridLength(2, DataGridLengthUnitType.Star), IsReadOnly = true });
+        grid.Columns.Add(new DataGridTextColumn { Header = "Version", Binding = new Binding("Version"), Width = new DataGridLength(1, DataGridLengthUnitType.Star), IsReadOnly = true });
+        grid.Columns.Add(new DataGridTextColumn { Header = "Update", Binding = new Binding("Available"), Width = new DataGridLength(1, DataGridLengthUnitType.Star), IsReadOnly = true });
+        grid.Columns.Add(new DataGridTextColumn { Header = "Source", Binding = new Binding("Source"), Width = new DataGridLength(70), IsReadOnly = true });
+        var tick = new FrameworkElementFactory(typeof(CheckBox));
+        tick.SetBinding(CheckBox.IsCheckedProperty, new Binding("Managed") { Mode = BindingMode.TwoWay, UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged });
+        tick.SetValue(HorizontalAlignmentProperty, HorizontalAlignment.Center);
+        grid.Columns.Add(new DataGridTemplateColumn { Header = "Managed", CellTemplate = new DataTemplate { VisualTree = tick }, Width = new DataGridLength(80) });
+
+        var info = new TextBlock
+        {
+            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(16, 12, 16, 0),
+            Text = (c.R.InventoryAt == null ? "No inventory received yet. Use Actions → Collect inventory now. " : $"{c.R.Inventory.Count} packages · collected {Ui.Relative(c.R.InventoryAt)}. ")
+                   + "Tick Managed on installed apps you want Software Centre to manage: the agent sends a request to Review, and once approved the app is added to this computer's policy and kept up to date.",
+        };
+        var send = new Button { Content = "Request management for ticked apps", Style = (Style)FindResource("PrimaryButton"), Margin = new Thickness(16, 0, 16, 14), HorizontalAlignment = HorizontalAlignment.Right };
+        send.Click += async (_, _) =>
+        {
+            var ticked = rows.Where(r => r.Managed && !r.WasManaged && !r.P.Id.StartsWith("ARP\\", StringComparison.OrdinalIgnoreCase)).ToList();
+            if (ticked.Count == 0) { Ui.Info("Nothing new ticked", "Tick Managed on apps that aren't managed yet."); return; }
+            if (await ServerContext.RunAsync(async a =>
+                {
+                    foreach (var r in ticked)
+                        await a.RequestManageAsync(c.Id, new SoftwareItem { Source = r.P.Source, Id = r.P.Id, Name = r.P.Name, Scope = Core.Packages.InstallScope.Machine });
+                }))
+            {
+                Ui.Info("Requests sent", $"{c.Hostname}'s agent raises {ticked.Count} request(s) at its next check-in. Approve them under Review"
+                        + (c.R.PolicyNodeId == null && !c.View.IsServer ? "; as this computer has no policy yet, you'll be asked to choose or create one." : "."));
+                w.Close();
+            }
+        };
         var dock = new DockPanel();
-        var info = new TextBlock { Text = c.R.InventoryAt == null ? "No inventory received yet. Use Actions → Collect inventory now." : $"{c.R.Inventory.Count} packages · collected {Ui.Relative(c.R.InventoryAt)}", Margin = new Thickness(16, 12, 16, 0) };
         DockPanel.SetDock(info, Dock.Top);
+        DockPanel.SetDock(send, Dock.Bottom);
         dock.Children.Add(info);
+        dock.Children.Add(send);
         dock.Children.Add(grid);
         w.Content = dock;
         w.ShowDialog();

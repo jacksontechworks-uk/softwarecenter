@@ -73,10 +73,25 @@ public partial class PoliciesPage : UserControl, IPage
     sealed record SoftwareLine(string Name, string Source, string From);
     sealed record ComputerLine(string Id, string Label);
 
+    bool _rebuilding;
+    string _signature = "";
+
     public PoliciesPage()
     {
         InitializeComponent();
-        ServerContext.Changed += () => Dispatcher.BeginInvoke(() => { if (_changes == 0) LoadFromServer(); });
+        // Background refreshes only rebuild the tree when something actually changed, and never while you have unsaved edits.
+        ServerContext.Changed += () => Dispatcher.BeginInvoke(() => { if (_changes == 0 && Signature() != _signature) LoadFromServer(); });
+    }
+
+    static string Signature()
+    {
+        var s = ServerContext.Snapshot;
+        if (s == null) return "";
+        return Core.Util.Json.Serialize(new
+        {
+            p = s.Policies,
+            c = s.Clients.Select(c => new { c.Id, c.Record.Hostname, c.Record.PolicyNodeId, c.Record.Status, c.Online, c.Record.Code, v = c.Record.Verification?.Detail }),
+        });
     }
 
     public async Task OnShownAsync()
@@ -91,8 +106,10 @@ public partial class PoliciesPage : UserControl, IPage
     {
         var s = ServerContext.Snapshot;
         if (s == null) return;
+        _signature = Signature();
         _nodes = s.Policies.Select(p => p.Clone()).ToList();
-        _clients = s.Clients.Where(c => c.Record.Status != ClientStatus.Rejected).ToList();
+        // The server itself is never placed in a policy.
+        _clients = s.Clients.Where(c => c.Record.Status != ClientStatus.Rejected && !c.IsServer).ToList();
         _placements = _clients.ToDictionary(c => c.Id, c => c.Record.PolicyNodeId);
         SetChanges(0);
         BuildTree();
@@ -147,6 +164,7 @@ public partial class PoliciesPage : UserControl, IPage
             foreach (var n in _nodes) _expanded.Add(n.Id);
             _firstBuild = false;
         }
+        _rebuilding = true;
         foreach (var vm in Flatten(roots))
         {
             vm.IsExpanded = _expanded.Contains(vm.Id);
@@ -158,9 +176,16 @@ public partial class PoliciesPage : UserControl, IPage
                 }
             };
         }
+        var keep = _selectedId;
         Tree.ItemsSource = roots;
+        _rebuilding = false;
+        _selectedId = keep;
         var sel = Flatten(roots).FirstOrDefault(v => v.Id == _selectedId);
-        if (sel != null) sel.IsSelected = true;
+        if (sel != null)
+        {
+            sel.IsSelected = true;
+            ShowEditor(sel);
+        }
         else ShowEditor(null);
     }
 
@@ -201,6 +226,7 @@ public partial class PoliciesPage : UserControl, IPage
 
     void Tree_SelectedItemChanged(object sender, RoutedPropertyChangedEventArgs<object> e)
     {
+        if (_rebuilding) return;
         var vm = e.NewValue as TreeNodeVm;
         _selectedId = vm?.Id;
         ShowEditor(vm);
@@ -309,7 +335,7 @@ public partial class PoliciesPage : UserControl, IPage
 
     void ShowEditor(TreeNodeVm? vm)
     {
-        EmptyPanel.Visibility = NodePanel.Visibility = ComputerPanel.Visibility = Visibility.Collapsed;
+        EmptyPanel.Visibility = NodePanel.Visibility = ComputerPanel.Visibility = UnassignedPanel.Visibility = Visibility.Collapsed;
         NewFolderButton.IsEnabled = vm?.Kind is TreeKind.Policy or TreeKind.Folder;
         DeleteButton.IsEnabled = vm?.Kind is TreeKind.Policy or TreeKind.Folder;
 
@@ -344,20 +370,18 @@ public partial class PoliciesPage : UserControl, IPage
 
     void ShowUnassigned()
     {
-        NodePanel.Visibility = Visibility.Visible;
-        _loadingEditor = true;
-        KindText.Text = "UNASSIGNED";
-        PathText.Text = "Computers not yet placed in a policy";
-        NameBox.Text = "Unassigned computers";
-        DescBox.Text = "New agents appear here. Drag them into a policy or folder.";
-        NameBox.IsEnabled = DescBox.IsEnabled = false;
-        InheritBox.Visibility = Visibility.Collapsed;
-        OwnHeader.Text = "Unassigned computers receive only software assigned to them individually";
-        OwnItems.ItemsSource = null;
-        InheritedItems.ItemsSource = null;
-        InheritedHeader.Text = "";
-        RenderComputersHere(null);
-        _loadingEditor = false;
+        UnassignedPanel.Visibility = Visibility.Visible;
+        var here = _clients.Where(c => _placements.GetValueOrDefault(c.Id) == null).OrderBy(c => c.Hostname)
+            .Select(c => new ComputerLine(c.Id, $"{c.Hostname}   ·   {c.Record.Code}   ·   {c.StatusText}")).ToList();
+        UnassignedList.ItemsSource = here;
+        UnassignedHeader.Text = $"Unassigned computers ({here.Count})";
+    }
+
+    void MoveUnassigned_Click(object sender, RoutedEventArgs e)
+    {
+        var ids = UnassignedList.SelectedItems.OfType<ComputerLine>().Select(c => c.Id).ToList();
+        if (ids.Count == 0) { Ui.Info("Nothing selected", "Select computers in the list (Ctrl/Shift for several)."); return; }
+        MoveComputers(ids);
     }
 
     List<SoftwareLine> EffectiveFromNode(string? nodeId, bool includeOwn)
@@ -406,6 +430,34 @@ public partial class PoliciesPage : UserControl, IPage
         var lines = EffectiveFromNode(nodeId, includeOwn: true);
         lines.AddRange(r.Items.Select(i => new SoftwareLine(i.DisplayName, i.SourceLabel, "This computer only")));
         CompSoftware.ItemsSource = lines;
+
+        var v = r.Verification;
+        var tone = v?.Ok == true ? "Success" : v?.Ok == false ? "Danger" : "Neutral";
+        VerifyBorder.SetResourceReference(Border.BackgroundProperty, tone == "Neutral" ? "NeutralSoftBrush" : tone + "SoftBrush");
+        VerifyText.Text = v == null ? "Policy not verified yet. Click Verify policy to ask the agent to confirm."
+            : v.At == null ? $"Verification requested {Ui.Relative(v.RequestedAt)}: waiting for the agent to check in."
+            : $"{v.Detail} ({Ui.Relative(v.At)})";
+    }
+
+    async void VerifyThis_Click(object sender, RoutedEventArgs e)
+    {
+        if (Selected is not { Kind: TreeKind.Computer } vm) return;
+        if (await ServerContext.RunAsync(c => c.VerifyClientAsync(vm.Id)))
+            Ui.Info("Verification requested", "The agent confirms its policy at its next check-in. The result appears here.");
+    }
+
+    async void VerifyAll_Click(object sender, RoutedEventArgs e)
+    {
+        if (await ServerContext.RunAsync(c => c.VerifyPoliciesAsync()))
+            Ui.Info("Verification requested", "Every approved agent confirms its policy and software at its next check-in. Results appear on each computer here and under Computers.");
+    }
+
+    async void Reinstall_Click(object sender, RoutedEventArgs e)
+    {
+        if (Selected is not { Kind: TreeKind.Computer } vm) return;
+        var c = _clients.FirstOrDefault(x => x.Id == vm.Id);
+        if (c == null) return;
+        await AgentDeployFlow.DeployAsync(Window.GetWindow(this), new[] { c.Hostname }, reinstall: true);
     }
 
     void NameBox_TextChanged(object sender, TextChangedEventArgs e)
@@ -558,5 +610,148 @@ public partial class PoliciesPage : UserControl, IPage
             Ui.Info("Policies applied", $"Changes are live on the server. Agents install their new software at their next check-in (within about {interval} seconds).");
         }
         else ApplyButton.IsEnabled = true;
+    }
+
+    // ------------------------------------------------------------------ export / import
+
+    sealed class ServerIdentity
+    {
+        public string ServerName { get; set; } = "";
+        public string Thumbprint { get; set; } = "";
+        public string JoinKey { get; set; } = "";
+        public int Port { get; set; }
+        public DateTimeOffset ExportedAt { get; set; } = DateTimeOffset.Now;
+    }
+
+    async void Export_Click(object sender, RoutedEventArgs e)
+    {
+        if (_changes > 0 && !Ui.Confirm("Unsaved changes", "You have unsaved changes; the export contains what is applied on the server. Export anyway?", "Export")) return;
+        var form = new FormDialog(Window.GetWindow(this), "Export policies",
+                $"Saves every policy, folder, software list and computer placement to a backup file. Policy files are also kept automatically in {ServerStore.PolicyDirectory}.", "Choose file…")
+            .Check("identity", "Include the server identity (certificate and join key)", true,
+                "Needed if you reinstall the server: existing agents trust only this certificate, so restoring it lets them reconnect by themselves. The file then contains the server's private key, so keep it safe.");
+        if (!form.ShowForm()) return;
+        var dlg = new Microsoft.Win32.SaveFileDialog { Filter = "Software Centre backup (*.zip)|*.zip", FileName = $"SoftwareCentre-Policies-{Environment.MachineName}-{DateTime.Now:yyyyMMdd-HHmm}.zip" };
+        if (dlg.ShowDialog() != true) return;
+
+        var files = await ServerContext.GetAsync(c => c.ExportPoliciesAsync());
+        if (files == null) return;
+        try
+        {
+            if (File.Exists(dlg.FileName)) File.Delete(dlg.FileName);
+            using var zip = System.IO.Compression.ZipFile.Open(dlg.FileName, System.IO.Compression.ZipArchiveMode.Create);
+            foreach (var f in files)
+            {
+                var entry = zip.CreateEntry($"policies/{string.Concat(f.Policy.Name.Select(ch => System.IO.Path.GetInvalidFileNameChars().Contains(ch) ? '_' : ch))}_{f.Policy.Id[..8]}.policy.json");
+                using var w = new StreamWriter(entry.Open());
+                w.Write(Core.Util.Json.Serialize(f, indented: true));
+            }
+            if (form.B("identity"))
+            {
+                var pfx = System.IO.Path.Combine(Core.AppPaths.ServerData, "server.pfx");
+                zip.CreateEntryFromFile(pfx, "identity/server.pfx");
+                var id = new ServerIdentity
+                {
+                    ServerName = Environment.MachineName,
+                    Thumbprint = ServerContext.Snapshot?.Info.Thumbprint ?? "",
+                    JoinKey = ServerContext.Snapshot?.JoinKey ?? "",
+                    Port = ServerHost.LoadConfig().Port,
+                };
+                using var w = new StreamWriter(zip.CreateEntry("identity/identity.json").Open());
+                w.Write(Core.Util.Json.Serialize(id, indented: true));
+            }
+            Core.AuditLog.Success("Policies", $"Exported {files.Count} policies{(form.B("identity") ? " and the server identity" : "")} to {dlg.FileName}.");
+            Ui.Info("Policies exported", $"{files.Count} policies saved to {dlg.FileName}.");
+        }
+        catch (Exception ex) { Ui.Error("Export failed", ex.Message); }
+    }
+
+    async void Import_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Filter = "Software Centre backup or policy files|*.zip;*.policy.json|All files|*.*",
+            Multiselect = true,
+            InitialDirectory = Directory.Exists(ServerStore.PolicyDirectory) ? ServerStore.PolicyDirectory : null,
+        };
+        if (dlg.ShowDialog() != true) return;
+
+        var files = new List<PolicyFile>();
+        byte[]? pfx = null;
+        ServerIdentity? identity = null;
+        try
+        {
+            foreach (var path in dlg.FileNames)
+            {
+                if (path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                {
+                    using var zip = System.IO.Compression.ZipFile.OpenRead(path);
+                    foreach (var entry in zip.Entries)
+                    {
+                        using var stream = entry.Open();
+                        if (entry.FullName.EndsWith(".policy.json", StringComparison.OrdinalIgnoreCase))
+                        {
+                            using var r = new StreamReader(stream);
+                            if (Core.Util.Json.Deserialize<PolicyFile>(r.ReadToEnd()) is { } f) files.Add(f);
+                        }
+                        else if (entry.FullName.Equals("identity/server.pfx", StringComparison.OrdinalIgnoreCase))
+                        {
+                            using var ms = new MemoryStream();
+                            stream.CopyTo(ms);
+                            pfx = ms.ToArray();
+                        }
+                        else if (entry.FullName.Equals("identity/identity.json", StringComparison.OrdinalIgnoreCase))
+                        {
+                            using var r = new StreamReader(stream);
+                            identity = Core.Util.Json.Deserialize<ServerIdentity>(r.ReadToEnd());
+                        }
+                    }
+                }
+                else if (Core.Util.Json.ReadFile<PolicyFile>(path) is { } f) files.Add(f);
+            }
+        }
+        catch (Exception ex) { Ui.Error("Could not read the backup", ex.Message); return; }
+        if (files.Count == 0) { Ui.Error("Nothing to import", "No policy files were found in the selection."); return; }
+
+        var current = ServerContext.Snapshot?.Info.Thumbprint ?? "";
+        var restoreIdentity = false;
+        if (pfx != null && identity != null && !string.Equals(identity.Thumbprint, current, StringComparison.OrdinalIgnoreCase))
+        {
+            restoreIdentity = Ui.Confirm("Restore server identity?",
+                $"This backup came from {identity.ServerName} with a different certificate. Restoring it lets agents that joined that server reconnect automatically, keeping their identifiers and policies. The server service restarts.\n\nRestore the server identity from the backup?",
+                "Restore identity and import");
+        }
+
+        var summary = string.Join("\n", files.Select(f => $"• {f.Policy.Name}: {f.Folders.Count} folder(s), {f.Members.Count} computer(s), {f.Policy.Items.Count + f.Folders.Sum(x => x.Items.Count)} app(s)"));
+        if (!Ui.Confirm("Import policies", $"Import {files.Count} policies? Policies with the same identity are replaced; others are kept.\n\n{summary}\n\nAfterwards every agent is asked to verify its policy.", "Import")) return;
+
+        if (restoreIdentity)
+        {
+            var ok = await MainWindow.Current!.Busy(async () =>
+            {
+                try
+                {
+                    await ServerContext.RunAsync(c => c.SetJoinKeyAsync(identity!.JoinKey));
+                    File.WriteAllBytes(System.IO.Path.Combine(Core.AppPaths.ServerData, "server.pfx"), pfx!);
+                    File.WriteAllText(ServerCertificate.ThumbprintPath, identity!.Thumbprint);
+                    var restarted = await Hosting.ElevatedActions.InvokeAsync("restart-server");
+                    ServerContext.Reset();
+                    for (int i = 0; i < 20 && !await ServerContext.RefreshAsync(); i++) await Task.Delay(1000);
+                    Core.AuditLog.Success("Policies", $"Server identity restored from {identity.ServerName} ({ServerCertificate.Format(identity.Thumbprint)}).");
+                    return restarted;
+                }
+                catch (Exception ex) { Ui.Error("Identity not restored", ex.Message); return false; }
+            });
+            if (!ok) return;
+        }
+
+        PolicyImportResult? result = null;
+        if (await ServerContext.RunAsync(async c => result = await c.ImportPoliciesAsync(files)) && result != null)
+        {
+            _changes = 0;
+            LoadFromServer();
+            Ui.Info("Policies imported",
+                $"{result.Policies} policies and {result.Folders} folders imported.\n{result.MembersMatched} computer(s) matched to existing agents, {result.MembersPreStaged} waiting for their agent to reconnect.\n{result.VerificationsQueued} agent(s) asked to verify their policy; results appear on each computer.");
+        }
     }
 }

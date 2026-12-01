@@ -44,6 +44,7 @@ public sealed class AgentService
         AuditLog.Info("Agent", $"Agent {SystemInfo.AppVersion} starting on {SystemInfo.Hostname}.");
         var pipe = Task.Run(() => AgentPipe.ServeAsync(HandlePipeAsync, ct), ct);
         var worker = Task.Run(() => WorkerLoopAsync(ct), ct);
+        _ = Task.Run(() => TrayLauncher.RunAsync(ct), ct);
 
         while (!ct.IsCancellationRequested)
         {
@@ -128,7 +129,7 @@ public sealed class AgentService
         if (!_cfg.IsRegistered && DateTimeOffset.Now < _refusedUntil) return;
         if (!_cfg.IsRegistered)
         {
-            var reg = await Http().PostAsJsonAsync("api/agent/register", new RegisterRequest { Identity = Identity(), EnrolmentToken = _cfg.EnrolmentToken, ReplaceCode = _cfg.ReplaceCode, JoinKey = _cfg.JoinKey }, Json.Options, ct);
+            var reg = await Http().PostAsJsonAsync("api/agent/register", new RegisterRequest { Identity = Identity(), EnrolmentToken = _cfg.EnrolmentToken, ReplaceCode = _cfg.ReplaceCode, JoinKey = _cfg.JoinKey, PreviousCode = _cfg.Code }, Json.Options, ct);
             if (reg.StatusCode is System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.TooManyRequests)
             {
                 RegisterResponse? refused = null;
@@ -381,6 +382,19 @@ public sealed class AgentService
                 case AgentActionType.CheckIn:
                     _checkInSignal.Release();
                     break;
+                case AgentActionType.VerifyPolicy:
+                    await VerifyPolicyAsync(ct);
+                    break;
+                case AgentActionType.AdoptManaged when action.Item != null:
+                    // The administrator ticked "managed" in this computer's inventory: raise a request so it goes through Review.
+                    await SelfServiceAsync(new SelfServiceRequest
+                    {
+                        Item = action.Item,
+                        Action = PackageAction.Install,
+                        RequestedBy = action.Trigger,
+                        Reason = "Already installed; manage it and keep it updated through policy",
+                    }, null);
+                    break;
                 default:
                     if (action.Item == null) break;
                     var job = new PackageJob
@@ -544,6 +558,22 @@ public sealed class AgentService
         {
             AuditLog.Warn("Agent", $"Could not trust the server certificate for repository downloads: {ex.Message}");
         }
+    }
+
+    async Task VerifyPolicyAsync(CancellationToken ct)
+    {
+        var report = new PolicyVerifyReport
+        {
+            PolicyPath = _status.PolicyPath ?? "Unassigned",
+            DesiredKeys = (_last?.Desired ?? new()).Select(d => d.Key).ToList(),
+            ManagedKeys = ManagedPackageStore.Machine.Load().Select(m => m.Key).ToList(),
+        };
+        try
+        {
+            var r = await Http().PostAsJsonAsync("api/agent/verify", report, Json.Options, ct);
+            if (r.IsSuccessStatusCode) AuditLog.Info("Agent", $"Policy verification sent: {report.PolicyPath}, {report.DesiredKeys.Count} app(s).");
+        }
+        catch (Exception ex) { AuditLog.Warn("Agent", $"Policy verification failed: {ex.Message}"); }
     }
 
     async Task SendInventoryAsync(CancellationToken ct)

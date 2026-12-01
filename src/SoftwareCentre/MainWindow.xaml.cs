@@ -66,6 +66,20 @@ public partial class MainWindow : Window
         LogoImage.Source = Ui.Logo();
     }
 
+    /// <summary>The services start the tray icon for signed-in users; this also starts it right away if it isn't running here.</summary>
+    void EnsureTrayRunning()
+    {
+        try
+        {
+            if (!ServerRoleInstaller.IsInstalled && !Core.Agent.AgentInstaller.IsInstalled) return;
+            var session = System.Diagnostics.Process.GetCurrentProcess().SessionId;
+            if (System.Threading.Mutex.TryOpenExisting(TrayLauncher.MutexName(session), out var m)) { m.Dispose(); return; }
+            var exe = File.Exists(AppPaths.InstalledExe) ? AppPaths.InstalledExe : AppPaths.ExePath;
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe, "--tray") { UseShellExecute = false });
+        }
+        catch (Exception ex) { AuditLog.Debug("Tray", $"Could not start the tray icon: {ex.Message}"); }
+    }
+
     // ------------------------------------------------------------------ This PC panel
 
     readonly DiskMonitor _disk = new();
@@ -381,6 +395,7 @@ public partial class MainWindow : Window
             _bannerWired = true;
         }
         StartThisPcPanel();
+        EnsureTrayRunning();
 
         switch (Mode)
         {
@@ -547,6 +562,13 @@ public static class ServerContext
     public static AdminSnapshot? Snapshot { get; private set; }
     public static string? Error { get; private set; }
     public static event Action? Changed;
+
+    /// <summary>Forget the cached connection (e.g. after the server certificate was restored).</summary>
+    public static void Reset()
+    {
+        _client?.Dispose();
+        _client = null;
+    }
 
     public static async Task<bool> RefreshAsync()
     {

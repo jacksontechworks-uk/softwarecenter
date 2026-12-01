@@ -128,54 +128,18 @@ public partial class DetectionPage : UserControl, IPage
     {
         var targets = _rows.Where(r => r.Selected).ToList();
         if (targets.Count == 0) { Ui.Info("No computers selected", "Tick the computers to deploy the agent to (Select unmanaged is a quick start)."); return; }
-        var snap = ServerContext.Snapshot;
-        if (snap == null) { Ui.Error("Server unavailable", "The server snapshot could not be loaded."); return; }
-
-        var defaultUser = SystemInfo.IsDomainJoined ? $"{SystemInfo.Domain.Split('.')[0].ToUpperInvariant()}\\" : ".\\Administrator";
-        var form = new FormDialog(Window.GetWindow(this), "Deploy agent",
-                $"Install the agent on {targets.Count} computer(s): {string.Join(", ", targets.Take(8).Select(t => t.Host.DisplayName))}{(targets.Count > 8 ? "…" : "")}", "Deploy")
-            .Text("user", "Administrator account", defaultUser, "DOMAIN\\user, user@domain, or .\\LocalAdmin for workgroup computers.", required: true)
-            .Password("password", "Password")
-            .Check("approve", "Approve these computers automatically when their agents register", true,
-                "Uses a one-day enrolment token. Untick to approve each computer manually under Computers.")
-            .Choice("node", "Place new computers in", new[] { ("Unassigned", "") }.Concat(snap.Policies.Select(p => (ServerStore.PolicyPathOf(snap.Policies, p.Id), p.Id)).OrderBy(x => x.Item1)), "",
-                "Re-installed computers recognised by MAC address keep their existing policy.")
-            .Validate(f => f.S("password").Length == 0 ? "Enter the password." : null);
-        if (!form.ShowForm()) return;
-
-        var cred = new RemoteCredential(form.S("user"), form.S("password"));
-        var token = await ServerContext.GetAsync(c => c.CreateEnrolmentTokenAsync(new Core.Server.EnrolmentTokenRequest { AutoApprove = form.B("approve"), ValidHours = 24, PolicyNodeId = string.IsNullOrEmpty(form.V<string>("node")) ? null : form.V<string>("node") }));
-        var bootstrap = new SetupBootstrap
-        {
-            ServerUrl = $"https://{ServerFqdn()}:{ServerHost.LoadConfig().Port}",
-            Thumbprint = snap.Info.Thumbprint,
-            EnrolmentToken = token?.Token,
-        };
-
         DeployButton.IsEnabled = false;
-        AuditLog.Info("Deploy", $"Deploying the agent to {targets.Count} computer(s) as {form.S("user")} (server {bootstrap.ServerUrl}).");
-        using var gate = new SemaphoreSlim(4);
-        var tasks = targets.Select(async row =>
+        try
         {
-            await gate.WaitAsync();
-            try
+            var done = await AgentDeployFlow.DeployAsync(Window.GetWindow(this), targets.Select(t => t.Host.Target).ToList(), reinstall: false,
+                (target, msg) => { var row = targets.FirstOrDefault(t => t.Host.Target == target); if (row != null) row.Status = msg; });
+            foreach (var row in targets.Where(t => done?.Contains(t.Host.Target) == true))
             {
-                row.Status = "Starting…";
-                var result = await RemoteDeployer.DeployAgentAsync(row.Host.Target, cred, bootstrap,
-                    msg => { Dispatcher.BeginInvoke(() => row.Status = msg.Contains(':') ? msg[(msg.IndexOf(':') + 1)..].Trim() : msg); AuditLog.Info("Deploy", msg); },
-                    CancellationToken.None);
-                row.Status = result.Success ? "Agent installed ✓" : $"Failed: {result.Message}";
-                if (result.Success) { row.Host.ManagedStatus = form.B("approve") ? "Approved (auto)" : "Awaiting approval"; row.Selected = false; }
-                AuditLog.Write(result.Success ? AuditLevel.Success : AuditLevel.Error, "Deploy", $"{row.Host.DisplayName}: {result.Message}");
+                row.Host.ManagedStatus = "Joined";
+                row.Selected = false;
             }
-            finally { gate.Release(); }
-        }).ToList();
-        await Task.WhenAll(tasks);
-        DeployButton.IsEnabled = true;
-        await ServerContext.RefreshAsync();
-        var failed = targets.Count(t => t.Status?.StartsWith("Failed") == true);
-        if (failed > 0) Ui.Error("Some deployments failed", $"{failed} of {targets.Count} failed. See the Deployment column and the Activity log.");
-        else Ui.Info("Agents deployed", $"The agent was installed on {targets.Count} computer(s).");
+        }
+        finally { DeployButton.IsEnabled = true; }
     }
 
     static string ServerFqdn()

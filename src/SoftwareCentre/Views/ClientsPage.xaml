@@ -9,6 +9,7 @@
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
         <Grid.ColumnDefinitions>
@@ -31,6 +32,8 @@
                             <MenuItem Header="Update all managed software now" Click="UpdateAll_Click" />
                             <MenuItem Header="Collect inventory now" Click="Inventory_Click" />
                             <MenuItem Header="Update agent now" Click="UpdateAgent_Click" />
+                            <MenuItem Header="Verify policy" Click="Verify_Click" />
+                            <MenuItem Header="Reinstall agent…" Click="Reinstall_Click" />
                             <Separator />
                             <MenuItem Header="This computer replaces an old one (by identifier)…" Click="Replace_Click" />
                             <MenuItem Header="Pre-stage a computer by hostname / MAC…" Click="PreStage_Click" />
@@ -51,7 +54,27 @@
             </StackPanel>
         </DockPanel>
 
-        <DataGrid x:Name="Table" Grid.Row="1" SelectionChanged="Table_SelectionChanged">
+        <!-- This computer (the server itself) -->
+        <Border Grid.Row="1" Grid.ColumnSpan="3" Style="{StaticResource Card}" Padding="16,12" Margin="0,0,0,12">
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="SelfInstallButton" Content="Install agent on this computer" Click="SelfInstall_Click" Margin="8,0,0,0" />
+                    <Button x:Name="SelfInventoryButton" Content="Inventory" Click="SelfInventory_Click" Margin="8,0,0,0" />
+                </StackPanel>
+                <TextBlock Text="&#xE977;" Style="{StaticResource Icon}" FontSize="26" Foreground="{DynamicResource AccentBrush}" Margin="0,0,14,0" DockPanel.Dock="Left" />
+                <StackPanel VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="This computer" FontWeight="SemiBold" FontSize="14" />
+                        <Border Style="{StaticResource Badge}" Background="{DynamicResource AccentSoftBrush}" Margin="8,0,0,0">
+                            <TextBlock Text="SERVER" FontSize="10.5" FontWeight="SemiBold" />
+                        </Border>
+                    </StackPanel>
+                    <TextBlock x:Name="SelfText" Style="{StaticResource Muted}" Margin="0,3,0,0" />
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <DataGrid x:Name="Table" Grid.Row="2" SelectionChanged="Table_SelectionChanged">
             <DataGrid.Columns>
                 <DataGridTemplateColumn Header="Status" Width="150" SortMemberPath="StatusText">
                     <DataGridTemplateColumn.CellTemplate>
@@ -73,10 +96,11 @@
                 <DataGridTextColumn Header="Disk free" Binding="{Binding Disk}" Width="80" />
                 <DataGridTextColumn Header="Last seen" Binding="{Binding LastSeen}" Width="90" />
                 <DataGridTextColumn Header="Software" Binding="{Binding SoftwareText}" Width="75" />
+                <DataGridTextColumn Header="Verified" Binding="{Binding VerifiedText}" Width="80" />
             </DataGrid.Columns>
         </DataGrid>
 
-        <Border Grid.Row="1" Grid.Column="2" Style="{StaticResource Card}" Padding="0">
+        <Border Grid.Row="2" Grid.Column="2" Style="{StaticResource Card}" Padding="0">
             <Grid>
                 <TextBlock x:Name="NoSelection" Text="Select a client to see details" Style="{StaticResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center" />
                 <ScrollViewer x:Name="Details" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">

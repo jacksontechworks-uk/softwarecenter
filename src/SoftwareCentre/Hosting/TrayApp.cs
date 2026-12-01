@@ -16,8 +16,10 @@ public static class TrayApp
 {
     public static int Run()
     {
-        using var mutex = new Mutex(true, $"Local\\SoftwareCentreTray", out var first);
+        // Global per-session mutex: the services use it to see that this user's tray is running.
+        using var mutex = new Mutex(true, TrayLauncher.MutexName(Process.GetCurrentProcess().SessionId), out var first);
         if (!first) return 0;
+        RetireOldTray();
 
         System.Windows.Forms.Application.EnableVisualStyles();
         System.Windows.Forms.Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
@@ -40,8 +42,6 @@ public static class TrayApp
             await AgentPipe.SendAsync(new PipeRequest { Type = "checkin" });
             tray.ShowBalloonTip(3000, brand.ShortName, "Checking in with the management server…", ToolTipIcon.Info);
         });
-        menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Hide until next sign-in", null, (_, _) => { tray.Visible = false; System.Windows.Forms.Application.Exit(); });
         tray.ContextMenuStrip = menu;
         tray.DoubleClick += (_, _) => Launch();
         tray.BalloonTipClicked += (_, _) => Launch();
@@ -108,6 +108,12 @@ public static class TrayApp
             initialised = true;
         }
 
+        // Windows 11 puts new tray icons in the overflow (^) area; promote ours to sit by the clock (once, respecting later user choice).
+        var promote = new System.Windows.Forms.Timer { Interval = 5000 };
+        var promoteTries = 0;
+        promote.Tick += (_, _) => { if (PromoteIcon() || ++promoteTries >= 6) promote.Stop(); };
+        promote.Start();
+
         var timer = new System.Windows.Forms.Timer { Interval = 30000 };
         timer.Tick += async (_, _) => { try { await PollAsync(); } catch { } };
         timer.Start();
@@ -116,6 +122,44 @@ public static class TrayApp
         System.Windows.Forms.Application.Run();
         timer.Stop();
         return 0;
+    }
+
+    /// <summary>Sets HKCU\Control Panel\NotifyIconSettings\*\IsPromoted=1 for our icon if the user hasn't chosen otherwise.</summary>
+    static bool PromoteIcon()
+    {
+        try
+        {
+            using var root = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Control Panel\NotifyIconSettings", true);
+            if (root == null) return true; // Windows 10: icons are shown by the clock unless the user hides them
+            var found = false;
+            foreach (var name in root.GetSubKeyNames())
+            {
+                using var k = root.OpenSubKey(name, true);
+                if (k?.GetValue("ExecutablePath") is not string path || !path.EndsWith(@"\" + AppPaths.ExeName, StringComparison.OrdinalIgnoreCase)) continue;
+                found = true;
+                if (k.GetValue("IsPromoted") == null) k.SetValue("IsPromoted", 1, Microsoft.Win32.RegistryValueKind.DWord);
+            }
+            return found;
+        }
+        catch { return true; }
+    }
+
+    /// <summary>Version 1.0.0 trays used a session-local mutex; close one left running from before an update.</summary>
+    static void RetireOldTray()
+    {
+        try
+        {
+            if (!Mutex.TryOpenExisting("Local\\SoftwareCentreTray", out var old)) return;
+            old.Dispose();
+            var me = Process.GetCurrentProcess();
+            foreach (var p in Process.GetProcessesByName("SoftwareCentre"))
+            {
+                if (p.Id == me.Id || p.SessionId != me.SessionId || p.MainWindowHandle != IntPtr.Zero) continue;
+                if (DateTime.Now - p.StartTime < TimeSpan.FromSeconds(30)) continue; // not a helper that just started
+                try { p.Kill(); } catch { }
+            }
+        }
+        catch { }
     }
 
     static string Trim(string s) => s.Length > 63 ? s[..60] + "…" : s;
