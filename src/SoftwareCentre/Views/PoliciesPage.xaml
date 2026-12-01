@@ -12,7 +12,7 @@
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
         <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="430" />
+            <ColumnDefinition Width="440" />
             <ColumnDefinition Width="16" />
             <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
@@ -20,6 +20,9 @@
         <!-- Toolbar -->
         <DockPanel Grid.ColumnSpan="3" Margin="0,0,0,12">
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <Border x:Name="AppliedBadge" Style="{StaticResource Badge}" Background="{StaticResource SuccessSoftBrush}" Margin="0,0,10,0" Visibility="Collapsed">
+                    <TextBlock x:Name="AppliedText" FontSize="12" Foreground="{StaticResource SuccessBrush}" FontWeight="SemiBold" />
+                </Border>
                 <Border x:Name="PendingBadge" Style="{StaticResource Badge}" Background="{StaticResource WarningSoftBrush}" Margin="0,0,10,0" Visibility="Collapsed">
                     <TextBlock x:Name="PendingText" FontSize="12" Foreground="{StaticResource WarningBrush}" FontWeight="SemiBold" />
                 </Border>
@@ -27,11 +30,10 @@
                 <Button x:Name="ApplyButton" Content="Apply changes" Style="{StaticResource PrimaryButton}" Click="Apply_Click" Margin="8,0,0,0" IsEnabled="False" />
             </StackPanel>
             <StackPanel Orientation="Horizontal">
-                <Button Content="+  New policy" Style="{StaticResource PrimaryButton}" Click="NewPolicy_Click" />
-                <Button x:Name="NewFolderButton" Content="+  New folder" Click="NewFolder_Click" Margin="8,0,0,0" />
-                <Button x:Name="DeleteButton" Content="Delete" Style="{StaticResource DangerButton}" Click="Delete_Click" Margin="8,0,0,0" />
+                <Button Content="+  New policy" Style="{StaticResource PrimaryButton}" Click="NewRootPolicy_Click" ToolTip="Create a policy at the top level" />
+                <Button Content="+  New folder" Click="NewRootFolder_Click" Margin="8,0,0,0" ToolTip="Create a top-level folder to organise policies (e.g. Art Department)" />
                 <Border Width="1" Background="{StaticResource LineBrush}" Margin="14,4" />
-                <Button Content="Export…" Click="Export_Click" ToolTip="Save all policies (and optionally the server identity) to a backup file" />
+                <Button Content="Export…" Click="Export_Click" ToolTip="Save all policies and folders (and optionally the server identity) to a backup file" />
                 <Button Content="Import…" Click="Import_Click" Margin="8,0,0,0" ToolTip="Restore policies from a backup or policy files" />
                 <Button Content="Verify agents" Click="VerifyAll_Click" Margin="8,0,0,0" ToolTip="Ask every agent to confirm it has the right policy" />
             </StackPanel>
@@ -41,9 +43,10 @@
         <Border Grid.Row="1" Style="{StaticResource Card}" Padding="0">
             <DockPanel>
                 <TextBlock DockPanel.Dock="Bottom" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="14,8,14,10"
-                           Text="Drag computers onto any policy or folder (or back to Unassigned). Drag folders to move them. Changes are staged until you click Apply changes." />
-                <TreeView x:Name="Tree" BorderThickness="0" Padding="6" AllowDrop="True"
+                           Text="Drag computers, policies and folders anywhere (drop on empty space to move to the top level). Right-click a folder or policy for more options. Changes are staged until you click Apply changes." />
+                <TreeView x:Name="Tree" BorderThickness="0" Padding="6" AllowDrop="True" Background="Transparent"
                           PreviewMouseLeftButtonDown="Tree_PreviewMouseLeftButtonDown" PreviewMouseMove="Tree_PreviewMouseMove"
+                          PreviewMouseRightButtonDown="Tree_PreviewMouseRightButtonDown"
                           DragOver="Tree_DragOver" Drop="Tree_Drop" DragLeave="Tree_DragLeave"
                           SelectedItemChanged="Tree_SelectedItemChanged">
                     <TreeView.ItemContainerStyle>
@@ -55,7 +58,7 @@
                     </TreeView.ItemContainerStyle>
                     <TreeView.Resources>
                         <HierarchicalDataTemplate DataType="{x:Type v:TreeNodeVm}" ItemsSource="{Binding Children}">
-                            <Border x:Name="row" CornerRadius="5" Padding="6,3" Background="Transparent">
+                            <Border x:Name="row" CornerRadius="5" Padding="6,3" Background="Transparent" ToolTip="{Binding Tip}">
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock Text="{Binding Glyph}" Style="{StaticResource Icon}" FontSize="14" Foreground="{Binding GlyphTone, Converter={StaticResource Tone}}" Margin="0,0,8,0" />
                                     <Ellipse Width="7" Height="7" Margin="0,0,7,0" VerticalAlignment="Center" Fill="{Binding StatusTone, Converter={StaticResource Tone}}"
@@ -78,33 +81,105 @@
         <!-- Editor -->
         <Border Grid.Row="1" Grid.Column="2" Style="{StaticResource Card}">
             <Grid>
-                <StackPanel x:Name="EmptyPanel" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="440">
-                    <TextBlock Text="&#xE8B7;" Style="{StaticResource Icon}" FontSize="40" Foreground="{DynamicResource AccentBrush}" HorizontalAlignment="Center" />
-                    <TextBlock Text="Policies" Style="{StaticResource H2}" HorizontalAlignment="Center" Margin="0,12,0,6" />
-                    <TextBlock Style="{StaticResource Muted}" TextAlignment="Center"
-                               Text="A policy (for example &quot;Classroom 4&quot;) holds the software for every computer in it. Add folders (for example &quot;Student PCs&quot; and &quot;Teacher&quot;) with their own software, inheriting the policy's software or not. Select an item to edit it." />
-                </StackPanel>
+                <ScrollViewer x:Name="EmptyPanel" VerticalScrollBarVisibility="Auto">
+                    <StackPanel MaxWidth="560" Margin="0,10,0,0">
+                        <TextBlock Text="How policies work" Style="{StaticResource H2}" />
+                        <TextBlock Style="{StaticResource Muted}" Margin="0,4,0,12" LineHeight="20"
+                                   Text="Policies hold software. Folders organise. Computers can be placed anywhere in the tree." />
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="32" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <TextBlock Text="&#xEA18;" Style="{StaticResource Icon}" Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Top" Margin="0,2,0,0" />
+                            <TextBlock Grid.Column="1" TextWrapping="Wrap" Margin="0,0,0,10"><Run FontWeight="SemiBold" Text="Policy" /><Run Text=" — the software (and its updates) for every computer in it. Create one at the top level, inside a folder, or inside a sub-folder." /></TextBlock>
+                            <TextBlock Grid.Row="1" Text="&#xE8B7;" Style="{StaticResource Icon}" Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Top" Margin="0,2,0,0" />
+                            <TextBlock Grid.Row="1" Grid.Column="1" TextWrapping="Wrap" Margin="0,0,0,10"><Run FontWeight="SemiBold" Text="Folder" /><Run Text=" — for organising, e.g. Art Department. A new folder has no policy and no software. Put policies in it, or optionally let it inherit a top-level policy." /></TextBlock>
+                            <TextBlock Grid.Row="2" Text="&#xE8F7;" Style="{StaticResource Icon}" Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Top" Margin="0,2,0,0" />
+                            <TextBlock Grid.Row="2" Grid.Column="1" TextWrapping="Wrap" Margin="0,0,0,10"><Run FontWeight="SemiBold" Text="Sub-folder" /><Run Text=" — e.g. Student Computers / Teacher Computer under a policy. It inherits the policy above (this icon) or, with inheritance off, gets nothing unless you add a policy inside it." /></TextBlock>
+                            <TextBlock Grid.Row="3" Text="&#xE7F4;" Style="{StaticResource Icon}" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Top" Margin="0,2,0,0" />
+                            <TextBlock Grid.Row="3" Grid.Column="1" TextWrapping="Wrap"><Run FontWeight="SemiBold" Text="Computer" /><Run Text=" — drag it anywhere. It receives the software of where it sits, including anything inherited from above." /></TextBlock>
+                        </Grid>
+                        <TextBlock Style="{StaticResource Caption}" Margin="0,14,0,0" TextWrapping="Wrap"
+                                   Text="Example: Art Department (folder) › Art Room 1 (policy) › Student Computers / Teacher Computer (sub-folders)." />
+                    </StackPanel>
+                </ScrollViewer>
 
-                <!-- Policy / folder editor -->
-                <DockPanel x:Name="NodePanel" Visibility="Collapsed">
+                <!-- Folder editor -->
+                <DockPanel x:Name="FolderPanel" Visibility="Collapsed">
                     <StackPanel DockPanel.Dock="Top">
                         <DockPanel>
-                            <Border x:Name="KindBadge" DockPanel.Dock="Right" Style="{StaticResource Badge}" Background="{DynamicResource AccentSoftBrush}">
-                                <TextBlock x:Name="KindText" FontSize="11" FontWeight="SemiBold" />
+                            <Border DockPanel.Dock="Right" Style="{StaticResource Badge}" Background="{StaticResource NeutralSoftBrush}">
+                                <TextBlock x:Name="FolderKindText" FontSize="11" FontWeight="SemiBold" />
                             </Border>
-                            <TextBlock x:Name="PathText" Style="{StaticResource Caption}" VerticalAlignment="Center" />
+                            <TextBlock x:Name="FolderPathText" Style="{StaticResource Caption}" VerticalAlignment="Center" />
                         </DockPanel>
                         <TextBlock Text="Name" FontWeight="SemiBold" Margin="0,10,0,5" />
-                        <TextBox x:Name="NameBox" TextChanged="NameBox_TextChanged" />
+                        <TextBox x:Name="FolderName" TextChanged="FolderName_TextChanged" />
                         <TextBlock Text="Description" FontWeight="SemiBold" Margin="0,10,0,5" />
-                        <TextBox x:Name="DescBox" TextChanged="DescBox_TextChanged" />
-                        <CheckBox x:Name="InheritBox" Margin="0,12,0,0" Click="InheritBox_Click" />
+                        <TextBox x:Name="FolderDesc" TextChanged="FolderDesc_TextChanged" />
+                        <CheckBox x:Name="FolderInherit" Margin="0,12,0,0" Click="FolderInherit_Click" />
+                        <StackPanel x:Name="RootInheritPanel" Margin="0,12,0,0">
+                            <TextBlock Text="Inherit software from a top-level policy (optional)" FontWeight="SemiBold" Margin="0,0,0,5" />
+                            <ComboBox x:Name="RootInheritCombo" Width="360" HorizontalAlignment="Left" SelectionChanged="RootInherit_Changed" DisplayMemberPath="Label" />
+                            <TextBlock Style="{StaticResource Caption}" Margin="0,4,0,0" Text="Usually a folder's software comes from the policies inside it." />
+                        </StackPanel>
+                        <DockPanel Margin="0,16,0,6">
+                            <Button DockPanel.Dock="Right" Content="+  New policy here" Click="NewPolicyHere_Click" />
+                            <TextBlock x:Name="FolderPoliciesHeader" Style="{StaticResource H3}" VerticalAlignment="Center" />
+                        </DockPanel>
+                    </StackPanel>
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+                        <ListBox x:Name="FolderPolicies" BorderBrush="{StaticResource LineBrush}" DisplayMemberPath="Label" MouseDoubleClick="FolderPolicies_DoubleClick" />
+                        <TextBlock x:Name="FolderSoftwareHeader" Grid.Row="1" Style="{StaticResource H3}" Margin="0,14,0,6" />
+                        <DataGrid x:Name="FolderSoftware" Grid.Row="2" RowHeight="30">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Software" Binding="{Binding Name}" Width="2*" />
+                                <DataGridTextColumn Header="Source" Binding="{Binding Source}" Width="70" />
+                                <DataGridTextColumn Header="From policy" Binding="{Binding From}" Width="1.5*" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+                        <DockPanel Grid.Row="3" Margin="0,14,0,6">
+                            <Button DockPanel.Dock="Right" Content="Move selected to…" Click="MoveFolderComputers_Click" />
+                            <TextBlock x:Name="FolderComputersHeader" Style="{StaticResource H3}" VerticalAlignment="Center" />
+                        </DockPanel>
+                        <ListBox x:Name="FolderComputers" Grid.Row="4" SelectionMode="Extended" BorderBrush="{StaticResource LineBrush}" DisplayMemberPath="Label" />
+                    </Grid>
+                </DockPanel>
+
+                <!-- Policy editor -->
+                <DockPanel x:Name="PolicyPanel" Visibility="Collapsed">
+                    <StackPanel DockPanel.Dock="Top">
+                        <DockPanel>
+                            <Border DockPanel.Dock="Right" Style="{StaticResource Badge}" Background="{DynamicResource AccentSoftBrush}">
+                                <TextBlock Text="POLICY" FontSize="11" FontWeight="SemiBold" />
+                            </Border>
+                            <TextBlock x:Name="PolicyPathText" Style="{StaticResource Caption}" VerticalAlignment="Center" />
+                        </DockPanel>
+                        <TextBlock Text="Name" FontWeight="SemiBold" Margin="0,10,0,5" />
+                        <TextBox x:Name="PolicyName" TextChanged="PolicyName_TextChanged" />
+                        <TextBlock Text="Description" FontWeight="SemiBold" Margin="0,10,0,5" />
+                        <TextBox x:Name="PolicyDesc" TextChanged="PolicyDesc_TextChanged" />
+                        <CheckBox x:Name="PolicyInherit" Margin="0,12,0,0" Click="PolicyInherit_Click" />
                         <DockPanel Margin="0,16,0,8">
                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                                 <Button Content="Add software…" Click="AddSoftware_Click" />
                                 <Button Content="Remove" Click="RemoveSoftware_Click" Margin="8,0,0,0" />
                             </StackPanel>
-                            <TextBlock x:Name="OwnHeader" Style="{StaticResource H3}" VerticalAlignment="Center" />
+                            <TextBlock Text="Software in this policy" Style="{StaticResource H3}" VerticalAlignment="Center" />
                         </DockPanel>
                     </StackPanel>
                     <Grid>
@@ -123,19 +198,22 @@
                                 <DataGridTextColumn Header="Pinned version" Binding="{Binding Version}" Width="*" />
                             </DataGrid.Columns>
                         </DataGrid>
-                        <TextBlock x:Name="InheritedHeader" Grid.Row="1" Text="Inherited software" Style="{StaticResource H3}" Margin="0,14,0,6" />
+                        <TextBlock x:Name="InheritedHeader" Grid.Row="1" Style="{StaticResource H3}" Margin="0,14,0,6" />
                         <DataGrid x:Name="InheritedItems" Grid.Row="2" RowHeight="30">
                             <DataGrid.Columns>
                                 <DataGridTextColumn Header="Software" Binding="{Binding Name}" Width="2*" Foreground="{StaticResource TextSecondaryBrush}" />
                                 <DataGridTextColumn Header="Source" Binding="{Binding Source}" Width="70" Foreground="{StaticResource TextSecondaryBrush}" />
-                                <DataGridTextColumn Header="From" Binding="{Binding From}" Width="1.5*" Foreground="{StaticResource TextSecondaryBrush}" />
+                                <DataGridTextColumn Header="From policy" Binding="{Binding From}" Width="1.5*" Foreground="{StaticResource TextSecondaryBrush}" />
                             </DataGrid.Columns>
                         </DataGrid>
                         <DockPanel Grid.Row="3" Margin="0,14,0,6">
-                            <Button DockPanel.Dock="Right" Content="Move selected to…" Click="MoveComputers_Click" />
-                            <TextBlock x:Name="ComputersHeader" Style="{StaticResource H3}" VerticalAlignment="Center" />
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                <Button Content="+  New sub-folder here" Click="NewSubFolderHere_Click" />
+                                <Button Content="Move selected to…" Click="MovePolicyComputers_Click" Margin="8,0,0,0" />
+                            </StackPanel>
+                            <TextBlock x:Name="PolicyComputersHeader" Style="{StaticResource H3}" VerticalAlignment="Center" />
                         </DockPanel>
-                        <ListBox x:Name="ComputersHere" Grid.Row="4" SelectionMode="Extended" BorderBrush="{StaticResource LineBrush}" DisplayMemberPath="Label" />
+                        <ListBox x:Name="PolicyComputers" Grid.Row="4" SelectionMode="Extended" BorderBrush="{StaticResource LineBrush}" DisplayMemberPath="Label" />
                     </Grid>
                 </DockPanel>
 
@@ -144,7 +222,7 @@
                     <StackPanel DockPanel.Dock="Top">
                         <TextBlock Text="Unassigned computers" Style="{StaticResource H2}" />
                         <TextBlock Style="{StaticResource Muted}" Margin="0,0,0,12"
-                                   Text="Computers that have joined but are not in a policy yet. They only receive software assigned to them individually. Drag them onto a policy or folder, or select them below and choose Move selected to." />
+                                   Text="Computers that have joined but are not in a policy or folder yet. They only receive software assigned to them individually. Drag them into the tree, or select them and choose Move selected to." />
                         <DockPanel Margin="0,0,0,8">
                             <Button DockPanel.Dock="Right" Content="Move selected to…" Click="MoveUnassigned_Click" />
                             <TextBlock x:Name="UnassignedHeader" Style="{StaticResource H3}" VerticalAlignment="Center" />

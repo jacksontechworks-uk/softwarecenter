@@ -19,7 +19,7 @@ One self-contained <code>SoftwareCentre.exe</code>, with no installer and no .NE
 >    * deploy `SoftwareCentre-Agent.msi` with `SERVERURL`, `THUMBPRINT` and `JOINKEY`
 >
 >    An agent won't activate until it has joined with the correct key. Once joined, it runs as a Windows service with an icon by the clock. Clicking the icon on a workstation shows *"This workstation is managed by SERVER"*.
-> 3. Joined computers appear on the server under **Computers** and in **Policies → Unassigned**. Drag them into a policy.
+> 3. Joined computers appear on the server under **Computers** and in **Policies → Unassigned**. Drag them into a policy or folder.
 >
 > **Standalone** (a single PC with no server) must be chosen explicitly on the first-run screen.
 
@@ -38,11 +38,8 @@ Requires Windows 10 1809+, Windows 11, or Windows Server 2019+ (x64).
 ## Features
 
 **Policies (server)**
-- Policies work like Syncro policies. A **policy** is a top-level group with any name (e.g. *Classroom 4*, *Finance*, *Head Office*) and its own software list.
-- **Folders** sit inside a policy or another folder (e.g. *Student PCs*, *Teacher*). Each has its own software and can **inherit** its parent's software or not.
-- **Drag and drop** computers anywhere in the tree (policy, folder or Unassigned), and drag folders between policies.
-- Changes are staged until you click **Apply changes**. Agents then install their new software at their next check-in.
-- Approved self-service requests can be added to a policy or folder, or to individual computers.
+- A tree of **policies** and **folders**, with drag and drop. See [How policies and folders work](#how-policies-and-folders-work).
+- Approved self-service requests can be added to a policy, or to individual computers.
 - **Policy files & backup**: every policy (with its folders, software and member computers) is saved as a file in `%ProgramData%\SoftwareCentre\Policies`. **Export / Import** in the Policies window saves or restores everything, optionally with the **server identity** (certificate and join key). After reinstalling the server, existing agents then reconnect by themselves, keeping their identifiers and policies. If the server starts with no policies but finds policy files, it restores them automatically.
 - **Verification**: after an import (or on demand with *Verify agents*), each agent reports the policy and software it has, and the server shows ✓ or a mismatch per computer.
 - **The server itself** is detected and shown as *This computer* under Computers. It's never placed in a policy, and the agent on the server is optional.
@@ -81,6 +78,39 @@ Requires Windows 10 1809+, Windows 11, or Windows Server 2019+ (x64).
 **Updates**
 - **Application**: on start, Software Centre checks this repository's GitHub releases. When an update is available it downloads it, verifies its SHA-256, stops the Software Centre services, replaces the program, restarts the services and relaunches.
 - **Agents** update to the server's version **automatically**, **on a schedule** (a chosen hour) or **manually** (Computers → Actions → Update agent now), set under **Agent settings**.
+
+## How policies and folders work
+
+The **Policies** page (also expandable in the sidebar) is a tree with two building blocks:
+
+| | Item | What it does |
+|---|---|---|
+| 🛡 | **Policy** | Holds software. Every computer that receives the policy gets that software installed and kept up to date. Software is only ever added, removed or pinned in a policy. |
+| 📁 | **Folder** | Organises. A folder has no software of its own. Click it to see the policies inside it. |
+
+**Example layout**
+
+```
+Art Department                 ← top-level folder (organisation only)
+└─ Art Room 1                  ← policy: Adobe CC, GIMP, Krita
+   ├─ Student Computers        ← sub-folder, inherits Art Room 1
+   └─ Teacher Computer         ← sub-folder, inherits Art Room 1
+      └─ Teacher Extras        ← policy inside the sub-folder: Zoom, OBS
+Office                         ← top-level policy: Microsoft 365, 7-Zip
+```
+
+**Rules**
+
+- **Top level**: create either a **policy** or a **folder** (*New policy* / *New folder*).
+- **New folders start empty**: no policy and no software. Add policies inside them, or drag existing ones in.
+- **Sub-folders** (inside a policy or folder) inherit the software of the policy above them by default. A sub-folder that inherits shows a different folder icon. Turn inheritance off, or add a policy inside the sub-folder, to give it its own software.
+- **Top-level folders** can optionally inherit one top-level policy (for example a *Baseline* policy). Most folders don't need this. Their software comes from the policies inside them.
+- **Policies inside other policies or sub-folders** can also inherit the policy above them, so *Teacher Extras* computers get Art Room 1's software plus Zoom and OBS.
+- **Drag and drop**: drag computers, policies and folders anywhere. A policy stays a policy and a folder stays a folder wherever you drop it. Drop on empty space to move something to the top level.
+- **Right-click** a folder or policy for *New policy here*, *New sub-folder here*, *Rename*, *Move to top level* and *Delete*. Deleting moves its computers to *Unassigned*. Installed software is never removed.
+- **Apply changes**: edits are staged until you click *Apply changes*. A green confirmation appears next to the button, and agents pick up their new software at their next check-in.
+
+Policies from earlier versions are converted automatically: top-level policies stay policies, folders with software become policies that inherit, and empty folders stay folders.
 
 ## Command line
 

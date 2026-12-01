@@ -20,6 +20,12 @@ public sealed class ServerStore
         var changed = false;
         foreach (var c in _state.Clients.Where(c => string.IsNullOrWhiteSpace(c.Code))) { c.Code = NewCode(); changed = true; }
         if (string.IsNullOrWhiteSpace(_state.JoinKey)) { _state.JoinKey = NewJoinKey(); changed = true; }
+        if (_state.SchemaVersion < 2)
+        {
+            PolicyTree.MigrateV1(_state.Policies);
+            _state.SchemaVersion = 2;
+            changed = true;
+        }
         if (changed) Save();
         if (_state.Policies.Count == 0 && path == null) AutoImportPolicyFiles();
     }
@@ -311,19 +317,8 @@ public sealed class ServerStore
     List<SoftwareItem> DesiredFor(ClientRecord client)
     {
         var items = new List<SoftwareItem>(client.Items);
-        items.AddRange(NodeItems(client.PolicyNodeId, 0));
+        items.AddRange(PolicyTree.EffectiveItems(_state.Policies, client.PolicyNodeId).Select(e => e.Item));
         return items.GroupBy(i => i.Key).Select(g => g.First()).ToList();
-    }
-
-    /// <summary>A node's software plus its parent's when the node inherits (recursively).</summary>
-    IEnumerable<SoftwareItem> NodeItems(string? nodeId, int depth)
-    {
-        if (nodeId == null || depth > 32) yield break;
-        var node = _state.Policies.FirstOrDefault(p => p.Id == nodeId);
-        if (node == null) yield break;
-        foreach (var i in node.Items) yield return i;
-        if (node.ParentId != null && node.InheritParent)
-            foreach (var i in NodeItems(node.ParentId, depth + 1)) yield return i;
     }
 
     public string PolicyPath(string? nodeId)
@@ -499,7 +494,10 @@ public sealed class ServerStore
                     if (!seen.Add(cur.Id)) return $"\"{n.Name}\" is inside itself.";
                     cur = byId.GetValueOrDefault(cur.ParentId);
                 }
-                n.Items = n.Items.GroupBy(i => i.Key).Select(g => g.First()).ToList();
+                n.Items = n.IsFolder ? new List<SoftwareItem>() : n.Items.GroupBy(i => i.Key).Select(g => g.First()).ToList();
+                if (n.IsFolder && n.ParentId == null && n.InheritFromPolicyId != null &&
+                    !nodes.Any(x => x.Id == n.InheritFromPolicyId && x.IsPolicy && x.ParentId == null)) n.InheritFromPolicyId = null;
+                if (n.ParentId != null) n.InheritFromPolicyId = null;
             }
 
             int moved = 0;
@@ -514,7 +512,7 @@ public sealed class ServerStore
             _state.Policies = nodes;
             Save();
             WritePolicyFiles();
-            AuditLog.Success("Policies", $"Policy changes applied by {by}: {nodes.Count(n => n.IsPolicy)} policies, {nodes.Count(n => !n.IsPolicy)} folders, {moved} computer(s) moved. Agents update at their next check-in.");
+            AuditLog.Success("Policies", $"Policy changes applied by {by}: {nodes.Count(n => n.IsPolicy)} policies, {nodes.Count(n => n.IsFolder)} folders, {moved} computer(s) moved. Agents update at their next check-in.");
             return null;
         }
     }
@@ -550,7 +548,7 @@ public sealed class ServerStore
             var requester = _state.Clients.FirstOrDefault(c => c.Id == review.ClientId);
             if (!string.IsNullOrWhiteSpace(req.CreatePolicyName))
             {
-                var node = new PolicyNode { Name = req.CreatePolicyName.Trim(), Order = _state.Policies.Count(p => p.ParentId == null) };
+                var node = new PolicyNode { Kind = PolicyNodeKind.Policy, Name = req.CreatePolicyName.Trim(), Order = _state.Policies.Count(p => p.ParentId == null) };
                 _state.Policies.Add(node);
                 req.AddToPolicyNodeId = node.Id;
                 req.AssignClientToNodeId = node.Id;
@@ -564,6 +562,8 @@ public sealed class ServerStore
             if (!string.IsNullOrWhiteSpace(req.AddToPolicyNodeId))
             {
                 var node = _state.Policies.FirstOrDefault(l => l.Id == req.AddToPolicyNodeId);
+                // Software lives in policies: a folder hands it to the policy it inherits from.
+                if (node is { IsFolder: true }) node = _state.Policies.FirstOrDefault(p => p.Id == (node.ParentId == null ? node.InheritFromPolicyId : PolicyTree.NearestPolicyAbove(_state.Policies, node)));
                 if (node != null && node.Items.All(i => i.Key != item.Key)) node.Items.Add(item);
             }
 
@@ -720,6 +720,11 @@ public sealed class ServerStore
             var result = new PolicyImportResult();
             foreach (var f in files)
             {
+                if (f.FormatVersion < 2)
+                {
+                    var all = f.Folders.Append(f.Policy).ToList();
+                    PolicyTree.MigrateV1(all);
+                }
                 var ids = f.Folders.Select(x => x.Id).Append(f.Policy.Id).ToHashSet();
                 _state.Policies.RemoveAll(p => ids.Contains(p.Id));
                 var top = f.Policy.Clone();

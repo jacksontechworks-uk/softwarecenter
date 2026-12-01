@@ -241,6 +241,7 @@ public partial class MainWindow : Window
             Section("MANAGEMENT");
             Nav("dashboard", "\uE80F", "Dashboard", () => new DashboardPage());
             Nav("policies", "\uE8B7", "Policies", () => new PoliciesPage());
+            AddPolicyTreeNav();
             Nav("clients", "\uE7F4", "Computers", () => new ClientsPage());
             Nav("review", "\uE73E", "Review", () => new ReviewPage());
             Nav("vulns", "\uE72E", "Vulnerabilities", () => new VulnerabilitiesPage());
@@ -271,6 +272,71 @@ public partial class MainWindow : Window
         _nav[key] = rb;
         _factories[key] = factory;
         _badges[key] = (badge, badgeText);
+    }
+
+    // ------------------------------------------------------------------ sidebar policy tree
+
+    StackPanel? _policyNavPanel;
+    TextBlock? _policyChevron;
+    string _policyNavSignature = "";
+    bool _policyNavOpen = true;
+
+    /// <summary>Expandable list under "Policies" in the sidebar, mirroring the policy tree (folders and policies).</summary>
+    void AddPolicyTreeNav()
+    {
+        if (!_nav.TryGetValue("policies", out var rb) || rb.Content is not DockPanel label) return;
+        _policyChevron = new TextBlock { Text = "\uE70D", FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 10, VerticalAlignment = VerticalAlignment.Center };
+        var toggle = new Button { Content = _policyChevron, Style = (Style)FindResource("NavTreeButton"), Padding = new Thickness(4, 2, 4, 2), ToolTip = "Show or hide the policy tree" };
+        toggle.Click += (_, e) => { _policyNavOpen = !_policyNavOpen; UpdatePolicyNavVisibility(); e.Handled = true; };
+        DockPanel.SetDock(toggle, Dock.Right);
+        label.Children.Insert(0, toggle);
+
+        _policyNavPanel = new StackPanel { Margin = new Thickness(18, 0, 0, 4) };
+        NavPanel.Children.Add(_policyNavPanel);
+        ServerContext.Changed += () => Dispatcher.BeginInvoke(RebuildPolicyNav);
+        RebuildPolicyNav();
+        UpdatePolicyNavVisibility();
+    }
+
+    void UpdatePolicyNavVisibility()
+    {
+        if (_policyNavPanel == null || _policyChevron == null) return;
+        _policyNavPanel.Visibility = _policyNavOpen && _policyNavPanel.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        _policyChevron.Text = _policyNavOpen ? "\uE70D" : "\uE76C";
+    }
+
+    void RebuildPolicyNav()
+    {
+        if (_policyNavPanel == null) return;
+        var nodes = ServerContext.Snapshot?.Policies ?? new List<PolicyNode>();
+        var sig = Json.Serialize(nodes.Select(n => new { n.Id, n.ParentId, n.Name, n.Kind, n.Order, n.InheritParent, n.InheritFromPolicyId }));
+        if (sig == _policyNavSignature) return;
+        _policyNavSignature = sig;
+        _policyNavPanel.Children.Clear();
+
+        void Add(string? parentId, int depth)
+        {
+            foreach (var n in nodes.Where(x => x.ParentId == parentId).OrderBy(x => x.IsPolicy ? 1 : 0).ThenBy(x => x.Order).ThenBy(x => x.Name, StringComparer.OrdinalIgnoreCase))
+            {
+                var glyph = n.IsPolicy ? "\uEA18" : PolicyTree.Inherits(nodes, n) ? "\uE8F7" : "\uE8B7";
+                var row = new StackPanel { Orientation = Orientation.Horizontal };
+                var icon = new TextBlock { Text = glyph, FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 12, Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
+                if (n.IsPolicy) icon.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
+                row.Children.Add(icon);
+                row.Children.Add(new TextBlock { Text = n.Name, FontSize = 12.5, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 150, VerticalAlignment = VerticalAlignment.Center });
+                var btn = new Button
+                {
+                    Content = row, Style = (Style)FindResource("NavTreeButton"), Padding = new Thickness(10 + depth * 14, 4, 8, 4),
+                    Cursor = System.Windows.Input.Cursors.Hand, ToolTip = ServerStore.PolicyPathOf(nodes, n.Id) + (n.IsPolicy ? "  (policy)" : "  (folder)"),
+                };
+                var id = n.Id;
+                btn.Click += (_, _) => { PoliciesPage.RequestSelect(id); Navigate("policies"); };
+                _policyNavPanel!.Children.Add(btn);
+                Add(n.Id, depth + 1);
+            }
+        }
+        Add(null, 0);
+        UpdatePolicyNavVisibility();
     }
 
     public void Navigate(string key)

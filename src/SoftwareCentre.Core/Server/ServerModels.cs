@@ -53,7 +53,7 @@ public sealed class PolicyVerification
 /// <summary>One top-level policy with its folders and members, as stored in %ProgramData%\SoftwareCentre\Policies and in exports.</summary>
 public sealed class PolicyFile
 {
-    public int FormatVersion { get; set; } = 1;
+    public int FormatVersion { get; set; } = 2;
     public DateTimeOffset ExportedAt { get; set; } = DateTimeOffset.Now;
     public string? Server { get; set; }
     public PolicyNode Policy { get; set; } = new();
@@ -89,27 +89,104 @@ public sealed class JoinKeyRequest
     public string Key { get; set; } = "";
 }
 
+public enum PolicyNodeKind { Policy = 0, Folder = 1 }
+
 /// <summary>
-/// A node in the policy tree. Top-level nodes (ParentId == null) are policies (e.g. "Classroom 4");
-/// child nodes are folders (e.g. "Student PCs", "Teacher"). Each node has its own software list and,
-/// for folders, can inherit its parent's software.
+/// A node in the policy tree.
+///  • Policy — holds software. Can sit at the root, in a folder or inside another policy.
+///  • Folder — organises things and holds no software of its own. A root folder (e.g. "Art Department") groups
+///    policies; a sub-folder (e.g. "Student PCs") groups computers and normally inherits the software of the policy above it.
+/// Computers can be placed in any policy or folder.
 /// </summary>
 public sealed class PolicyNode
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public string? ParentId { get; set; }
+    public PolicyNodeKind Kind { get; set; } = PolicyNodeKind.Policy;
     public string Name { get; set; } = "";
     public string? Description { get; set; }
+    /// <summary>Sub-folder: inherit the software of the policy above. Policy: also inherit the software of a policy above it.</summary>
     public bool InheritParent { get; set; } = true;
+    /// <summary>Root folders only: optionally inherit the software of a root-level policy.</summary>
+    public string? InheritFromPolicyId { get; set; }
     public int Order { get; set; }
+    /// <summary>Software (policies only).</summary>
     public List<SoftwareItem> Items { get; set; } = new();
 
-    [JsonIgnore] public bool IsPolicy => ParentId == null;
+    [JsonIgnore] public bool IsPolicy => Kind == PolicyNodeKind.Policy;
+    [JsonIgnore] public bool IsFolder => Kind == PolicyNodeKind.Folder;
     public PolicyNode Clone()
     {
         var c = (PolicyNode)MemberwiseClone();
         c.Items = Items.Select(i => i.Clone()).ToList();
         return c;
+    }
+}
+
+/// <summary>Inheritance rules shared by the server (what agents install) and the console (what it shows).</summary>
+public static class PolicyTree
+{
+    public sealed record Effective(SoftwareItem Item, string FromNodeId);
+
+    /// <summary>Software that computers placed in <paramref name="nodeId"/> receive, with the node each item comes from.</summary>
+    public static List<Effective> EffectiveItems(IReadOnlyList<PolicyNode> nodes, string? nodeId)
+    {
+        var result = new List<Effective>();
+        Collect(nodes, nodeId, result, 0, new HashSet<string>());
+        return result.GroupBy(e => e.Item.Key).Select(g => g.First()).ToList();
+    }
+
+    static void Collect(IReadOnlyList<PolicyNode> nodes, string? nodeId, List<Effective> into, int depth, HashSet<string> seen)
+    {
+        if (nodeId == null || depth > 64 || !seen.Add(nodeId)) return;
+        var n = nodes.FirstOrDefault(x => x.Id == nodeId);
+        if (n == null) return;
+        if (n.IsPolicy)
+        {
+            into.AddRange(n.Items.Select(i => new Effective(i, n.Id)));
+            if (n.InheritParent && n.ParentId != null) Collect(nodes, NearestPolicyAbove(nodes, n), into, depth + 1, seen);
+            return;
+        }
+        // Folder
+        if (n.ParentId == null)
+        {
+            if (!string.IsNullOrEmpty(n.InheritFromPolicyId)) Collect(nodes, n.InheritFromPolicyId, into, depth + 1, seen);
+        }
+        else if (n.InheritParent) Collect(nodes, n.ParentId, into, depth + 1, seen);
+    }
+
+    /// <summary>The closest policy above a node, passing through folders that inherit.</summary>
+    public static string? NearestPolicyAbove(IReadOnlyList<PolicyNode> nodes, PolicyNode n)
+    {
+        var cur = nodes.FirstOrDefault(x => x.Id == n.ParentId);
+        var guard = 0;
+        while (cur != null && guard++ < 64)
+        {
+            if (cur.IsPolicy) return cur.Id;
+            if (cur.ParentId == null) return cur.InheritFromPolicyId;
+            if (!cur.InheritParent) return null;
+            cur = nodes.FirstOrDefault(x => x.Id == cur.ParentId);
+        }
+        return null;
+    }
+
+    /// <summary>Does this node receive software from above (drives the "inheriting" folder icon)?</summary>
+    public static bool Inherits(IReadOnlyList<PolicyNode> nodes, PolicyNode n) =>
+        n.ParentId == null
+            ? n.IsFolder && !string.IsNullOrEmpty(n.InheritFromPolicyId)
+            : n.InheritParent && NearestPolicyAbove(nodes, n) != null;
+
+    /// <summary>
+    /// Converts the original model (top-level = policy, children = folders with software) to the current one:
+    /// children without software become sub-folders; children with software become policies that inherit.
+    /// </summary>
+    public static void MigrateV1(List<PolicyNode> nodes)
+    {
+        foreach (var n in nodes)
+        {
+            if (n.ParentId == null) { n.Kind = PolicyNodeKind.Policy; continue; }
+            n.Kind = n.Items.Count == 0 ? PolicyNodeKind.Folder : PolicyNodeKind.Policy;
+        }
     }
 }
 
@@ -149,6 +226,8 @@ public sealed class ServerState
     public List<EnrolmentToken> EnrolmentTokens { get; set; } = new();
     public string? NvdApiKey { get; set; }
     public string? JoinKey { get; set; }
+    /// <summary>2 = policy tree with root folders, policies and sub-folders.</summary>
+    public int SchemaVersion { get; set; }
     public Repository.RepositorySettings Repository { get; set; } = new();
 }
 

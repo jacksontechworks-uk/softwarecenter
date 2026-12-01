@@ -204,7 +204,7 @@ public partial class ClientsPage : UserControl, IPage
     {
         var nodes = ServerContext.Snapshot?.Policies ?? new List<PolicyNode>();
         var list = new List<(string, string)> { ("Unassigned", "") };
-        list.AddRange(nodes.Select(n => (ServerStore.PolicyPathOf(nodes, n.Id), n.Id)).OrderBy(o => o.Item1));
+        list.AddRange(nodes.Select(n => (ServerStore.PolicyPathOf(nodes, n.Id) + (n.IsFolder ? "  (folder)" : ""), n.Id)).OrderBy(o => o.Item1));
         return list;
     }
 

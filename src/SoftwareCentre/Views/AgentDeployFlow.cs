@@ -30,7 +30,7 @@ public static class AgentDeployFlow
         {
             form.Check("approve", "Approve these computers automatically when their agents join", true, "Uses a one-day deployment token instead of the join key.");
             if (askPolicy)
-                form.Choice("node", "Place new computers in", new[] { ("Unassigned", "") }.Concat(snap.Policies.Select(p => (ServerStore.PolicyPathOf(snap.Policies, p.Id), p.Id)).OrderBy(x => x.Item1)), "",
+                form.Choice("node", "Place new computers in", new[] { ("Unassigned", "") }.Concat(snap.Policies.Select(p => (ServerStore.PolicyPathOf(snap.Policies, p.Id) + (p.IsFolder ? "  (folder)" : ""), p.Id)).OrderBy(x => x.Item1)), "",
                     "Re-installed computers recognised by MAC address keep their existing policy.");
         }
         form.Validate(f => f.S("password").Length == 0 ? "Enter the password." : null);

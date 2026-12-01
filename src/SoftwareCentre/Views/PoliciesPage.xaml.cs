@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 using SoftwareCentre.Core.Protocol;
 using SoftwareCentre.Core.Server;
 using SoftwareCentre.Dialogs;
@@ -18,6 +19,9 @@ public sealed class TreeNodeVm : ObservableObject
     public string Name { get; init; } = "";
     public string Detail { get; init; } = "";
     public string StatusTone { get; init; } = "neutral";
+    public string Tip { get; init; } = "";
+    /// <summary>Folder that receives software from a policy above (shown with a different icon).</summary>
+    public bool Inherits { get; init; }
     public TreeNodeVm? Parent { get; init; }
     public ObservableCollection<TreeNodeVm> Children { get; } = new();
 
@@ -25,12 +29,12 @@ public sealed class TreeNodeVm : ObservableObject
     public string Glyph => Kind switch
     {
         TreeKind.Unassigned => "",
-        TreeKind.Policy => "",
-        TreeKind.Folder => "",
+        TreeKind.Policy => "",
+        TreeKind.Folder => Inherits ? "" : "",
         _ => "",
     };
-    public string GlyphTone => Kind switch { TreeKind.Policy => "accent", TreeKind.Unassigned => "warning", TreeKind.Folder => "accent", _ => "neutral" };
-    public FontWeight Weight => Kind is TreeKind.Policy or TreeKind.Unassigned ? FontWeights.SemiBold : FontWeights.Normal;
+    public string GlyphTone => Kind switch { TreeKind.Policy => "accent", TreeKind.Unassigned => "warning", TreeKind.Folder => Inherits ? "accent" : "neutral", _ => "neutral" };
+    public FontWeight Weight => Kind is TreeKind.Policy or TreeKind.Unassigned or TreeKind.Folder ? FontWeights.SemiBold : FontWeights.Normal;
 
     public bool IsExpanded { get => _expanded; set => Set(ref _expanded, value); }
     public bool IsSelected { get => _selected; set => Set(ref _selected, value); }
@@ -46,13 +50,24 @@ public sealed class TreeNodeVm : ObservableObject
 }
 
 /// <summary>
-/// Policy editor (server). Policies are top-level containers (e.g. "Classroom 4"); folders sit under a policy or
-/// another folder (e.g. "Student PCs", "Teacher") and may inherit their parent's software. Computers are dragged
-/// anywhere in the tree. Edits are staged locally and sent to the server in one go with "Apply changes"; agents
-/// then install their new software at their next check-in.
+/// Policy editor (server). The tree holds two kinds of node:
+///  • Policies carry software (and keep it updated). They can sit at the top level, in a folder or in a sub-folder,
+///    and a nested policy can also inherit the software of the policy above it.
+///  • Folders only organise. A top-level folder (e.g. "Art Department") has no software unless it is set to inherit a
+///    top-level policy; a sub-folder (e.g. "Student Computers" under a policy) inherits the policy above by default.
+/// Computers, folders and policies can be dragged anywhere. Edits are staged and sent with "Apply changes".
 /// </summary>
 public partial class PoliciesPage : UserControl, IPage
 {
+    /// <summary>Raised by the sidebar to open a node in the editor (handled when the page is shown).</summary>
+    public static string? PendingSelect { get; set; }
+    public static event Action? SelectRequested;
+    public static void RequestSelect(string nodeId)
+    {
+        PendingSelect = nodeId;
+        SelectRequested?.Invoke();
+    }
+
     List<PolicyNode> _nodes = new();
     Dictionary<string, string?> _placements = new();
     List<ClientView> _clients = new();
@@ -62,16 +77,18 @@ public partial class PoliciesPage : UserControl, IPage
     string? _selectedId;
     bool _loadingEditor;
     ObservableCollection<SoftwareItem> _ownItems = new();
+    readonly DispatcherTimer _appliedTimer = new() { Interval = TimeSpan.FromSeconds(10) };
 
     Point _dragStart;
     TreeNodeVm? _dragItem;
     TreeNodeVm? _dropHighlight;
 
     public string Title => "Policies";
-    public string Subtitle => "Group computers into policies and folders. Each level can have its own software, inherited or not. Drag computers to move them, then click Apply changes.";
+    public string Subtitle => "Policies hold software; folders organise them. Drag computers, policies and folders anywhere, then click Apply changes.";
 
     sealed record SoftwareLine(string Name, string Source, string From);
     sealed record ComputerLine(string Id, string Label);
+    sealed record NodeLine(string? Id, string Label);
 
     bool _rebuilding;
     string _signature = "";
@@ -79,8 +96,10 @@ public partial class PoliciesPage : UserControl, IPage
     public PoliciesPage()
     {
         InitializeComponent();
+        _appliedTimer.Tick += (_, _) => { _appliedTimer.Stop(); AppliedBadge.Visibility = Visibility.Collapsed; };
         // Background refreshes only rebuild the tree when something actually changed, and never while you have unsaved edits.
         ServerContext.Changed += () => Dispatcher.BeginInvoke(() => { if (_changes == 0 && Signature() != _signature) LoadFromServer(); });
+        SelectRequested += () => Dispatcher.BeginInvoke(ApplyPendingSelect);
     }
 
     static string Signature()
@@ -97,7 +116,25 @@ public partial class PoliciesPage : UserControl, IPage
     public async Task OnShownAsync()
     {
         if (_changes == 0) LoadFromServer();
+        ApplyPendingSelect();
         await ServerContext.RefreshAsync();
+    }
+
+    void ApplyPendingSelect()
+    {
+        if (PendingSelect is not { } id || Tree.ItemsSource == null) return;
+        PendingSelect = null;
+        Select(id);
+    }
+
+    void Select(string id)
+    {
+        // Expand the path to the node so it is visible.
+        var cur = Node(id);
+        var guard = 0;
+        while (cur?.ParentId != null && guard++ < 64) { _expanded.Add(cur.ParentId); cur = Node(cur.ParentId); }
+        _selectedId = id;
+        BuildTree();
     }
 
     // ------------------------------------------------------------------ state
@@ -117,6 +154,8 @@ public partial class PoliciesPage : UserControl, IPage
 
     void MarkChanged()
     {
+        _appliedTimer.Stop();
+        AppliedBadge.Visibility = Visibility.Collapsed;
         SetChanges(_changes + 1);
     }
 
@@ -129,7 +168,8 @@ public partial class PoliciesPage : UserControl, IPage
     }
 
     PolicyNode? Node(string? id) => id == null ? null : _nodes.FirstOrDefault(n => n.Id == id);
-    IEnumerable<PolicyNode> ChildrenOf(string? parentId) => _nodes.Where(n => n.ParentId == parentId).OrderBy(n => n.Order).ThenBy(n => n.Name, StringComparer.OrdinalIgnoreCase);
+    IEnumerable<PolicyNode> ChildrenOf(string? parentId) => _nodes.Where(n => n.ParentId == parentId)
+        .OrderBy(n => n.IsPolicy ? 1 : 0).ThenBy(n => n.Order).ThenBy(n => n.Name, StringComparer.OrdinalIgnoreCase);
 
     bool IsDescendant(string candidateId, string ancestorId)
     {
@@ -144,6 +184,10 @@ public partial class PoliciesPage : UserControl, IPage
     }
 
     string Path(string? nodeId) => ServerStore.PolicyPathOf(_nodes, nodeId);
+    string KindLabel(PolicyNode n) => n.IsPolicy ? "policy" : n.ParentId == null ? "folder" : "sub-folder";
+
+    List<SoftwareLine> Effective(string? nodeId) =>
+        PolicyTree.EffectiveItems(_nodes, nodeId).Select(e => new SoftwareLine(e.Item.DisplayName, e.Item.SourceLabel, Path(e.FromNodeId))).ToList();
 
     // ------------------------------------------------------------------ tree
 
@@ -152,7 +196,7 @@ public partial class PoliciesPage : UserControl, IPage
         var roots = new ObservableCollection<TreeNodeVm>();
 
         var unassignedClients = _clients.Where(c => _placements.GetValueOrDefault(c.Id) == null).ToList();
-        var unassigned = new TreeNodeVm { Kind = TreeKind.Unassigned, Id = "__unassigned", Name = "Unassigned computers", Detail = unassignedClients.Count.ToString() };
+        var unassigned = new TreeNodeVm { Kind = TreeKind.Unassigned, Id = "__unassigned", Name = "Unassigned computers", Detail = unassignedClients.Count.ToString(), Tip = "Computers not yet placed in a policy or folder" };
         AddComputers(unassigned, unassignedClients);
         roots.Add(unassigned);
 
@@ -192,8 +236,22 @@ public partial class PoliciesPage : UserControl, IPage
     TreeNodeVm BuildNode(PolicyNode n, TreeNodeVm? parent)
     {
         var computers = _clients.Where(c => _placements.GetValueOrDefault(c.Id) == n.Id).ToList();
-        var detail = $"{n.Items.Count} app(s){(computers.Count > 0 ? $" · {computers.Count} PC(s)" : "")}{(n.ParentId != null && !n.InheritParent ? " · no inheritance" : "")}";
-        var vm = new TreeNodeVm { Kind = n.ParentId == null ? TreeKind.Policy : TreeKind.Folder, Id = n.Id, Name = n.Name, Detail = detail, Parent = parent };
+        var inherits = PolicyTree.Inherits(_nodes, n);
+        var pcs = computers.Count > 0 ? $"{computers.Count} PC(s)" : "";
+        string detail, tip;
+        if (n.IsPolicy)
+        {
+            detail = string.Join(" · ", new[] { $"{n.Items.Count} app(s)", inherits ? "+ inherited" : "", pcs }.Where(s => s.Length > 0));
+            tip = inherits ? $"Policy · also inherits from \"{Path(PolicyTree.NearestPolicyAbove(_nodes, n))}\"" : "Policy";
+        }
+        else
+        {
+            var policies = _nodes.Count(x => x.IsPolicy && x.Id != n.Id && IsDescendant(x.Id, n.Id));
+            detail = string.Join(" · ", new[] { policies > 0 ? $"{policies} polic{(policies == 1 ? "y" : "ies")}" : "", pcs }.Where(s => s.Length > 0));
+            var from = n.ParentId == null ? n.InheritFromPolicyId : PolicyTree.NearestPolicyAbove(_nodes, n);
+            tip = inherits ? $"{(n.ParentId == null ? "Folder" : "Sub-folder")} · inherits software from \"{Path(from)}\"" : $"{(n.ParentId == null ? "Folder" : "Sub-folder")} · no inherited software";
+        }
+        var vm = new TreeNodeVm { Kind = n.IsPolicy ? TreeKind.Policy : TreeKind.Folder, Id = n.Id, Name = n.Name, Detail = detail, Tip = tip, Inherits = inherits, Parent = parent };
         foreach (var child in ChildrenOf(n.Id)) vm.Children.Add(BuildNode(child, vm));
         AddComputers(vm, computers);
         return vm;
@@ -209,7 +267,7 @@ public partial class PoliciesPage : UserControl, IPage
                 ClientStatus.PreStaged => "neutral",
                 _ => c.Online ? "success" : "danger",
             };
-            parent.Children.Add(new TreeNodeVm { Kind = TreeKind.Computer, Id = c.Id, Name = c.Hostname, Detail = c.Record.Code, StatusTone = tone, Parent = parent });
+            parent.Children.Add(new TreeNodeVm { Kind = TreeKind.Computer, Id = c.Id, Name = c.Hostname, Detail = c.Record.Code, StatusTone = tone, Tip = c.StatusText, Parent = parent });
         }
     }
 
@@ -232,11 +290,61 @@ public partial class PoliciesPage : UserControl, IPage
         ShowEditor(vm);
     }
 
+    // ------------------------------------------------------------------ context menu
+
+    void Tree_PreviewMouseRightButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        var vm = ItemAt(e.OriginalSource as DependencyObject);
+        var menu = new ContextMenu();
+        MenuItem Item(string text, Action act, bool enabled = true)
+        {
+            var mi = new MenuItem { Header = text, IsEnabled = enabled };
+            mi.Click += (_, _) => act();
+            menu.Items.Add(mi);
+            return mi;
+        }
+
+        if (vm == null)
+        {
+            Item("New policy", () => CreateNode(null, PolicyNodeKind.Policy));
+            Item("New folder", () => CreateNode(null, PolicyNodeKind.Folder));
+        }
+        else
+        {
+            vm.IsSelected = true;
+            switch (vm.Kind)
+            {
+                case TreeKind.Folder:
+                case TreeKind.Policy:
+                    Item("New policy here", () => CreateNode(vm.Id, PolicyNodeKind.Policy));
+                    Item("New sub-folder here", () => CreateNode(vm.Id, PolicyNodeKind.Folder));
+                    menu.Items.Add(new Separator());
+                    Item("Rename…", () => Rename(vm.Id));
+                    Item("Move to top level", () => MoveNode(vm.Id, null), Node(vm.Id)?.ParentId != null);
+                    menu.Items.Add(new Separator());
+                    Item(vm.Kind == TreeKind.Policy ? "Delete policy" : "Delete folder", () => DeleteNode(vm.Id));
+                    break;
+                case TreeKind.Computer:
+                    Item("Move to…", () => MoveComputers(new List<string> { vm.Id }));
+                    Item("Verify policy", () => VerifyThis_Click(this, new RoutedEventArgs()));
+                    Item("Reinstall agent…", () => Reinstall_Click(this, new RoutedEventArgs()));
+                    break;
+                case TreeKind.Unassigned:
+                    Item("New policy", () => CreateNode(null, PolicyNodeKind.Policy));
+                    Item("New folder", () => CreateNode(null, PolicyNodeKind.Folder));
+                    break;
+            }
+        }
+        menu.PlacementTarget = Tree;
+        menu.IsOpen = true;
+        e.Handled = true;
+    }
+
     // ------------------------------------------------------------------ drag & drop
 
     static TreeNodeVm? ItemAt(DependencyObject? d)
     {
-        while (d != null && d is not TreeViewItem) d = VisualTreeHelper.GetParent(d);
+        while (d != null && d is not TreeViewItem && d is not TreeView) d = d is Visual or System.Windows.Media.Media3D.Visual3D ? VisualTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d);
         return (d as TreeViewItem)?.DataContext as TreeNodeVm;
     }
 
@@ -259,12 +367,15 @@ public partial class PoliciesPage : UserControl, IPage
         ClearHighlight();
     }
 
-    /// <summary>The policy/folder a dragged item would land in, or "" for Unassigned; null if not allowed.</summary>
+    /// <summary>
+    /// Where a dragged item would land: a node id, "" for Unassigned (computers) / top level (policies and folders),
+    /// or null if the drop isn't allowed.
+    /// </summary>
     string? DropTarget(TreeNodeVm dragged, TreeNodeVm? target)
     {
-        if (target == null) return null;
         if (dragged.Kind == TreeKind.Computer)
         {
+            if (target == null) return null;
             return target.Kind switch
             {
                 TreeKind.Unassigned => "",
@@ -273,9 +384,9 @@ public partial class PoliciesPage : UserControl, IPage
                 _ => null,
             };
         }
-        // Folders and policies: drop onto a policy/folder to nest it there (a policy dropped somewhere becomes a folder).
-        var into = target.Kind is TreeKind.Policy or TreeKind.Folder ? target.Id : target.Kind == TreeKind.Computer ? target.NodeId : null;
-        if (into == null || into == dragged.Id || IsDescendant(into, dragged.Id)) return null;
+        // Policies and folders keep their kind wherever they go. Empty space / Unassigned = top level.
+        var into = target == null || target.Kind == TreeKind.Unassigned ? "" : target.Kind == TreeKind.Computer ? target.NodeId ?? "" : target.Id;
+        if (into.Length > 0 && (into == dragged.Id || IsDescendant(into, dragged.Id))) return null;
         return into;
     }
 
@@ -283,9 +394,10 @@ public partial class PoliciesPage : UserControl, IPage
     {
         var dragged = e.Data.GetData(typeof(TreeNodeVm)) as TreeNodeVm;
         var target = ItemAt(e.OriginalSource as DependencyObject);
-        var ok = dragged != null && DropTarget(dragged, target) != null;
-        e.Effects = ok ? DragDropEffects.Move : DragDropEffects.None;
-        var highlight = ok ? (target!.Kind == TreeKind.Computer ? target.Parent : target) : null;
+        var into = dragged == null ? null : DropTarget(dragged, target);
+        e.Effects = into != null ? DragDropEffects.Move : DragDropEffects.None;
+        var highlight = into is { Length: > 0 } ? (target!.Kind == TreeKind.Computer ? target.Parent : target)
+            : into == "" && target?.Kind == TreeKind.Unassigned ? target : null;
         if (highlight != _dropHighlight)
         {
             ClearHighlight();
@@ -309,35 +421,41 @@ public partial class PoliciesPage : UserControl, IPage
         var target = DropTarget(dragged, ItemAt(e.OriginalSource as DependencyObject));
         if (target == null) return;
         var nodeId = target.Length == 0 ? null : target;
+        e.Handled = true;
 
         if (dragged.Kind == TreeKind.Computer)
         {
             if (_placements.GetValueOrDefault(dragged.Id) == nodeId) return;
             _placements[dragged.Id] = nodeId;
             _expanded.Add(nodeId ?? "__unassigned");
+            _selectedId = dragged.Id;
+            MarkChanged();
+            BuildTree();
         }
-        else
-        {
-            var node = Node(dragged.Id);
-            if (node == null || node.ParentId == nodeId) return;
-            if (node.ParentId == null && !Ui.Confirm("Move policy", $"Move the policy \"{node.Name}\" into \"{Path(nodeId)}\"? It becomes a folder there.", "Move")) return;
-            node.ParentId = nodeId;
-            node.Order = ChildrenOf(nodeId).Count();
-            _expanded.Add(nodeId!);
-        }
-        _selectedId = dragged.Id;
+        else MoveNode(dragged.Id, nodeId);
+    }
+
+    void MoveNode(string id, string? newParent)
+    {
+        var node = Node(id);
+        if (node == null || node.ParentId == newParent) return;
+        if (newParent != null && (newParent == id || IsDescendant(newParent, id))) return;
+        node.ParentId = newParent;
+        node.Order = ChildrenOf(newParent).Count();
+        if (newParent != null) node.InheritFromPolicyId = null;          // only top-level folders pick a policy to inherit
+        _nodes.Where(n => n.ParentId == null && n.InheritFromPolicyId == id && node.ParentId != null).ToList()
+              .ForEach(n => n.InheritFromPolicyId = null);              // that policy is no longer top-level
+        if (newParent != null) _expanded.Add(newParent);
+        _selectedId = id;
         MarkChanged();
         BuildTree();
-        e.Handled = true;
     }
 
     // ------------------------------------------------------------------ editor
 
     void ShowEditor(TreeNodeVm? vm)
     {
-        EmptyPanel.Visibility = NodePanel.Visibility = ComputerPanel.Visibility = UnassignedPanel.Visibility = Visibility.Collapsed;
-        NewFolderButton.IsEnabled = vm?.Kind is TreeKind.Policy or TreeKind.Folder;
-        DeleteButton.IsEnabled = vm?.Kind is TreeKind.Policy or TreeKind.Folder;
+        EmptyPanel.Visibility = FolderPanel.Visibility = PolicyPanel.Visibility = ComputerPanel.Visibility = UnassignedPanel.Visibility = Visibility.Collapsed;
 
         if (vm == null || vm.Kind == TreeKind.Unassigned)
         {
@@ -345,76 +463,103 @@ public partial class PoliciesPage : UserControl, IPage
             else EmptyPanel.Visibility = Visibility.Visible;
             return;
         }
-
         if (vm.Kind == TreeKind.Computer) { ShowComputer(vm); return; }
 
         var node = Node(vm.Id);
         if (node == null) { EmptyPanel.Visibility = Visibility.Visible; return; }
         _loadingEditor = true;
-        NodePanel.Visibility = Visibility.Visible;
-        NameBox.IsEnabled = DescBox.IsEnabled = true;
-        KindText.Text = node.ParentId == null ? "POLICY" : "FOLDER";
-        PathText.Text = Path(node.Id);
-        NameBox.Text = node.Name;
-        DescBox.Text = node.Description ?? "";
-        InheritBox.Visibility = node.ParentId == null ? Visibility.Collapsed : Visibility.Visible;
-        InheritBox.Content = $"Inherit software from \"{Node(node.ParentId)?.Name}\"";
-        InheritBox.IsChecked = node.InheritParent;
-        OwnHeader.Text = node.ParentId == null ? "Software in this policy" : "Software in this folder";
+        try
+        {
+            if (node.IsPolicy) ShowPolicy(node); else ShowFolder(node);
+        }
+        finally { _loadingEditor = false; }
+    }
+
+    void ShowFolder(PolicyNode node)
+    {
+        FolderPanel.Visibility = Visibility.Visible;
+        var isRoot = node.ParentId == null;
+        FolderKindText.Text = isRoot ? "FOLDER" : "SUB-FOLDER";
+        FolderPathText.Text = Path(node.Id);
+        FolderName.Text = node.Name;
+        FolderDesc.Text = node.Description ?? "";
+
+        // Sub-folder: inherit the policy above (on by default). Top-level folder: optionally inherit a top-level policy.
+        var above = isRoot ? null : PolicyTree.NearestPolicyAbove(_nodes, new PolicyNode { ParentId = node.ParentId });
+        FolderInherit.Visibility = !isRoot && above != null ? Visibility.Visible : Visibility.Collapsed;
+        FolderInherit.Content = $"Inherit software from the policy above (\"{Node(above)?.Name}\")";
+        FolderInherit.IsChecked = node.InheritParent;
+
+        RootInheritPanel.Visibility = isRoot ? Visibility.Visible : Visibility.Collapsed;
+        if (isRoot)
+        {
+            var options = new List<NodeLine> { new(null, "None — this folder's software comes from the policies inside it") };
+            options.AddRange(_nodes.Where(n => n.IsPolicy && n.ParentId == null).OrderBy(n => n.Name).Select(n => new NodeLine(n.Id, n.Name)));
+            RootInheritCombo.ItemsSource = options;
+            RootInheritCombo.SelectedItem = options.FirstOrDefault(o => o.Id == node.InheritFromPolicyId) ?? options[0];
+        }
+
+        var policies = _nodes.Where(n => n.IsPolicy && IsDescendant(n.Id, node.Id))
+            .Select(n => new NodeLine(n.Id, $"{RelativePath(n.Id, node.Id)}   ·   {n.Items.Count} app(s)")).OrderBy(l => l.Label).ToList();
+        FolderPolicies.ItemsSource = policies;
+        FolderPoliciesHeader.Text = $"Policies in this folder ({policies.Count})";
+
+        var effective = Effective(node.Id);
+        FolderSoftware.ItemsSource = effective;
+        FolderSoftwareHeader.Text = effective.Count > 0
+            ? $"Software computers placed directly here receive ({effective.Count})"
+            : "Computers placed directly here receive no software — folders only organise. Add a policy inside, or turn on inheritance.";
+
+        var here = ComputersAt(node.Id);
+        FolderComputers.ItemsSource = here;
+        FolderComputersHeader.Text = $"Computers here ({here.Count})";
+    }
+
+    string RelativePath(string nodeId, string ancestorId)
+    {
+        var parts = new List<string>();
+        var cur = Node(nodeId);
+        var guard = 0;
+        while (cur != null && cur.Id != ancestorId && guard++ < 64) { parts.Insert(0, cur.Name); cur = Node(cur.ParentId); }
+        return string.Join(" › ", parts);
+    }
+
+    void ShowPolicy(PolicyNode node)
+    {
+        PolicyPanel.Visibility = Visibility.Visible;
+        PolicyPathText.Text = Path(node.Id);
+        PolicyName.Text = node.Name;
+        PolicyDesc.Text = node.Description ?? "";
+        var above = node.ParentId == null ? null : PolicyTree.NearestPolicyAbove(_nodes, node);
+        PolicyInherit.Visibility = above != null ? Visibility.Visible : Visibility.Collapsed;
+        PolicyInherit.Content = $"Also give computers here the software from the policy above (\"{Node(above)?.Name}\")";
+        PolicyInherit.IsChecked = node.InheritParent;
         _ownItems = new ObservableCollection<SoftwareItem>(node.Items);
         OwnItems.ItemsSource = _ownItems;
         RenderInherited(node);
-        RenderComputersHere(node.Id);
-        _loadingEditor = false;
-    }
-
-    void ShowUnassigned()
-    {
-        UnassignedPanel.Visibility = Visibility.Visible;
-        var here = _clients.Where(c => _placements.GetValueOrDefault(c.Id) == null).OrderBy(c => c.Hostname)
-            .Select(c => new ComputerLine(c.Id, $"{c.Hostname}   ·   {c.Record.Code}   ·   {c.StatusText}")).ToList();
-        UnassignedList.ItemsSource = here;
-        UnassignedHeader.Text = $"Unassigned computers ({here.Count})";
-    }
-
-    void MoveUnassigned_Click(object sender, RoutedEventArgs e)
-    {
-        var ids = UnassignedList.SelectedItems.OfType<ComputerLine>().Select(c => c.Id).ToList();
-        if (ids.Count == 0) { Ui.Info("Nothing selected", "Select computers in the list (Ctrl/Shift for several)."); return; }
-        MoveComputers(ids);
-    }
-
-    List<SoftwareLine> EffectiveFromNode(string? nodeId, bool includeOwn)
-    {
-        var lines = new List<SoftwareLine>();
-        var node = Node(nodeId);
-        var guard = 0;
-        var first = true;
-        while (node != null && guard++ < 64)
-        {
-            if (!first || includeOwn)
-                lines.AddRange(node.Items.Select(i => new SoftwareLine(i.DisplayName, i.SourceLabel, Path(node.Id))));
-            if (node.ParentId == null || !node.InheritParent) break;
-            node = Node(node.ParentId);
-            first = false;
-        }
-        return lines;
+        var here = ComputersAt(node.Id);
+        PolicyComputers.ItemsSource = here;
+        PolicyComputersHeader.Text = $"Computers here ({here.Count})";
     }
 
     void RenderInherited(PolicyNode node)
     {
-        var inherited = node.ParentId != null && node.InheritParent ? EffectiveFromNode(node.Id, includeOwn: false) : new List<SoftwareLine>();
+        var inherited = PolicyTree.EffectiveItems(_nodes, node.Id).Where(x => x.FromNodeId != node.Id)
+            .Select(x => new SoftwareLine(x.Item.DisplayName, x.Item.SourceLabel, Path(x.FromNodeId))).ToList();
         InheritedItems.ItemsSource = inherited;
-        InheritedHeader.Text = node.ParentId == null ? "Inherited software (policies don't inherit)"
-            : node.InheritParent ? $"Inherited software ({inherited.Count})" : "Inheritance is off: only this folder's software applies";
+        InheritedHeader.Text = inherited.Count > 0 ? $"Inherited from above ({inherited.Count})" : "Inherited from above: nothing";
     }
 
-    void RenderComputersHere(string? nodeId)
-    {
-        var here = _clients.Where(c => _placements.GetValueOrDefault(c.Id) == nodeId).OrderBy(c => c.Hostname)
+    List<ComputerLine> ComputersAt(string? nodeId) =>
+        _clients.Where(c => _placements.GetValueOrDefault(c.Id) == nodeId).OrderBy(c => c.Hostname)
             .Select(c => new ComputerLine(c.Id, $"{c.Hostname}   ·   {c.Record.Code}   ·   {c.StatusText}")).ToList();
-        ComputersHere.ItemsSource = here;
-        ComputersHeader.Text = $"Computers here ({here.Count})";
+
+    void ShowUnassigned()
+    {
+        UnassignedPanel.Visibility = Visibility.Visible;
+        var here = ComputersAt(null);
+        UnassignedList.ItemsSource = here;
+        UnassignedHeader.Text = $"Unassigned computers ({here.Count})";
     }
 
     void ShowComputer(TreeNodeVm vm)
@@ -425,9 +570,9 @@ public partial class PoliciesPage : UserControl, IPage
         var r = c.Record;
         var nodeId = _placements.GetValueOrDefault(c.Id);
         CompName.Text = r.Hostname;
-        CompInfo.Text = $"Identifier: {r.Code}\nStatus: {c.StatusText}\nPolicy: {Path(nodeId)}{(nodeId != r.PolicyNodeId ? "  (not applied yet)" : "")}\n" +
+        CompInfo.Text = $"Identifier: {r.Code}\nStatus: {c.StatusText}\nPlaced in: {Path(nodeId)}{(nodeId != r.PolicyNodeId ? "  (not applied yet)" : "")}\n" +
                         $"IP: {string.Join(", ", r.IpAddresses)} · MAC: {string.Join(", ", r.Macs)}\n{r.OsVersion}";
-        var lines = EffectiveFromNode(nodeId, includeOwn: true);
+        var lines = Effective(nodeId);
         lines.AddRange(r.Items.Select(i => new SoftwareLine(i.DisplayName, i.SourceLabel, "This computer only")));
         CompSoftware.ItemsSource = lines;
 
@@ -443,13 +588,13 @@ public partial class PoliciesPage : UserControl, IPage
     {
         if (Selected is not { Kind: TreeKind.Computer } vm) return;
         if (await ServerContext.RunAsync(c => c.VerifyClientAsync(vm.Id)))
-            Ui.Info("Verification requested", "The agent confirms its policy at its next check-in. The result appears here.");
+            ShowApplied("✓ Verification requested — result appears at the agent's next check-in");
     }
 
     async void VerifyAll_Click(object sender, RoutedEventArgs e)
     {
         if (await ServerContext.RunAsync(c => c.VerifyPoliciesAsync()))
-            Ui.Info("Verification requested", "Every approved agent confirms its policy and software at its next check-in. Results appear on each computer here and under Computers.");
+            ShowApplied("✓ Verification requested from every agent");
     }
 
     async void Reinstall_Click(object sender, RoutedEventArgs e)
@@ -460,26 +605,80 @@ public partial class PoliciesPage : UserControl, IPage
         await AgentDeployFlow.DeployAsync(Window.GetWindow(this), new[] { c.Hostname }, reinstall: true);
     }
 
-    void NameBox_TextChanged(object sender, TextChangedEventArgs e)
+    PolicyNode? SelectedNode => Node(Selected?.Id);
+
+    void RefreshTreeLabelsSoon()
     {
-        if (_loadingEditor || Node(Selected?.Id) is not { } node) return;
-        node.Name = NameBox.Text;
+        // Rebuild after typing settles so names/details in the tree stay current without stealing focus on every key.
+        _labelTimer ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(700) };
+        _labelTimer.Stop();
+        _labelTimer.Tick -= LabelTick;
+        _labelTimer.Tick += LabelTick;
+        _labelTimer.Start();
+    }
+    DispatcherTimer? _labelTimer;
+    void LabelTick(object? s, EventArgs e)
+    {
+        _labelTimer!.Stop();
+        if (Keyboard.FocusedElement is TextBox tb)
+        {
+            var caret = tb.CaretIndex;
+            BuildTree();
+            tb = (tb.Name == nameof(FolderName) ? FolderName : tb.Name == nameof(PolicyName) ? PolicyName : tb.Name == nameof(FolderDesc) ? FolderDesc : PolicyDesc);
+            tb.Focus();
+            tb.CaretIndex = Math.Min(caret, tb.Text.Length);
+        }
+        else BuildTree();
+    }
+
+    void FolderName_TextChanged(object sender, TextChangedEventArgs e) => SetName(FolderName.Text);
+    void PolicyName_TextChanged(object sender, TextChangedEventArgs e) => SetName(PolicyName.Text);
+    void FolderDesc_TextChanged(object sender, TextChangedEventArgs e) => SetDesc(FolderDesc.Text);
+    void PolicyDesc_TextChanged(object sender, TextChangedEventArgs e) => SetDesc(PolicyDesc.Text);
+
+    void SetName(string text)
+    {
+        if (_loadingEditor || SelectedNode is not { } node || node.Name == text) return;
+        node.Name = text;
+        MarkChanged();
+        RefreshTreeLabelsSoon();
+    }
+
+    void SetDesc(string text)
+    {
+        if (_loadingEditor || SelectedNode is not { } node || (node.Description ?? "") == text) return;
+        node.Description = text;
         MarkChanged();
     }
 
-    void DescBox_TextChanged(object sender, TextChangedEventArgs e)
+    void FolderInherit_Click(object sender, RoutedEventArgs e)
     {
-        if (_loadingEditor || Node(Selected?.Id) is not { } node) return;
-        node.Description = DescBox.Text;
+        if (SelectedNode is not { } node) return;
+        node.InheritParent = FolderInherit.IsChecked == true;
         MarkChanged();
+        BuildTree();
     }
 
-    void InheritBox_Click(object sender, RoutedEventArgs e)
+    void PolicyInherit_Click(object sender, RoutedEventArgs e)
     {
-        if (Node(Selected?.Id) is not { } node) return;
-        node.InheritParent = InheritBox.IsChecked == true;
+        if (SelectedNode is not { } node) return;
+        node.InheritParent = PolicyInherit.IsChecked == true;
         MarkChanged();
-        RenderInherited(node);
+        BuildTree();
+    }
+
+    void RootInherit_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loadingEditor || SelectedNode is not { ParentId: null, IsFolder: true } node || RootInheritCombo.SelectedItem is not NodeLine line) return;
+        if (node.InheritFromPolicyId == line.Id) return;
+        node.InheritFromPolicyId = line.Id;
+        MarkChanged();
+        Dispatcher.BeginInvoke(BuildTree);
+    }
+
+    void FolderPolicies_DoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (FolderPolicies.SelectedItem is NodeLine { Id: { } id }) Select(id);
     }
 
     void OwnItems_CellEditEnding(object sender, DataGridCellEditEndingEventArgs e)
@@ -493,7 +692,7 @@ public partial class PoliciesPage : UserControl, IPage
 
     void AddSoftware_Click(object sender, RoutedEventArgs e)
     {
-        if (Node(Selected?.Id) is not { } node) return;
+        if (SelectedNode is not { IsPolicy: true } node) return;
         var picker = new PackagePickerDialog(Window.GetWindow(this));
         if (picker.ShowDialog() != true) return;
         foreach (var i in picker.Selected.Where(i => node.Items.All(x => x.Key != i.Key)))
@@ -502,30 +701,36 @@ public partial class PoliciesPage : UserControl, IPage
             _ownItems.Add(i);
         }
         MarkChanged();
+        RefreshTreeLabelsSoon();
     }
 
     void RemoveSoftware_Click(object sender, RoutedEventArgs e)
     {
-        if (Node(Selected?.Id) is not { } node) return;
+        if (SelectedNode is not { IsPolicy: true } node) return;
         foreach (var i in OwnItems.SelectedItems.OfType<SoftwareItem>().ToList())
         {
             node.Items.Remove(i);
             _ownItems.Remove(i);
         }
         MarkChanged();
+        RefreshTreeLabelsSoon();
     }
 
     string? ChooseNode(string title)
     {
         var options = new List<(string, string)> { ("Unassigned", "") };
-        options.AddRange(_nodes.Select(n => (Path(n.Id), n.Id)).OrderBy(o => o.Item1));
+        options.AddRange(_nodes.Select(n => ($"{Path(n.Id)}  ({KindLabel(n)})", n.Id)).OrderBy(o => o.Item1));
         var form = new FormDialog(Window.GetWindow(this), title, ok: "Move").Choice("node", "Destination", options, "");
         return form.ShowForm() ? form.V<string>("node") ?? "" : null;
     }
 
-    void MoveComputers_Click(object sender, RoutedEventArgs e)
+    void MoveUnassigned_Click(object sender, RoutedEventArgs e) => MoveSelectedFrom(UnassignedList);
+    void MoveFolderComputers_Click(object sender, RoutedEventArgs e) => MoveSelectedFrom(FolderComputers);
+    void MovePolicyComputers_Click(object sender, RoutedEventArgs e) => MoveSelectedFrom(PolicyComputers);
+
+    void MoveSelectedFrom(ListBox list)
     {
-        var ids = ComputersHere.SelectedItems.OfType<ComputerLine>().Select(c => c.Id).ToList();
+        var ids = list.SelectedItems.OfType<ComputerLine>().Select(c => c.Id).ToList();
         if (ids.Count == 0) { Ui.Info("Nothing selected", "Select computers in the list (Ctrl/Shift for several)."); return; }
         MoveComputers(ids);
     }
@@ -544,50 +749,86 @@ public partial class PoliciesPage : UserControl, IPage
         BuildTree();
     }
 
-    // ------------------------------------------------------------------ toolbar
+    // ------------------------------------------------------------------ create / rename / delete
 
-    void NewPolicy_Click(object sender, RoutedEventArgs e)
+    void NewRootPolicy_Click(object sender, RoutedEventArgs e) => CreateNode(null, PolicyNodeKind.Policy);
+    void NewRootFolder_Click(object sender, RoutedEventArgs e) => CreateNode(null, PolicyNodeKind.Folder);
+    void NewPolicyHere_Click(object sender, RoutedEventArgs e) { if (SelectedNode is { } n) CreateNode(n.Id, PolicyNodeKind.Policy); }
+    void NewSubFolderHere_Click(object sender, RoutedEventArgs e) { if (SelectedNode is { } n) CreateNode(n.Id, PolicyNodeKind.Folder); }
+
+    void CreateNode(string? parentId, PolicyNodeKind kind)
     {
-        var form = new FormDialog(Window.GetWindow(this), "New policy", "A policy is a top-level group, for example a classroom, a department or a site. Any name works.", "Create")
-            .Text("name", "Name", "", "e.g. Classroom 4, Finance, Head Office", required: true)
-            .Text("desc", "Description");
+        var parent = Node(parentId);
+        var isPolicy = kind == PolicyNodeKind.Policy;
+        string title, intro, example;
+        if (isPolicy)
+        {
+            title = "New policy";
+            intro = parent == null ? "A policy holds the software (and updates) for the computers in it." : $"Creates a policy inside \"{Path(parent.Id)}\".";
+            example = "e.g. Art Room 1, Finance, Kiosks";
+        }
+        else if (parent == null)
+        {
+            title = "New folder";
+            intro = "A top-level folder organises policies, e.g. a department or site. It starts with no policy and no software.";
+            example = "e.g. Art Department, Head Office";
+        }
+        else
+        {
+            title = "New sub-folder";
+            intro = $"Creates a sub-folder inside \"{Path(parent.Id)}\", e.g. to split student and teacher computers.";
+            example = "e.g. Student Computers, Teacher Computer";
+        }
+
+        var form = new FormDialog(Window.GetWindow(this), title, intro, "Create").Text("name", "Name", "", example, required: true);
+        var above = parent == null ? null : parent.IsPolicy ? parent.Id : PolicyTree.NearestPolicyAbove(_nodes, new PolicyNode { ParentId = parent.Id });
+        if (above != null)
+            form.Check("inherit", isPolicy ? $"Also inherit software from \"{Node(above)?.Name}\"" : $"Inherit software from \"{Node(above)?.Name}\"",
+                !isPolicy, isPolicy ? "Computers here get this policy's software plus the policy above." : "Untick if computers here should only get software from policies you add inside this folder.");
         if (!form.ShowForm()) return;
-        var n = new PolicyNode { Name = form.S("name"), Description = form.S("desc"), Order = ChildrenOf(null).Count() };
+
+        var n = new PolicyNode
+        {
+            Kind = kind,
+            Name = form.S("name"),
+            ParentId = parentId,
+            InheritParent = above != null && form.B("inherit"),
+            Order = ChildrenOf(parentId).Count(),
+        };
         _nodes.Add(n);
+        if (parentId != null) _expanded.Add(parentId);
         _expanded.Add(n.Id);
         _selectedId = n.Id;
         MarkChanged();
         BuildTree();
     }
 
-    void NewFolder_Click(object sender, RoutedEventArgs e)
+    void Rename(string id)
     {
-        if (Selected is not { Kind: TreeKind.Policy or TreeKind.Folder } parent) return;
-        var form = new FormDialog(Window.GetWindow(this), "New folder", $"Creates a folder inside \"{Path(parent.Id)}\".", "Create")
-            .Text("name", "Name", "", "e.g. Student PCs, Teacher", required: true)
-            .Check("inherit", $"Inherit software from \"{parent.Name}\"", true, "Untick for a folder that should only get its own software.");
-        if (!form.ShowForm()) return;
-        var n = new PolicyNode { Name = form.S("name"), ParentId = parent.Id, InheritParent = form.B("inherit"), Order = ChildrenOf(parent.Id).Count() };
-        _nodes.Add(n);
-        _expanded.Add(parent.Id);
-        _expanded.Add(n.Id);
-        _selectedId = n.Id;
+        if (Node(id) is not { } node) return;
+        var form = new FormDialog(Window.GetWindow(this), $"Rename {KindLabel(node)}", ok: "Rename").Text("name", "Name", node.Name, required: true);
+        if (!form.ShowForm() || form.S("name") == node.Name) return;
+        node.Name = form.S("name");
         MarkChanged();
         BuildTree();
     }
 
-    void Delete_Click(object sender, RoutedEventArgs e)
+    void DeleteNode(string id)
     {
-        if (Node(Selected?.Id) is not { } node) return;
+        if (Node(id) is not { } node) return;
         var doomed = _nodes.Where(n => IsDescendant(n.Id, node.Id)).Select(n => n.Id).ToHashSet();
         var pcs = _placements.Count(p => p.Value != null && doomed.Contains(p.Value));
-        if (!Ui.Confirm("Delete", $"Delete \"{node.Name}\"{(doomed.Count > 1 ? $" and its {doomed.Count - 1} folder(s)" : "")}? {pcs} computer(s) inside move to Unassigned. Installed software is not removed.", "Delete", danger: true)) return;
+        var inner = doomed.Count > 1 ? $" and the {doomed.Count - 1} polic(ies)/folder(s) inside it" : "";
+        if (!Ui.Confirm($"Delete {KindLabel(node)}", $"Delete \"{node.Name}\"{inner}? {pcs} computer(s) inside move to Unassigned. Installed software is not removed.", "Delete", danger: true)) return;
         _nodes.RemoveAll(n => doomed.Contains(n.Id));
+        foreach (var n in _nodes.Where(n => n.InheritFromPolicyId != null && doomed.Contains(n.InheritFromPolicyId))) n.InheritFromPolicyId = null;
         foreach (var k in _placements.Where(p => p.Value != null && doomed.Contains(p.Value)).Select(p => p.Key).ToList()) _placements[k] = null;
-        _selectedId = null;
+        _selectedId = node.ParentId;
         MarkChanged();
         BuildTree();
     }
+
+    // ------------------------------------------------------------------ apply
 
     void Discard_Click(object sender, RoutedEventArgs e)
     {
@@ -596,20 +837,28 @@ public partial class PoliciesPage : UserControl, IPage
         LoadFromServer();
     }
 
+    void ShowApplied(string text)
+    {
+        AppliedText.Text = text;
+        AppliedBadge.Visibility = Visibility.Visible;
+        _appliedTimer.Stop();
+        _appliedTimer.Start();
+    }
+
     async void Apply_Click(object sender, RoutedEventArgs e)
     {
         var empty = _nodes.FirstOrDefault(n => string.IsNullOrWhiteSpace(n.Name));
         if (empty != null) { Ui.Info("Name required", "Every policy and folder needs a name."); return; }
         var update = new PolicyTreeUpdate { Nodes = _nodes, Placements = _placements };
-        ApplyButton.IsEnabled = false;
+        ApplyButton.IsEnabled = DiscardButton.IsEnabled = false;
         if (await ServerContext.RunAsync(c => c.ApplyPoliciesAsync(update)))
         {
             var interval = ServerContext.Snapshot?.Policy.CheckInSeconds ?? 60;
             SetChanges(0);
             LoadFromServer();
-            Ui.Info("Policies applied", $"Changes are live on the server. Agents install their new software at their next check-in (within about {interval} seconds).");
+            ShowApplied($"✓ Changes applied — agents update within ~{interval}s");
         }
-        else ApplyButton.IsEnabled = true;
+        else ApplyButton.IsEnabled = DiscardButton.IsEnabled = true;
     }
 
     // ------------------------------------------------------------------ export / import

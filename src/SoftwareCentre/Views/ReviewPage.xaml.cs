@@ -70,7 +70,15 @@ public partial class ReviewPage : UserControl, IPage
         var requesters = s.Clients.Where(c => requesting.Contains(c.Id)).ToList();
         var unassigned = requesters.Where(c => c.Record.PolicyNodeId == null && !c.IsServer).ToList();
         var others = s.Clients.Where(c => c.Record.Status == ClientStatus.Approved && !requesting.Contains(c.Id) && !c.IsServer).ToList();
-        var nodes = s.Policies.Select(l => (ServerStore.PolicyPathOf(s.Policies, l.Id), l.Id)).OrderBy(x => x.Item1).ToList();
+        // Software lives in policies only (folders just organise), so approvals add to a policy.
+        var nodes = s.Policies.Where(l => l.IsPolicy).Select(l => (ServerStore.PolicyPathOf(s.Policies, l.Id), l.Id)).OrderBy(x => x.Item1).ToList();
+        string? PolicyFor(string? nodeId)
+        {
+            var n = s.Policies.FirstOrDefault(p => p.Id == nodeId);
+            if (n == null) return null;
+            if (n.IsPolicy) return n.Id;
+            return n.ParentId == null ? n.InheritFromPolicyId : PolicyTree.NearestPolicyAbove(s.Policies, n);
+        }
         const string NewPolicy = "__new";
 
         var form = new FormDialog(Window.GetWindow(this), "Approve software",
@@ -86,9 +94,9 @@ public partial class ReviewPage : UserControl, IPage
         }
         else
         {
-            var current = requesters.Select(c => c.Record.PolicyNodeId).Distinct().ToList();
+            var current = requesters.Select(c => PolicyFor(c.Record.PolicyNodeId)).Distinct().ToList();
             var defaultNode = current.Count == 1 && current[0] != null ? current[0]! : "";
-            form.Note("The software is added to the computer's policy (so every computer in it gets it), or to the requesting computer only.")
+            form.Note("The software is added to a policy (so every computer that receives that policy gets it) or to the requesting computer only.")
                 .Choice("list", "Add to", new[] { ("This computer only", "") }.Concat(nodes), defaultNode);
         }
         form.MultiCheck("clients", "Also deploy to (individually)", others.Select(c => ($"{c.Hostname}{(c.Online ? "" : "  (offline)")}", c.Id, false)), maxHeight: 140)
@@ -115,7 +123,7 @@ public partial class ReviewPage : UserControl, IPage
                 {
                     // Created once; use it for the remaining requests.
                     var snap = await c.SnapshotAsync();
-                    listId = snap.Policies.LastOrDefault(p => p.ParentId == null && p.Name == newName)?.Id;
+                    listId = snap.Policies.LastOrDefault(p => p.ParentId == null && p.IsPolicy && p.Name == newName)?.Id;
                 }
             }
         });
