@@ -1,0 +1,204 @@
+using System.Text.Json.Serialization;
+using SoftwareCentre.Core.Packages;
+
+namespace SoftwareCentre.Core.Protocol;
+
+// Wire contracts shared by the server, the agent and the console. JSON (camelCase, string enums).
+
+public enum ClientStatus { PreStaged, Pending, Approved, Rejected }
+public enum SelfServiceMode { RequireApproval, InstallThenReview }
+public enum ReviewStatus { Pending, Approved, Rejected }
+public enum AgentActionType { Install, Upgrade, Uninstall, Inventory, UpdateAll, CheckIn }
+public enum SelfServiceDecision { PendingReview, InstallNow, AlreadyAssigned, Rejected, NotApproved }
+
+/// <summary>A piece of software as assigned by the server.</summary>
+public sealed class SoftwareItem
+{
+    public PackageSource Source { get; set; }
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public InstallScope Scope { get; set; } = InstallScope.Machine;
+    public string? Version { get; set; }
+
+    [JsonIgnore] public string Key => PackageInfo.MakeKey(Source, Id);
+    [JsonIgnore] public string SourceLabel => Source == PackageSource.Winget ? "winget" : "choco";
+    [JsonIgnore] public string DisplayName => string.IsNullOrWhiteSpace(Name) ? Id : Name;
+    public SoftwareItem Clone() => (SoftwareItem)MemberwiseClone();
+}
+
+public sealed class ServerInfo
+{
+    public string ServerName { get; set; } = "";
+    public string ProductName { get; set; } = "";
+    public string Version { get; set; } = "";
+    public string Thumbprint { get; set; } = "";
+    public DateTimeOffset ServerTime { get; set; }
+}
+
+public sealed class AgentIdentity
+{
+    public string Hostname { get; set; } = "";
+    public string? Domain { get; set; }
+    public List<string> Macs { get; set; } = new();
+    public List<string> IpAddresses { get; set; } = new();
+    public string? OsVersion { get; set; }
+    public string? LoggedOnUser { get; set; }
+    public string? AgentVersion { get; set; }
+}
+
+public sealed class RegisterRequest
+{
+    public AgentIdentity Identity { get; set; } = new();
+    public string? EnrolmentToken { get; set; }
+}
+
+public sealed class RegisterResponse
+{
+    public string AgentId { get; set; } = "";
+    public string Token { get; set; } = "";
+    public ClientStatus Status { get; set; }
+    public string? Message { get; set; }
+}
+
+public sealed class AgentPolicy
+{
+    public int CheckInSeconds { get; set; } = 60;
+    public int UpdateCheckHours { get; set; } = 6;
+    public int InventoryHours { get; set; } = 6;
+    public bool AutoUpdateManaged { get; set; } = true;
+    public SelfServiceMode SelfServiceMode { get; set; } = SelfServiceMode.RequireApproval;
+    public string? ChocolateySource { get; set; }
+    public bool InstallChocolateyIfMissing { get; set; } = true;
+    public bool InstallWingetIfMissing { get; set; } = true;
+}
+
+public sealed class AgentAction
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public AgentActionType Type { get; set; }
+    public SoftwareItem? Item { get; set; }
+    public string Trigger { get; set; } = "Admin";
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.Now;
+}
+
+public sealed class CheckInRequest
+{
+    public AgentIdentity Identity { get; set; } = new();
+    public List<SoftwareItem> Managed { get; set; } = new();
+    public bool WingetAvailable { get; set; }
+    public bool ChocolateyAvailable { get; set; }
+    public bool Busy { get; set; }
+}
+
+public sealed class CheckInResponse
+{
+    public ClientStatus Status { get; set; }
+    public List<SoftwareItem> Desired { get; set; } = new();
+    public List<AgentAction> Actions { get; set; } = new();
+    public AgentPolicy Policy { get; set; } = new();
+    public BrandingInfo? Branding { get; set; }
+}
+
+public sealed class BrandingInfo
+{
+    public string ProductName { get; set; } = "";
+    public string ShortName { get; set; } = "";
+    public string CompanyName { get; set; } = "";
+    public string AccentColor { get; set; } = "";
+    public string? SupportUrl { get; set; }
+    public string? SupportEmail { get; set; }
+    public string? LogoSha256 { get; set; }
+}
+
+public sealed class InstalledPackage
+{
+    public PackageSource Source { get; set; }
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string? Version { get; set; }
+    public string? Available { get; set; }
+    public bool Managed { get; set; }
+}
+
+public sealed class InventoryReport
+{
+    public List<InstalledPackage> Packages { get; set; } = new();
+}
+
+public sealed class DeploymentResult
+{
+    public string? ActionId { get; set; }
+    public PackageSource Source { get; set; }
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public PackageAction Action { get; set; }
+    public bool Success { get; set; }
+    public int ExitCode { get; set; }
+    public string Message { get; set; } = "";
+    public string Trigger { get; set; } = "Assignment";
+    public DateTimeOffset Timestamp { get; set; } = DateTimeOffset.Now;
+}
+
+public sealed class ResultReport
+{
+    public List<DeploymentResult> Results { get; set; } = new();
+}
+
+public sealed class SelfServiceRequest
+{
+    public SoftwareItem Item { get; set; } = new();
+    public PackageAction Action { get; set; } = PackageAction.Install;
+    public string? RequestedBy { get; set; }
+    public string? Reason { get; set; }
+}
+
+public sealed class SelfServiceResponse
+{
+    public SelfServiceDecision Decision { get; set; }
+    public string? ReviewId { get; set; }
+    public string Message { get; set; } = "";
+}
+
+// ---------- Local named-pipe protocol between the UI/tray (user session) and the agent service ----------
+
+public sealed class PipeRequest
+{
+    public string Type { get; set; } = "status"; // status | request | checkin | requests
+    public SelfServiceRequest? Request { get; set; }
+}
+
+public sealed class AgentStatus
+{
+    public bool Running { get; set; } = true;
+    public string? ServerUrl { get; set; }
+    public string? AgentId { get; set; }
+    public ClientStatus? Status { get; set; }
+    public DateTimeOffset? LastCheckIn { get; set; }
+    public DateTimeOffset? LastAttempt { get; set; }
+    public string? LastError { get; set; }
+    public bool ServerReachable { get; set; }
+    public bool Busy { get; set; }
+    public string? CurrentActivity { get; set; }
+    public SelfServiceMode SelfServiceMode { get; set; }
+    public List<SoftwareItem> Desired { get; set; } = new();
+    public List<LocalRequest> Requests { get; set; } = new();
+    public string? AgentVersion { get; set; }
+}
+
+public sealed class LocalRequest
+{
+    public SoftwareItem Item { get; set; } = new();
+    public PackageAction Action { get; set; }
+    public string? RequestedBy { get; set; }
+    public DateTimeOffset RequestedAt { get; set; }
+    public SelfServiceDecision Decision { get; set; }
+    public string? Message { get; set; }
+}
+
+public sealed class PipeResponse
+{
+    public bool Ok { get; set; } = true;
+    public string? Error { get; set; }
+    public AgentStatus? Status { get; set; }
+    public SelfServiceResponse? SelfService { get; set; }
+}

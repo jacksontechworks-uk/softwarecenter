@@ -1,0 +1,81 @@
+using Microsoft.Win32;
+using SoftwareCentre.Core.Server;
+using SoftwareCentre.Core.Util;
+
+namespace SoftwareCentre.Core.Agent;
+
+/// <summary>
+/// Agent connection settings. Seeded from HKLM\SOFTWARE\SoftwareCentre\Agent (written by the MSI, the in-app
+/// installer and remote deployment) and persisted with the issued credentials in %ProgramData%\SoftwareCentre\Agent\agent.json
+/// (folder restricted to SYSTEM and Administrators).
+/// </summary>
+public sealed class AgentConfig
+{
+    public string? ServerUrl { get; set; }
+    public string? Thumbprint { get; set; }
+    public string? EnrolmentToken { get; set; }
+    public string? AgentId { get; set; }
+    public string? Token { get; set; }
+
+    static string FilePath => Path.Combine(AppPaths.AgentData, "agent.json");
+
+    public bool HasServer => !string.IsNullOrWhiteSpace(ServerUrl);
+    public bool IsRegistered => !string.IsNullOrWhiteSpace(AgentId) && !string.IsNullOrWhiteSpace(Token);
+
+    public static AgentConfig Load()
+    {
+        var cfg = Json.ReadFile<AgentConfig>(FilePath) ?? new AgentConfig();
+        var (url, thumb, enrol) = ReadRegistry();
+        if (!string.IsNullOrWhiteSpace(url))
+        {
+            var normalised = ServerCertificate.NormaliseServerUrl(url);
+            var serverChanged = !string.Equals(normalised, cfg.ServerUrl, StringComparison.OrdinalIgnoreCase)
+                                || !string.Equals(ServerCertificate.Normalise(thumb), ServerCertificate.Normalise(cfg.Thumbprint), StringComparison.OrdinalIgnoreCase);
+            if (serverChanged)
+            {
+                cfg.ServerUrl = normalised;
+                cfg.Thumbprint = ServerCertificate.Normalise(thumb);
+                cfg.AgentId = null;
+                cfg.Token = null;
+            }
+            if (!string.IsNullOrWhiteSpace(enrol)) cfg.EnrolmentToken = enrol;
+        }
+        return cfg;
+    }
+
+    public void Save()
+    {
+        SelfDeploy.LockDownDirectory(AppPaths.AgentData);
+        Json.WriteFile(FilePath, this);
+    }
+
+    public static (string? url, string? thumb, string? enrol) ReadRegistry()
+    {
+        try
+        {
+            using var k = Registry.LocalMachine.OpenSubKey(AppPaths.AgentRegistryKey);
+            return (k?.GetValue("ServerUrl") as string, k?.GetValue("Thumbprint") as string, k?.GetValue("EnrolmentToken") as string);
+        }
+        catch { return (null, null, null); }
+    }
+
+    public static void WriteRegistry(string serverUrl, string thumbprint, string? enrolmentToken)
+    {
+        using var k = Registry.LocalMachine.CreateSubKey(AppPaths.AgentRegistryKey);
+        k.SetValue("ServerUrl", serverUrl);
+        k.SetValue("Thumbprint", ServerCertificate.Normalise(thumbprint));
+        if (string.IsNullOrWhiteSpace(enrolmentToken)) k.DeleteValue("EnrolmentToken", false);
+        else k.SetValue("EnrolmentToken", enrolmentToken);
+    }
+
+    /// <summary>The enrolment token is single-purpose; remove it from the registry once registration succeeds.</summary>
+    public static void ClearRegistryEnrolmentToken()
+    {
+        try
+        {
+            using var k = Registry.LocalMachine.OpenSubKey(AppPaths.AgentRegistryKey, true);
+            k?.DeleteValue("EnrolmentToken", false);
+        }
+        catch { }
+    }
+}

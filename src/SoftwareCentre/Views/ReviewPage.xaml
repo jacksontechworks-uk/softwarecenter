@@ -1,0 +1,46 @@
+<UserControl x:Class="SoftwareCentre.Views.ReviewPage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <Border x:Name="PolicyNote" Background="{DynamicResource AccentSoftBrush}" CornerRadius="8" Padding="14,10" Margin="0,0,0,14">
+            <DockPanel>
+                <Button DockPanel.Dock="Right" Content="Change policy" Style="{StaticResource GhostButton}" Click="Policy_Click" />
+                <TextBlock x:Name="PolicyText" TextWrapping="Wrap" VerticalAlignment="Center" />
+            </DockPanel>
+        </Border>
+
+        <DockPanel Grid.Row="1" Margin="0,0,0,12">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <Button Content="Approve…" Style="{StaticResource PrimaryButton}" Click="Approve_Click" />
+                <Button Content="Reject…" Style="{StaticResource DangerButton}" Click="Reject_Click" Margin="8,0,0,0" />
+            </StackPanel>
+            <Border Background="{StaticResource NeutralSoftBrush}" CornerRadius="7" Padding="2" HorizontalAlignment="Left">
+                <StackPanel Orientation="Horizontal">
+                    <RadioButton x:Name="ShowPending" Style="{StaticResource Segment}" GroupName="rv" Content="Waiting for review" IsChecked="True" Checked="View_Changed" />
+                    <RadioButton Style="{StaticResource Segment}" GroupName="rv" Content="History" Checked="View_Changed" />
+                </StackPanel>
+            </Border>
+        </DockPanel>
+
+        <DataGrid x:Name="Table" Grid.Row="2">
+            <DataGrid.Columns>
+                <DataGridTextColumn Header="Requested" Binding="{Binding RequestedAt, StringFormat='dd MMM HH:mm'}" Width="110" />
+                <DataGridTextColumn Header="Client" Binding="{Binding Hostname}" Width="*" FontWeight="SemiBold" />
+                <DataGridTextColumn Header="Requested by" Binding="{Binding RequestedBy}" Width="*" />
+                <DataGridTextColumn Header="Software" Binding="{Binding Item.DisplayName}" Width="1.5*" />
+                <DataGridTextColumn Header="Package Id" Binding="{Binding Item.Id}" Width="1.3*" />
+                <DataGridTextColumn Header="Source" Binding="{Binding Item.SourceLabel}" Width="70" />
+                <DataGridTextColumn Header="Action" Binding="{Binding Action}" Width="80" />
+                <DataGridCheckBoxColumn Header="Installed already" Binding="{Binding InstalledBeforeReview, Mode=OneWay}" Width="110" />
+                <DataGridTextColumn Header="Decision" Binding="{Binding Status}" Width="90" />
+                <DataGridTextColumn Header="By / note" Binding="{Binding DecisionSummary}" Width="1.3*" />
+            </DataGrid.Columns>
+        </DataGrid>
+    </Grid>
+</UserControl>

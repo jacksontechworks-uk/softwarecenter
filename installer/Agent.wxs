@@ -1,0 +1,77 @@
+<!--
+  Software Centre Agent MSI (WiX Toolset v5).
+  For single-machine or third-party deployment (GPO, Intune, RMM, SCCM). It installs the same
+  self-contained SoftwareCentre.exe and registers it as the "SoftwareCentreAgent" Windows service.
+
+    msiexec /i SoftwareCentre-Agent.msi SERVERURL=https://MGMT-SRV01:8531 THUMBPRINT=<SHA-256> /qn
+    optional: ENROLMENTTOKEN=<token from the server> to auto-approve on registration
+
+  Build: wix build Agent.wxs -arch x64 -d Version=1.0.0 -d ExePath=..\out\app\SoftwareCentre.exe -d IconPath=..\assets\app.ico -o SoftwareCentre-Agent.msi
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Software Centre Agent"
+           Manufacturer="Sterling Tech"
+           Version="$(var.Version)"
+           UpgradeCode="6C2F0B9E-5E7A-4C6B-9C61-3B6A5D0E7A41"
+           Scope="perMachine"
+           Compressed="yes"
+           InstallerVersion="500">
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="AppIcon" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/jacksontechworks-uk/softwarecenter" />
+
+    <Property Id="SERVERURL" Secure="yes" />
+    <Property Id="THUMBPRINT" Secure="yes" />
+    <Property Id="ENROLMENTTOKEN" Secure="yes" Hidden="yes" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="SoftwareCentre">
+
+        <Component Id="AgentBinary" Guid="7E1A4C55-2B0F-4D5C-8C8E-0D4B9F1A2C11">
+          <File Id="SoftwareCentreExe" Name="SoftwareCentre.exe" Source="$(var.ExePath)" KeyPath="yes" />
+          <ServiceInstall Id="AgentService"
+                          Name="SoftwareCentreAgent"
+                          DisplayName="Software Centre Agent"
+                          Description="Receives software assignments from the Software Centre server, installs and updates software, and reports status."
+                          Type="ownProcess"
+                          Start="auto"
+                          ErrorControl="normal"
+                          Account="LocalSystem"
+                          Arguments="--agent-service"
+                          Vital="yes">
+            <ServiceConfig DelayedAutoStart="yes" OnInstall="yes" OnReinstall="yes" />
+          </ServiceInstall>
+          <ServiceControl Id="AgentServiceControl" Name="SoftwareCentreAgent" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
+        </Component>
+
+        <Component Id="AgentTray" Guid="1F9C2D3E-4A5B-4C6D-8E7F-901A2B3C4D5E">
+          <RegistryValue Root="HKLM" Key="SOFTWARE\Microsoft\Windows\CurrentVersion\Run" Name="SoftwareCentreTray"
+                         Type="string" Value="&quot;[INSTALLFOLDER]SoftwareCentre.exe&quot; --tray" KeyPath="yes" />
+        </Component>
+
+        <Component Id="AgentServerConfig" Guid="2A8B3C4D-5E6F-4A1B-9C2D-3E4F5A6B7C8D" Condition="SERVERURL">
+          <RegistryKey Root="HKLM" Key="SOFTWARE\SoftwareCentre\Agent">
+            <RegistryValue Name="ServerUrl" Type="string" Value="[SERVERURL]" KeyPath="yes" />
+            <RegistryValue Name="Thumbprint" Type="string" Value="[THUMBPRINT]" />
+          </RegistryKey>
+        </Component>
+
+        <Component Id="AgentEnrolment" Guid="3B9C4D5E-6F7A-4B2C-8D3E-4F5A6B7C8D9E" Condition="ENROLMENTTOKEN">
+          <RegistryValue Root="HKLM" Key="SOFTWARE\SoftwareCentre\Agent" Name="EnrolmentToken" Type="string" Value="[ENROLMENTTOKEN]" KeyPath="yes" />
+        </Component>
+
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="Agent" Title="Software Centre Agent" Level="1">
+      <ComponentRef Id="AgentBinary" />
+      <ComponentRef Id="AgentTray" />
+      <ComponentRef Id="AgentServerConfig" />
+      <ComponentRef Id="AgentEnrolment" />
+    </Feature>
+  </Package>
+</Wix>

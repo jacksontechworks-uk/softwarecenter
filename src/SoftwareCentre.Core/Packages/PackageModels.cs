@@ -1,0 +1,65 @@
+namespace SoftwareCentre.Core.Packages;
+
+public enum PackageSource { Winget, Chocolatey }
+public enum InstallScope { User, Machine }
+public enum PackageAction { Install, Upgrade, Uninstall }
+
+public sealed class PackageInfo
+{
+    public PackageSource Source { get; set; }
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string? Version { get; set; }
+    public string? AvailableVersion { get; set; }
+    public string? Publisher { get; set; }
+    public bool IsManaged { get; set; }
+    public InstallScope? ManagedScope { get; set; }
+    public bool IsInstalled { get; set; }
+
+    public string Key => MakeKey(Source, Id);
+    public string SourceLabel => Source == PackageSource.Winget ? "winget" : "choco";
+    public bool HasUpdate => !string.IsNullOrWhiteSpace(AvailableVersion);
+    public bool IsArpOnly => Id.StartsWith("ARP\\", StringComparison.OrdinalIgnoreCase) || Id.StartsWith("MSIX\\", StringComparison.OrdinalIgnoreCase);
+
+    public static string MakeKey(PackageSource source, string id) => $"{source}:{id}".ToLowerInvariant();
+}
+
+public sealed record OperationResult(bool Success, int ExitCode, string Message, bool RebootRequired = false, bool AlreadyInstalled = false);
+
+/// <summary>A unit of work: install / upgrade / uninstall one package.</summary>
+public sealed class PackageJob
+{
+    public PackageAction Action { get; set; }
+    public PackageSource Source { get; set; }
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public InstallScope Scope { get; set; } = InstallScope.User;
+    public string? Version { get; set; }
+    public string Origin { get; set; } = "Software Centre";
+
+    public string Describe() => $"{Action} {(string.IsNullOrEmpty(Name) ? Id : Name)} ({Source}, {Scope})";
+}
+
+public sealed class JobResult
+{
+    public PackageJob Job { get; set; } = new();
+    public bool Success { get; set; }
+    public int ExitCode { get; set; }
+    public string Message { get; set; } = "";
+    public bool RebootRequired { get; set; }
+}
+
+public interface IPackageProvider
+{
+    PackageSource Source { get; }
+    string DisplayName { get; }
+    string? ExecutablePath { get; }
+    bool IsAvailable { get; }
+    void Refresh();
+    Task<string?> GetVersionAsync(CancellationToken ct = default);
+    Task<IReadOnlyList<PackageInfo>> SearchAsync(string query, CancellationToken ct = default);
+    Task<IReadOnlyList<PackageInfo>> ListInstalledAsync(CancellationToken ct = default);
+    Task<IReadOnlyList<PackageInfo>> ListUpgradesAsync(CancellationToken ct = default);
+    Task<OperationResult> ExecuteAsync(PackageJob job, Action<string>? onLine, CancellationToken ct = default);
+    bool RequiresElevation(PackageJob job);
+}

@@ -1,0 +1,9 @@
+{
+  "productName": "Contoso Software Centre",
+  "shortName": "Software Centre",
+  "companyName": "Contoso IT",
+  "accentColor": "#6B2FBA",
+  "supportUrl": "https://support.contoso.example",
+  "supportEmail": "helpdesk@contoso.example",
+  "logoFile": "logo.png"
+}

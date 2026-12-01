@@ -1,0 +1,55 @@
+<UserControl x:Class="SoftwareCentre.Views.InstalledPage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <DockPanel Margin="0,0,0,12">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <Button x:Name="ManageButton" Content="Keep up to date" Click="Manage_Click" Margin="8,0,0,0"
+                        ToolTip="Track the selected software so Software Centre keeps it updated automatically" />
+                <Button x:Name="UnmanageButton" Content="Stop managing" Click="Unmanage_Click" Margin="8,0,0,0" />
+                <Button x:Name="UpdateButton" Content="Update selected" Click="Update_Click" Margin="8,0,0,0" />
+                <Button x:Name="UninstallButton" Content="Uninstall" Style="{StaticResource DangerButton}" Click="Uninstall_Click" Margin="8,0,0,0" />
+                <Button Content="&#xE72C;  Refresh" Click="Refresh_Click" Margin="8,0,0,0" FontFamily="{StaticResource IconFont}" ToolTip="Refresh" />
+            </StackPanel>
+            <StackPanel Orientation="Horizontal">
+                <TextBox x:Name="Filter" Width="280" TextChanged="Filter_TextChanged" ToolTip="Filter by name or Id" />
+                <CheckBox x:Name="ManagedOnly" Content="Only software managed by Software Centre" Margin="14,0,0,0" Checked="Filter_Changed" Unchecked="Filter_Changed" />
+            </StackPanel>
+        </DockPanel>
+
+        <DataGrid x:Name="Table" Grid.Row="1" IsReadOnly="False">
+            <DataGrid.Columns>
+                <DataGridTemplateColumn Width="40">
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <CheckBox IsChecked="{Binding Selected, UpdateSourceTrigger=PropertyChanged}" HorizontalAlignment="Center" />
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+                <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="2*" IsReadOnly="True" />
+                <DataGridTextColumn Header="Id" Binding="{Binding Id}" Width="2*" IsReadOnly="True" />
+                <DataGridTextColumn Header="Version" Binding="{Binding Version}" Width="*" IsReadOnly="True" />
+                <DataGridTextColumn Header="Update" Binding="{Binding AvailableVersion}" Width="*" IsReadOnly="True" />
+                <DataGridTextColumn Header="Source" Binding="{Binding SourceLabel}" Width="80" IsReadOnly="True" />
+                <DataGridTemplateColumn Header="Managed" Width="150">
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <Border Style="{StaticResource Badge}" Background="{StaticResource SuccessSoftBrush}" Visibility="{Binding IsManaged, Converter={StaticResource BoolToVis}}">
+                                <TextBlock Text="{Binding ManagedText}" FontSize="11" Foreground="{StaticResource SuccessBrush}" />
+                            </Border>
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+                <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="1.5*" IsReadOnly="True" />
+            </DataGrid.Columns>
+        </DataGrid>
+
+        <TextBlock x:Name="Info" Grid.Row="2" Style="{StaticResource Muted}" Margin="0,10,0,0" />
+    </Grid>
+</UserControl>

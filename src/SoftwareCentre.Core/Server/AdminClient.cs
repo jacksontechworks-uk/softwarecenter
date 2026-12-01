@@ -1,0 +1,84 @@
+using System.Net.Http.Json;
+using SoftwareCentre.Core.Protocol;
+using SoftwareCentre.Core.Util;
+
+namespace SoftwareCentre.Core.Server;
+
+/// <summary>Used by the console (UI) on the server machine to talk to the local server service.</summary>
+public sealed class AdminClient : IDisposable
+{
+    readonly HttpClient _http;
+
+    AdminClient(HttpClient http) => _http = http;
+
+    public static bool KeyReadable
+    {
+        get
+        {
+            try { File.ReadAllText(ServerHost.AdminKeyPath); return true; } catch { return false; }
+        }
+    }
+
+    public static AdminClient? TryCreate()
+    {
+        try
+        {
+            var key = File.ReadAllText(ServerHost.AdminKeyPath).Trim();
+            var thumb = File.ReadAllText(ServerCertificate.ThumbprintPath).Trim();
+            var port = ServerHost.LoadConfig().Port;
+            var http = ServerCertificate.CreatePinnedClient($"https://localhost:{port}", thumb, timeout: TimeSpan.FromSeconds(30));
+            http.DefaultRequestHeaders.Add("X-Admin-Key", key);
+            http.DefaultRequestHeaders.Add("X-Admin-User", SystemInfo.CurrentUser);
+            return new AdminClient(http);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    static async Task Ensure(HttpResponseMessage r)
+    {
+        if (r.IsSuccessStatusCode) return;
+        var body = await r.Content.ReadAsStringAsync();
+        throw new InvalidOperationException($"Server returned {(int)r.StatusCode} {r.ReasonPhrase}. {body}".Trim());
+    }
+
+    async Task<T> Get<T>(string url)
+    {
+        var r = await _http.GetAsync(url);
+        await Ensure(r);
+        return (await r.Content.ReadFromJsonAsync<T>(Json.Options))!;
+    }
+
+    async Task<T?> Send<T>(HttpMethod method, string url, object? body)
+    {
+        using var msg = new HttpRequestMessage(method, url);
+        if (body != null) msg.Content = JsonContent.Create(body, body.GetType(), options: Json.Options);
+        var r = await _http.SendAsync(msg);
+        await Ensure(r);
+        if (typeof(T) == typeof(object) || r.Content.Headers.ContentLength == 0) return default;
+        return await r.Content.ReadFromJsonAsync<T>(Json.Options);
+    }
+
+    Task Post(string url, object? body = null) => Send<object>(HttpMethod.Post, url, body ?? new { });
+
+    public Task<AdminSnapshot> SnapshotAsync() => Get<AdminSnapshot>("api/admin/snapshot");
+    public Task ApproveClientAsync(string id) => Post($"api/admin/clients/{id}/approve");
+    public Task RejectClientAsync(string id) => Post($"api/admin/clients/{id}/reject");
+    public Task DeleteClientAsync(string id) => Send<object>(HttpMethod.Delete, $"api/admin/clients/{id}", null);
+    public Task<ClientRecord?> PreStageAsync(PreStageRequest r) => Send<ClientRecord>(HttpMethod.Post, "api/admin/clients", r);
+    public Task SetAssignmentsAsync(string id, AssignmentUpdate u) => Send<object>(HttpMethod.Put, $"api/admin/clients/{id}/assignments", u);
+    public Task QueueActionAsync(string id, AgentAction a) => Post($"api/admin/clients/{id}/actions", a);
+    public Task<SoftwareList?> SaveListAsync(SoftwareList l) => Send<SoftwareList>(HttpMethod.Put, "api/admin/lists", l);
+    public Task DeleteListAsync(string id) => Send<object>(HttpMethod.Delete, $"api/admin/lists/{id}", null);
+    public Task<AssignmentRule?> SaveRuleAsync(AssignmentRule r) => Send<AssignmentRule>(HttpMethod.Put, "api/admin/rules", r);
+    public Task DeleteRuleAsync(string id) => Send<object>(HttpMethod.Delete, $"api/admin/rules/{id}", null);
+    public Task ApproveReviewAsync(string id, ApproveReviewRequest r) => Post($"api/admin/reviews/{id}/approve", r);
+    public Task RejectReviewAsync(string id, RejectRequest r, bool uninstall) => Post($"api/admin/reviews/{id}/reject?uninstall={(uninstall ? "true" : "false")}", r);
+    public Task SetPolicyAsync(AgentPolicy p) => Send<object>(HttpMethod.Put, "api/admin/policy", p);
+    public Task<EnrolmentTokenResponse?> CreateEnrolmentTokenAsync(EnrolmentTokenRequest r) => Send<EnrolmentTokenResponse>(HttpMethod.Post, "api/admin/enrolment-tokens", r);
+    public Task ReloadBrandingAsync() => Post("api/admin/branding/reload");
+
+    public void Dispose() => _http.Dispose();
+}

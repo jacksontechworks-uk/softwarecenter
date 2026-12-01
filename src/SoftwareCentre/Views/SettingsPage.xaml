@@ -1,0 +1,196 @@
+<UserControl x:Class="SoftwareCentre.Views.SettingsPage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="0,0,8,8" MaxWidth="1100" HorizontalAlignment="Left">
+
+            <!-- ============ Role ============ -->
+            <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+                <StackPanel>
+                    <DockPanel>
+                        <Border x:Name="RoleBadge" DockPanel.Dock="Right" Style="{StaticResource Badge}">
+                            <TextBlock x:Name="RoleBadgeText" FontSize="11.5" FontWeight="SemiBold" />
+                        </Border>
+                        <TextBlock Text="This computer's role" Style="{StaticResource H2}" />
+                    </DockPanel>
+                    <TextBlock x:Name="RoleText" Style="{StaticResource Muted}" Margin="0,0,0,12" />
+
+                    <Border Background="{DynamicResource AccentSoftBrush}" CornerRadius="8" Padding="14,12" Margin="0,0,0,14">
+                        <StackPanel>
+                            <TextBlock Text="Setting up client / server management" FontWeight="SemiBold" Margin="0,0,0,6" />
+                            <TextBlock TextWrapping="Wrap" LineHeight="20">
+                                <Run FontWeight="SemiBold" Text="1. Server first." />
+                                <Run Text=" On the machine that will manage everything, open Software Centre and choose Enable server role. It installs the server as a Windows service." />
+                                <LineBreak />
+                                <Run FontWeight="SemiBold" Text="2. Then each client." />
+                                <Run Text=" Either open Software Centre on the client and choose Connect this PC to a server (installs the agent service from this app), push the agent from the server's Detection &amp; deploy page, or use the agent MSI." />
+                                <LineBreak />
+                                <Run FontWeight="SemiBold" Text="3. Approve." />
+                                <Run Text=" New agents report in to the server and appear under Clients, awaiting approval." />
+                            </TextBlock>
+                        </StackPanel>
+                    </Border>
+
+                    <WrapPanel>
+                        <Button x:Name="EnableServerButton" Style="{StaticResource PrimaryButton}" Content="Enable server role…" Click="EnableServer_Click" Margin="0,0,8,8" />
+                        <Button x:Name="ConnectButton" Style="{StaticResource PrimaryButton}" Content="Connect this PC to a server…" Click="Connect_Click" Margin="0,0,8,8" />
+                        <Button x:Name="RestartServiceButton" Content="Restart service" Click="RestartService_Click" Margin="0,0,8,8" />
+                        <Button x:Name="RemoveAgentButton" Content="Remove agent" Style="{StaticResource DangerButton}" Click="RemoveAgent_Click" Margin="0,0,8,8" />
+                        <Button x:Name="DisableServerButton" Content="Disable server role" Style="{StaticResource DangerButton}" Click="DisableServer_Click" Margin="0,0,8,8" />
+                    </WrapPanel>
+
+                    <Grid x:Name="ServerDetails" Margin="0,8,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="190" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <TextBlock Text="Server address" Style="{StaticResource Muted}" Margin="0,6" />
+                        <TextBlock x:Name="ServerUrl" Grid.Column="1" FontFamily="Consolas" Margin="0,6" VerticalAlignment="Center" />
+                        <Button Grid.Column="2" Content="Copy" Style="{StaticResource GhostButton}" Click="CopyUrl_Click" />
+                        <TextBlock Grid.Row="1" Text="Certificate fingerprint" Style="{StaticResource Muted}" Margin="0,6" />
+                        <TextBlock x:Name="ServerThumb" Grid.Row="1" Grid.Column="1" FontFamily="Consolas" TextWrapping="Wrap" Margin="0,6" VerticalAlignment="Center" />
+                        <Button Grid.Row="1" Grid.Column="2" Content="Copy" Style="{StaticResource GhostButton}" Click="CopyThumb_Click" />
+                        <TextBlock Grid.Row="2" Text="Agent MSI (silent install)" Style="{StaticResource Muted}" Margin="0,6" />
+                        <TextBox x:Name="MsiCommand" Grid.Row="2" Grid.Column="1" IsReadOnly="True" FontFamily="Consolas" FontSize="11.5" TextWrapping="Wrap" Margin="0,4" />
+                        <Button Grid.Row="2" Grid.Column="2" Content="Copy" Style="{StaticResource GhostButton}" Click="CopyMsi_Click" />
+                        <TextBlock Grid.Row="3" Text="Scripted install (exe)" Style="{StaticResource Muted}" Margin="0,6" />
+                        <TextBox x:Name="ExeCommand" Grid.Row="3" Grid.Column="1" IsReadOnly="True" FontFamily="Consolas" FontSize="11.5" TextWrapping="Wrap" Margin="0,4" />
+                        <Button Grid.Row="3" Grid.Column="2" Content="Copy" Style="{StaticResource GhostButton}" Click="CopyExe_Click" />
+                    </Grid>
+
+                    <StackPanel x:Name="AgentDetails" Margin="0,8,0,0">
+                        <TextBlock x:Name="AgentDetailText" Style="{StaticResource Muted}" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- ============ Package managers ============ -->
+            <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+                <StackPanel>
+                    <TextBlock Text="Package managers" Style="{StaticResource H2}" />
+                    <TextBlock Style="{StaticResource Muted}" Margin="0,0,0,12" Text="winget is the primary source and Chocolatey the secondary. If either is missing, Software Centre can install it for you." />
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="190" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <TextBlock Text="winget" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,6" />
+                        <TextBlock x:Name="WingetStatus" Grid.Column="1" VerticalAlignment="Center" />
+                        <Button x:Name="WingetButton" Grid.Column="2" Content="Install / repair" Click="Winget_Click" Margin="0,4" />
+                        <TextBlock Grid.Row="1" Text="Chocolatey" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,6" />
+                        <TextBlock x:Name="ChocoStatus" Grid.Row="1" Grid.Column="1" VerticalAlignment="Center" />
+                        <Button x:Name="ChocoButton" Grid.Row="1" Grid.Column="2" Content="Install Chocolatey" Click="Choco_Click" Margin="0,4" />
+                        <TextBlock Grid.Row="2" Text="Chocolatey source" Style="{StaticResource Muted}" VerticalAlignment="Center" Margin="0,8" />
+                        <TextBox x:Name="ChocoSource" Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,6"
+                                 ToolTip="Optional internal/customer repository URL. Leave blank to use Chocolatey's configured sources." />
+                        <TextBlock Grid.Row="3" Text="Chocolatey install script" Style="{StaticResource Muted}" VerticalAlignment="Center" Margin="0,8" />
+                        <TextBox x:Name="ChocoScript" Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,6"
+                                 ToolTip="Leave blank for https://community.chocolatey.org/install.ps1" />
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <!-- ============ Preferences ============ -->
+            <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+                <StackPanel>
+                    <TextBlock Text="Preferences" Style="{StaticResource H2}" />
+                    <DockPanel Margin="0,6,0,10">
+                        <TextBlock Text="Default install scope" Width="190" VerticalAlignment="Center" Style="{StaticResource Muted}" />
+                        <ComboBox x:Name="DefaultScope" Width="320" HorizontalAlignment="Left">
+                            <ComboBoxItem Content="For me (current user)" />
+                            <ComboBoxItem Content="All users (system administrator)" />
+                        </ComboBox>
+                    </DockPanel>
+                    <CheckBox x:Name="CheckDeps" Content="Check for winget and Chocolatey when Software Centre starts" Margin="0,4" />
+                    <CheckBox x:Name="ShowDebug" Content="Show installer output in the activity log by default" Margin="0,4" />
+                    <Button Content="Save settings" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left" Margin="0,12,0,0" Click="SaveSettings_Click" />
+                </StackPanel>
+            </Border>
+
+            <!-- ============ Branding ============ -->
+            <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+                <StackPanel>
+                    <TextBlock Text="Branding" Style="{StaticResource H2}" />
+                    <TextBlock Style="{StaticResource Muted}" Margin="0,0,0,12"
+                               Text="White-label Software Centre with your own name, colours and logo. Saved machine-wide. On a server, branding is pushed to every managed client automatically. You can also ship a branding.json and logo.png next to SoftwareCentre.exe." />
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="190" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="200" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <TextBlock Text="Product name" Style="{StaticResource Muted}" VerticalAlignment="Center" />
+                        <TextBox x:Name="BrandProduct" Grid.Column="1" Margin="0,5" />
+                        <TextBlock Grid.Row="1" Text="Short name (sidebar)" Style="{StaticResource Muted}" VerticalAlignment="Center" />
+                        <TextBox x:Name="BrandShort" Grid.Row="1" Grid.Column="1" Margin="0,5" />
+                        <TextBlock Grid.Row="2" Text="Company" Style="{StaticResource Muted}" VerticalAlignment="Center" />
+                        <TextBox x:Name="BrandCompany" Grid.Row="2" Grid.Column="1" Margin="0,5" />
+                        <TextBlock Grid.Row="3" Text="Accent colour (#RRGGBB)" Style="{StaticResource Muted}" VerticalAlignment="Center" />
+                        <DockPanel Grid.Row="3" Grid.Column="1" Margin="0,5">
+                            <Border x:Name="AccentSwatch" DockPanel.Dock="Right" Width="32" Height="32" CornerRadius="6" Margin="8,0,0,0" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" />
+                            <TextBox x:Name="BrandAccent" TextChanged="BrandAccent_TextChanged" />
+                        </DockPanel>
+                        <TextBlock Grid.Row="4" Text="Support URL / email" Style="{StaticResource Muted}" VerticalAlignment="Center" />
+                        <UniformGrid Grid.Row="4" Grid.Column="1" Columns="2" Margin="0,5">
+                            <TextBox x:Name="BrandUrl" Margin="0,0,4,0" />
+                            <TextBox x:Name="BrandEmail" Margin="4,0,0,0" />
+                        </UniformGrid>
+                        <TextBlock Grid.Row="5" Text="Logo (PNG, square)" Style="{StaticResource Muted}" VerticalAlignment="Center" />
+                        <DockPanel Grid.Row="5" Grid.Column="1" Margin="0,5">
+                            <Button DockPanel.Dock="Right" Content="Browse…" Click="BrowseLogo_Click" Margin="8,0,0,0" />
+                            <TextBox x:Name="BrandLogo" />
+                        </DockPanel>
+                        <Border Grid.Column="2" Grid.RowSpan="6" Margin="20,5,0,5" CornerRadius="10" Background="{StaticResource SidebarBrush}" Padding="14">
+                            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                                <Border Width="56" Height="56" CornerRadius="12" Background="White" HorizontalAlignment="Center">
+                                    <Image x:Name="LogoPreview" Margin="6" Stretch="Uniform" />
+                                </Border>
+                                <TextBlock x:Name="PreviewName" Foreground="White" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,10,0,0" TextTrimming="CharacterEllipsis" />
+                                <TextBlock x:Name="PreviewCompany" Foreground="{StaticResource SidebarMutedBrush}" FontSize="11" HorizontalAlignment="Center" />
+                            </StackPanel>
+                        </Border>
+                        <StackPanel Grid.Row="6" Grid.Column="1" Orientation="Horizontal" Margin="0,12,0,0">
+                            <Button Content="Save branding" Style="{StaticResource PrimaryButton}" Click="SaveBranding_Click" />
+                            <Button Content="Reset to default" Click="ResetBranding_Click" Margin="8,0,0,0" />
+                        </StackPanel>
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <!-- ============ About ============ -->
+            <Border Style="{StaticResource Card}">
+                <StackPanel>
+                    <TextBlock Text="About" Style="{StaticResource H2}" />
+                    <TextBlock x:Name="AboutText" Style="{StaticResource Muted}" LineHeight="20" />
+                    <WrapPanel Margin="0,10,0,0">
+                        <Button Content="Open data folder" Click="OpenData_Click" Margin="0,0,8,0" />
+                        <Button Content="Project on GitHub" Click="GitHub_Click" />
+                    </WrapPanel>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

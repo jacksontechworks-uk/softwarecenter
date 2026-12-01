@@ -1,0 +1,33 @@
+using SoftwareCentre.Core.Packages;
+using SoftwareCentre.Core.Util;
+
+namespace SoftwareCentre.Core;
+
+/// <summary>Per-user UI settings (%LocalAppData%\SoftwareCentre\settings.json).</summary>
+public sealed class AppSettings
+{
+    public InstallScope DefaultScope { get; set; } = InstallScope.User;
+    public bool SearchWinget { get; set; } = true;
+    public bool SearchChocolatey { get; set; } = true;
+    public string? ChocolateySource { get; set; }
+    public string? ChocolateyInstallScript { get; set; }
+    public bool ShowDebugOutput { get; set; } = true;
+    public bool CheckDependenciesOnStart { get; set; } = true;
+    public string? LastServerUrl { get; set; }
+
+    static string FilePath => Path.Combine(AppPaths.UserData, "settings.json");
+
+    static AppSettings? _current;
+    public static AppSettings Current => _current ??= Json.ReadFile<AppSettings>(FilePath) ?? new AppSettings();
+
+    public void Save()
+    {
+        Json.WriteFile(FilePath, this);
+        Apply();
+    }
+
+    public void Apply()
+    {
+        ChocolateyProvider.CustomSource = string.IsNullOrWhiteSpace(ChocolateySource) ? null : ChocolateySource;
+    }
+}

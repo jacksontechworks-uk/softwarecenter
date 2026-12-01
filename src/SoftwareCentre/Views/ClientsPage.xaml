@@ -1,0 +1,111 @@
+<UserControl x:Class="SoftwareCentre.Views.ClientsPage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:SoftwareCentre">
+    <UserControl.Resources>
+        <local:ToneBrushConverter x:Key="Tone" />
+        <local:ToneBrushConverter x:Key="ToneSoft" Soft="True" />
+    </UserControl.Resources>
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="16" />
+            <ColumnDefinition Width="360" />
+        </Grid.ColumnDefinitions>
+
+        <DockPanel Grid.ColumnSpan="3" Margin="0,0,0,12">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <Button Content="Approve" Style="{StaticResource PrimaryButton}" Click="Approve_Click" Margin="8,0,0,0" />
+                <Button Content="Reject" Click="Reject_Click" Margin="8,0,0,0" />
+                <Button Content="Assign lists…" Click="AssignLists_Click" Margin="8,0,0,0" />
+                <Button Content="Add software…" Click="AddSoftware_Click" Margin="8,0,0,0" />
+                <Button x:Name="ActionsButton" Content="Actions ▾" Click="Actions_Click" Margin="8,0,0,0">
+                    <Button.ContextMenu>
+                        <ContextMenu>
+                            <MenuItem Header="Install software now…" Click="InstallNow_Click" />
+                            <MenuItem Header="Uninstall software…" Click="Uninstall_Click" />
+                            <MenuItem Header="Update all managed software now" Click="UpdateAll_Click" />
+                            <MenuItem Header="Collect inventory now" Click="Inventory_Click" />
+                            <Separator />
+                            <MenuItem Header="Pre-stage a client by hostname / MAC…" Click="PreStage_Click" />
+                            <MenuItem Header="Remove client from server" Click="Remove_Click" />
+                        </ContextMenu>
+                    </Button.ContextMenu>
+                </Button>
+            </StackPanel>
+            <StackPanel Orientation="Horizontal">
+                <TextBox x:Name="Filter" Width="240" TextChanged="Filter_TextChanged" ToolTip="Filter by hostname, IP, MAC or user" />
+                <ComboBox x:Name="StatusFilter" Width="170" Margin="10,0,0,0" SelectionChanged="Filter_Changed">
+                    <ComboBoxItem Content="All clients" IsSelected="True" />
+                    <ComboBoxItem Content="Awaiting approval" />
+                    <ComboBoxItem Content="Unreachable" />
+                    <ComboBoxItem Content="Online" />
+                    <ComboBoxItem Content="Pre-staged" />
+                </ComboBox>
+            </StackPanel>
+        </DockPanel>
+
+        <DataGrid x:Name="Table" Grid.Row="1" SelectionChanged="Table_SelectionChanged">
+            <DataGrid.Columns>
+                <DataGridTemplateColumn Header="Status" Width="150" SortMemberPath="StatusText">
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <Border Style="{StaticResource Badge}" Background="{Binding Tone, Converter={StaticResource ToneSoft}}">
+                                <StackPanel Orientation="Horizontal">
+                                    <Ellipse Width="7" Height="7" Fill="{Binding Tone, Converter={StaticResource Tone}}" Margin="0,0,6,0" VerticalAlignment="Center" />
+                                    <TextBlock Text="{Binding StatusText}" FontSize="11.5" Foreground="{Binding Tone, Converter={StaticResource Tone}}" />
+                                </StackPanel>
+                            </Border>
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+                <DataGridTextColumn Header="Hostname" Binding="{Binding Hostname}" Width="1.2*" FontWeight="SemiBold" />
+                <DataGridTextColumn Header="IP address" Binding="{Binding Ip}" Width="110" />
+                <DataGridTextColumn Header="MAC" Binding="{Binding Mac}" Width="140" />
+                <DataGridTextColumn Header="User" Binding="{Binding User}" Width="*" />
+                <DataGridTextColumn Header="Last seen" Binding="{Binding LastSeen}" Width="95" />
+                <DataGridTextColumn Header="Software" Binding="{Binding SoftwareText}" Width="90" />
+            </DataGrid.Columns>
+        </DataGrid>
+
+        <Border Grid.Row="1" Grid.Column="2" Style="{StaticResource Card}" Padding="0">
+            <Grid>
+                <TextBlock x:Name="NoSelection" Text="Select a client to see details" Style="{StaticResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                <ScrollViewer x:Name="Details" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+                    <StackPanel Margin="18">
+                        <TextBlock x:Name="DHost" Style="{StaticResource H2}" />
+                        <TextBlock x:Name="DSummary" Style="{StaticResource Muted}" LineHeight="20" />
+                        <TextBlock Text="ASSIGNED SOFTWARE" Style="{StaticResource Caption}" FontWeight="SemiBold" Margin="0,16,0,6" />
+                        <TextBlock x:Name="DRules" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,6" />
+                        <ItemsControl x:Name="DDesired">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <DockPanel Margin="0,3">
+                                        <TextBlock DockPanel.Dock="Right" Text="{Binding State}" Style="{StaticResource Caption}" />
+                                        <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                                    </DockPanel>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <TextBlock Text="RECENT ACTIVITY" Style="{StaticResource Caption}" FontWeight="SemiBold" Margin="0,16,0,6" />
+                        <ItemsControl x:Name="DHistory">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <StackPanel Margin="0,3">
+                                        <TextBlock Text="{Binding Title}" TextWrapping="Wrap" />
+                                        <TextBlock Text="{Binding Detail}" Style="{StaticResource Caption}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <Button Content="View full inventory" Click="Inventory_View_Click" HorizontalAlignment="Left" Margin="0,14,0,0" />
+                    </StackPanel>
+                </ScrollViewer>
+            </Grid>
+        </Border>
+    </Grid>
+</UserControl>

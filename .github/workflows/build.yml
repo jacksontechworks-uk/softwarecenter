@@ -1,0 +1,82 @@
+name: Build & release
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Work out version
+        id: ver
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF -like 'refs/tags/v*') { $v = $env:GITHUB_REF_NAME.TrimStart('v') } else { $v = "1.0.0-ci.$env:GITHUB_RUN_NUMBER" }
+          $num = ($v -split '-')[0]
+          "version=$v"   >> $env:GITHUB_OUTPUT
+          "numeric=$num" >> $env:GITHUB_OUTPUT
+          "prerelease=$(if ($v -like '*-*') { 'true' } else { 'false' })" >> $env:GITHUB_OUTPUT
+
+      - name: Publish self-contained exe
+        run: >
+          dotnet publish src/SoftwareCentre/SoftwareCentre.csproj -c Release -o out/app
+          -p:Version=${{ steps.ver.outputs.numeric }}
+          -p:InformationalVersion=${{ steps.ver.outputs.version }}
+
+      - name: Build agent MSI (WiX 5)
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          wix build installer/Agent.wxs -arch x64 -d Version=${{ steps.ver.outputs.numeric }} -d ExePath=out/app/SoftwareCentre.exe -d IconPath=assets/app.ico -o out/SoftwareCentre-Agent.msi
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          New-Item -ItemType Directory -Force out/package | Out-Null
+          Copy-Item out/app/SoftwareCentre.exe out/package/
+          Copy-Item out/SoftwareCentre-Agent.msi out/package/
+          Copy-Item branding.sample.json out/package/
+          Copy-Item README.md out/package/
+          Compress-Archive -Path out/package/* -DestinationPath "out/SoftwareCentre-$v-win-x64.zip" -Force
+          $files = @(Get-Item "out/SoftwareCentre-$v-win-x64.zip", out/package/SoftwareCentre.exe, out/package/SoftwareCentre-Agent.msi)
+          $files | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } | Out-File out/SHA256SUMS.txt -Encoding ascii
+          Get-Content out/SHA256SUMS.txt
+          Get-ChildItem out/package, out/*.zip | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SoftwareCentre-${{ steps.ver.outputs.version }}
+          path: |
+            out/package/
+            out/SHA256SUMS.txt
+
+      - name: Publish GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $v = "${{ steps.ver.outputs.version }}"
+          $assets = @("out/SoftwareCentre-$v-win-x64.zip", "out/package/SoftwareCentre.exe", "out/package/SoftwareCentre-Agent.msi", "out/SHA256SUMS.txt")
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag @assets --clobber
+          } else {
+            $ghArgs = @('release', 'create', $tag) + $assets + @('--title', "Software Centre $v", '--notes-file', 'docs/RELEASE_NOTES.md')
+            if ("${{ steps.ver.outputs.prerelease }}" -eq "true") { $ghArgs += '--prerelease' }
+            & gh @ghArgs
+          }
