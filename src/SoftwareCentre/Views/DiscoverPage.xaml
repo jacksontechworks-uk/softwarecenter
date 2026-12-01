@@ -77,6 +77,7 @@
                 <TextBlock x:Name="EmptyTitle" Text="Find software" Style="{StaticResource H2}" HorizontalAlignment="Center" Margin="0,14,0,4" />
                 <TextBlock x:Name="EmptyText" Style="{StaticResource Muted}" TextAlignment="Center"
                            Text="Search the winget and Chocolatey catalogues. Software installed here is tracked and kept up to date by Software Centre." />
+                <Button x:Name="RepairButton" Content="Repair winget" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Center" Margin="0,14,0,0" Visibility="Collapsed" Click="Repair_Click" />
             </StackPanel>
         </Grid>
 

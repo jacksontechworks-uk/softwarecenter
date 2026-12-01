@@ -59,10 +59,19 @@ public sealed class ChocolateyProvider : IPackageProvider
 
     async Task<bool> IsV1Async(CancellationToken ct) => (await GetVersionAsync(ct))?.StartsWith("1.") == true;
 
+    public string? LastError { get; private set; }
+
     public async Task<IReadOnlyList<PackageInfo>> SearchAsync(string query, CancellationToken ct = default)
     {
-        if (!IsAvailable || string.IsNullOrWhiteSpace(query)) return Array.Empty<PackageInfo>();
+        LastError = null;
+        if (!IsAvailable) Refresh();
+        if (!IsAvailable || string.IsNullOrWhiteSpace(query))
+        {
+            if (!IsAvailable) LastError = "Chocolatey isn't installed on this computer.";
+            return Array.Empty<PackageInfo>();
+        }
         var r = await Run($"search {ProcessRunner.Quote(query)} --limit-output --page-size=50{SourceArg}", ct: ct);
+        if (!r.Success) LastError = $"Chocolatey search failed (exit {r.ExitCode}). {r.Output.Split('\n').Select(l => l.Trim()).LastOrDefault(l => l.Length > 0)}";
         return ParsePipe(r.Output).Select(c => new PackageInfo
         {
             Source = PackageSource.Chocolatey,

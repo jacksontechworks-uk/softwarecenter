@@ -31,6 +31,29 @@ public sealed class WingetProvider : IPackageProvider
     public bool IsAvailable => ExecutablePath != null;
     public void Refresh() => _resolved = false;
 
+    /// <summary>Re-registers App Installer and refreshes the winget source (fixes most "0 results" situations).</summary>
+    public async Task<string> RepairAsync(CancellationToken ct = default)
+    {
+        var log = new System.Text.StringBuilder();
+        if (!IsAvailable)
+        {
+            await DependencyBootstrapper.EnsureWingetAsync(ct);
+            Refresh();
+        }
+        if (!IsAvailable) return "winget is still not available.";
+        var u = await Run("source update", timeout: TimeSpan.FromMinutes(5), ct: ct);
+        log.AppendLine(Tail(u));
+        if (!u.Success)
+        {
+            var reset = await Run("source reset --force", timeout: TimeSpan.FromMinutes(5), ct: ct);
+            log.AppendLine(Tail(reset));
+            u = await Run("source update", timeout: TimeSpan.FromMinutes(5), ct: ct);
+            log.AppendLine(Tail(u));
+        }
+        var test = await SearchAsync("Notepad++", ct);
+        return test.Count > 0 ? $"winget is working ({test.Count} results for a test search)." : (LastError ?? "winget still returns no results.") + " " + log.ToString().Trim();
+    }
+
     static string? Resolve()
     {
         // 1. Per-user App Execution Alias (normal interactive sessions).
@@ -85,11 +108,54 @@ public sealed class WingetProvider : IPackageProvider
         return r.Success ? r.Output.Trim() : null;
     }
 
+    public string? LastError { get; private set; }
+
+    const int InvalidArguments = unchecked((int)0x8A150002);
+
+    static bool NoMatches(ProcessResult r) =>
+        r.ExitCode == NoPackageFound || r.Output.Contains("No package found", StringComparison.OrdinalIgnoreCase);
+
+    static string Tail(ProcessResult r)
+    {
+        var lines = (r.Output + "\n" + r.Error).Split('\n').Select(l => l.Trim()).Where(l => l.Length > 1 && l != "-" && l != "\\" && l != "|" && l != "/").ToList();
+        return string.Join(" ", lines.TakeLast(3));
+    }
+
     public async Task<IReadOnlyList<PackageInfo>> SearchAsync(string query, CancellationToken ct = default)
     {
-        if (!IsAvailable || string.IsNullOrWhiteSpace(query)) return Array.Empty<PackageInfo>();
-        var r = await Run($"search --query {ProcessRunner.Quote(query)} --source winget --count 60 {Common}", ct: ct);
+        LastError = null;
+        if (string.IsNullOrWhiteSpace(query)) return Array.Empty<PackageInfo>();
+        if (!IsAvailable) Refresh(); // winget may have been installed since start-up
+        if (!IsAvailable)
+        {
+            LastError = $"winget isn't available for {SystemInfo.CurrentUser}. It may not be installed, or App Installer isn't registered for this account (common on Windows Server and for the built-in Administrator).";
+            return Array.Empty<PackageInfo>();
+        }
+
+        var args = $"search --query {ProcessRunner.Quote(query)} --source winget --count 60 {Common}";
+        var r = await Run(args, ct: ct);
         var t = WingetTableParser.Parse(r.Output);
+
+        if (t.Headers.Count == 0 && !NoMatches(r))
+        {
+            // Older winget builds don't know newer switches: retry with the minimum.
+            if (r.ExitCode == InvalidArguments || r.Output.Contains("argument", StringComparison.OrdinalIgnoreCase))
+            {
+                r = await Run($"search {ProcessRunner.Quote(query)} --source winget --accept-source-agreements", ct: ct);
+                t = WingetTableParser.Parse(r.Output);
+            }
+            // Broken or stale source data: refresh the winget source and try again.
+            if (t.Headers.Count == 0 && !NoMatches(r))
+            {
+                AuditLog.Info("Search", "winget search failed; refreshing the winget source and retrying…", Tail(r));
+                await Run("source update --name winget", timeout: TimeSpan.FromMinutes(3), ct: ct);
+                r = await Run(args, ct: ct);
+                t = WingetTableParser.Parse(r.Output);
+            }
+            if (t.Headers.Count == 0 && !NoMatches(r))
+                LastError = $"winget search failed (exit 0x{r.ExitCode:X8}). {Tail(r)}".Trim();
+        }
+
         int name = t.IndexOf("Name", 0), id = t.IndexOf("Id", 1), ver = t.IndexOf("Version", 2);
         return t.Rows.Where(row => ValidId(Cell(row, id))).Select(row => new PackageInfo
         {

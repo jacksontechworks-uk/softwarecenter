@@ -64,7 +64,8 @@ public partial class DiscoverPage : UserControl, IPage
     async Task SearchAsync()
     {
         var q = QueryBox.Text.Trim();
-        if (q.Length < 2) return;
+        if (q.Length < 2 || !SearchButton.IsEnabled) return;
+        RepairButton.Visibility = Visibility.Collapsed;
         _cts?.Cancel();
         _cts = new CancellationTokenSource();
         var ct = _cts.Token;
@@ -88,10 +89,18 @@ public partial class DiscoverPage : UserControl, IPage
                 _rows.Add(row);
             }
             EmptyState.Visibility = _rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            EmptyTitle.Text = "No results";
-            EmptyText.Text = PackageManager.Winget.IsAvailable || PackageManager.Chocolatey.IsAvailable
-                ? $"Nothing matched \"{q}\". Try a shorter or different name."
-                : "Neither winget nor Chocolatey is installed. Install one from Settings.";
+            var problems = PackageManager.LastSearchProblems;
+            if (_rows.Count == 0 && problems.Count > 0)
+            {
+                EmptyTitle.Text = "Search couldn't run";
+                EmptyText.Text = string.Join("\n\n", problems);
+                RepairButton.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                EmptyTitle.Text = "No results";
+                EmptyText.Text = $"Nothing matched \"{q}\". Try a shorter or different name.";
+            }
             AuditLog.Info("Search", $"\"{q}\": {_rows.Count} result(s).");
         }
         catch (OperationCanceledException) { }
@@ -100,6 +109,20 @@ public partial class DiscoverPage : UserControl, IPage
             SearchButton.IsEnabled = true;
             UpdateInfo();
         }
+    }
+
+    async void Repair_Click(object sender, RoutedEventArgs e)
+    {
+        RepairButton.IsEnabled = false;
+        EmptyTitle.Text = "Repairing winget…";
+        EmptyText.Text = "Registering App Installer and refreshing the winget source. This can take a minute.";
+        var msg = await MainWindow.Current!.Busy(() => PackageManager.Winget.RepairAsync());
+        AuditLog.Info("Dependencies", msg);
+        await MainWindow.Current.RefreshDependenciesAsync();
+        RepairButton.IsEnabled = true;
+        EmptyTitle.Text = "Repair finished";
+        EmptyText.Text = msg;
+        if (QueryBox.Text.Trim().Length >= 2) await SearchAsync();
     }
 
     void UpdateInfo() => ResultInfo.Text = _rows.Count == 0 ? "" : $"{_rows.Count} result(s). Tick several to {(_client ? "request" : "install")} them together.";

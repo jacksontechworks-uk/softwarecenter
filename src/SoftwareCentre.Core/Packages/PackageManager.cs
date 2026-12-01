@@ -14,10 +14,18 @@ public static class PackageManager
         foreach (var p in Providers) p.Refresh();
     }
 
+    /// <summary>Problems from the last search (e.g. winget not available or failing), for display.</summary>
+    public static List<string> LastSearchProblems { get; private set; } = new();
+
     public static async Task<List<PackageInfo>> SearchAsync(string query, CancellationToken ct = default)
     {
-        var tasks = Providers.Where(p => p.IsAvailable).Select(p => SafeAsync(() => p.SearchAsync(query, ct), p, "Search")).ToList();
+        var tasks = Providers.Select(p => SafeAsync(() => p.SearchAsync(query, ct), p, "Search")).ToList();
         var results = (await Task.WhenAll(tasks)).SelectMany(x => x).ToList();
+        // Chocolatey simply not being installed is only worth mentioning when nothing was found at all.
+        LastSearchProblems = Providers
+            .Where(p => p.LastError != null && !(p.Source == PackageSource.Chocolatey && !p.IsAvailable && results.Count > 0))
+            .Select(p => p.LastError!).ToList();
+        foreach (var p in LastSearchProblems) AuditLog.Warn("Search", p);
         MarkManaged(results);
         // winget first, then exact/prefix matches first.
         return results

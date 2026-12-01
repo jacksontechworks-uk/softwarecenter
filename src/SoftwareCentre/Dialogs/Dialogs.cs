@@ -337,7 +337,11 @@ public sealed class PackagePickerDialog : DialogShell
         {
             var results = await PackageManager.SearchAsync(q);
             _results.ItemsSource = results;
-            _status.Text = results.Count == 0 ? "No packages found." : $"{results.Count} result(s).";
+            var problems = PackageManager.LastSearchProblems;
+            _status.Text = results.Count > 0 ? $"{results.Count} result(s)."
+                : problems.Count > 0 ? string.Join(" ", problems) + " Open Discover and use Repair winget, or add the package by exact Id below."
+                : "No packages found.";
+            _status.TextWrapping = TextWrapping.Wrap;
         }
         catch (Exception ex)
         {

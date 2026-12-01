@@ -62,4 +62,6 @@ public interface IPackageProvider
     Task<IReadOnlyList<PackageInfo>> ListUpgradesAsync(CancellationToken ct = default);
     Task<OperationResult> ExecuteAsync(PackageJob job, Action<string>? onLine, CancellationToken ct = default);
     bool RequiresElevation(PackageJob job);
+    /// <summary>Why the last search returned nothing because of a problem (null when it worked or genuinely found nothing).</summary>
+    string? LastError { get; }
 }

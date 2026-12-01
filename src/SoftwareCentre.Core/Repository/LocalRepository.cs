@@ -212,7 +212,14 @@ public sealed class LocalRepository
 
     // ------------------------------------------------------------------ winget helpers
 
-    static string Winget => PackageManager.Winget.ExecutablePath ?? throw new InvalidOperationException("winget is not installed on the server.");
+    static string Winget
+    {
+        get
+        {
+            if (!PackageManager.Winget.IsAvailable) PackageManager.Winget.Refresh();
+            return PackageManager.Winget.ExecutablePath ?? throw new InvalidOperationException("winget is not installed on the server.");
+        }
+    }
     const string Common = "--source winget --accept-source-agreements --disable-interactivity";
 
     sealed record PackageDetails(string Id, string Name, string Version, string? InstallerUrl);
