@@ -93,7 +93,7 @@ dotnet tool install --global wix --version 5.0.2
 wix build installer/Agent.wxs -arch x64 -d Version=1.0.0 -d ExePath=out/app/SoftwareCentre.exe -d IconPath=assets/app.ico -o out/SoftwareCentre-Agent.msi
 ```
 
-Pushing a `v*` tag builds on GitHub Actions (windows-latest) and publishes the release assets. Dependencies are limited to the .NET 10 shared frameworks (Windows Desktop + ASP.NET Core/Kestrel) and Microsoft's `System.ServiceProcess.ServiceController` package.
+Every push to `main` builds on GitHub Actions (windows-latest). To publish a release, bump the `VERSION` file: when `main` contains a version that has no release yet, the workflow tags it and publishes the exe, MSI and zip. Pushing a `v*` tag also works. Dependencies are limited to the .NET 10 shared frameworks (Windows Desktop + ASP.NET Core/Kestrel) and Microsoft's `System.ServiceProcess.ServiceController` package.
 
 ```text
 src/SoftwareCentre.Core   winget/Chocolatey providers, audit log, server (Kestrel), agent, detection & remote deploy
