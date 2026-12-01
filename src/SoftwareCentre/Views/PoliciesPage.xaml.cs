@@ -649,7 +649,7 @@ public partial class PoliciesPage : UserControl, IPage
             if (form.B("identity"))
             {
                 var pfx = System.IO.Path.Combine(Core.AppPaths.ServerData, "server.pfx");
-                zip.CreateEntryFromFile(pfx, "identity/server.pfx");
+                System.IO.Compression.ZipFileExtensions.CreateEntryFromFile(zip, pfx, "identity/server.pfx");
                 var id = new ServerIdentity
                 {
                     ServerName = Environment.MachineName,
