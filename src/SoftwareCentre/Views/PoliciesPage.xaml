@@ -20,11 +20,11 @@
         <!-- Toolbar -->
         <DockPanel Grid.ColumnSpan="3" Margin="0,0,0,12">
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                <Border x:Name="AppliedBadge" Style="{StaticResource Badge}" Background="{StaticResource SuccessSoftBrush}" Margin="0,0,10,0" Visibility="Collapsed">
-                    <TextBlock x:Name="AppliedText" FontSize="12" Foreground="{StaticResource SuccessBrush}" FontWeight="SemiBold" />
+                <Border x:Name="AppliedBadge" Style="{StaticResource Badge}" Background="{DynamicResource SuccessSoftBrush}" Margin="0,0,10,0" Visibility="Collapsed">
+                    <TextBlock x:Name="AppliedText" FontSize="12" Foreground="{DynamicResource SuccessBrush}" FontWeight="SemiBold" />
                 </Border>
-                <Border x:Name="PendingBadge" Style="{StaticResource Badge}" Background="{StaticResource WarningSoftBrush}" Margin="0,0,10,0" Visibility="Collapsed">
-                    <TextBlock x:Name="PendingText" FontSize="12" Foreground="{StaticResource WarningBrush}" FontWeight="SemiBold" />
+                <Border x:Name="PendingBadge" Style="{StaticResource Badge}" Background="{DynamicResource WarningSoftBrush}" Margin="0,0,10,0" Visibility="Collapsed">
+                    <TextBlock x:Name="PendingText" FontSize="12" Foreground="{DynamicResource WarningBrush}" FontWeight="SemiBold" />
                 </Border>
                 <Button x:Name="DiscardButton" Content="Discard" Click="Discard_Click" IsEnabled="False" />
                 <Button x:Name="ApplyButton" Content="Apply changes" Style="{StaticResource PrimaryButton}" Click="Apply_Click" Margin="8,0,0,0" IsEnabled="False" />
@@ -32,10 +32,12 @@
             <StackPanel Orientation="Horizontal">
                 <Button Content="+  New policy" Style="{StaticResource PrimaryButton}" Click="NewRootPolicy_Click" ToolTip="Create a policy at the top level" />
                 <Button Content="+  New folder" Click="NewRootFolder_Click" Margin="8,0,0,0" ToolTip="Create a top-level folder to organise policies (e.g. Art Department)" />
-                <Border Width="1" Background="{StaticResource LineBrush}" Margin="14,4" />
+                <Border Width="1" Background="{DynamicResource LineBrush}" Margin="14,4" />
                 <Button Content="Export…" Click="Export_Click" ToolTip="Save all policies and folders (and optionally the server identity) to a backup file" />
                 <Button Content="Import…" Click="Import_Click" Margin="8,0,0,0" ToolTip="Restore policies from a backup or policy files" />
                 <Button Content="Verify agents" Click="VerifyAll_Click" Margin="8,0,0,0" ToolTip="Ask every agent to confirm it has the right policy" />
+                <Border Width="1" Background="{DynamicResource LineBrush}" Margin="14,4" />
+                <Button x:Name="UpdatesButton" Click="ShowUpdates_Click" ToolTip="Updates found on agents for software in your policies" />
             </StackPanel>
         </DockPanel>
 
@@ -50,7 +52,7 @@
                           DragOver="Tree_DragOver" Drop="Tree_Drop" DragLeave="Tree_DragLeave"
                           SelectedItemChanged="Tree_SelectedItemChanged">
                     <TreeView.ItemContainerStyle>
-                        <Style TargetType="TreeViewItem">
+                        <Style TargetType="TreeViewItem" BasedOn="{StaticResource {x:Type TreeViewItem}}">
                             <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}" />
                             <Setter Property="IsSelected" Value="{Binding IsSelected, Mode=TwoWay}" />
                             <Setter Property="Padding" Value="2,3" />
@@ -103,7 +105,7 @@
                             <TextBlock Grid.Row="1" Grid.Column="1" TextWrapping="Wrap" Margin="0,0,0,10"><Run FontWeight="SemiBold" Text="Folder" /><Run Text=" — for organising, e.g. Art Department. A new folder has no policy and no software. Put policies in it, or optionally let it inherit a top-level policy." /></TextBlock>
                             <TextBlock Grid.Row="2" Text="&#xE8F7;" Style="{StaticResource Icon}" Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Top" Margin="0,2,0,0" />
                             <TextBlock Grid.Row="2" Grid.Column="1" TextWrapping="Wrap" Margin="0,0,0,10"><Run FontWeight="SemiBold" Text="Sub-folder" /><Run Text=" — e.g. Student Computers / Teacher Computer under a policy. It inherits the policy above (this icon) or, with inheritance off, gets nothing unless you add a policy inside it." /></TextBlock>
-                            <TextBlock Grid.Row="3" Text="&#xE7F4;" Style="{StaticResource Icon}" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Top" Margin="0,2,0,0" />
+                            <TextBlock Grid.Row="3" Text="&#xE7F4;" Style="{StaticResource Icon}" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Top" Margin="0,2,0,0" />
                             <TextBlock Grid.Row="3" Grid.Column="1" TextWrapping="Wrap"><Run FontWeight="SemiBold" Text="Computer" /><Run Text=" — drag it anywhere. It receives the software of where it sits, including anything inherited from above." /></TextBlock>
                         </Grid>
                         <TextBlock Style="{StaticResource Caption}" Margin="0,14,0,0" TextWrapping="Wrap"
@@ -115,13 +117,14 @@
                 <DockPanel x:Name="FolderPanel" Visibility="Collapsed">
                     <StackPanel DockPanel.Dock="Top">
                         <DockPanel>
-                            <Border DockPanel.Dock="Right" Style="{StaticResource Badge}" Background="{StaticResource NeutralSoftBrush}">
+                            <Border DockPanel.Dock="Right" Style="{StaticResource Badge}" Background="{DynamicResource NeutralSoftBrush}">
                                 <TextBlock x:Name="FolderKindText" FontSize="11" FontWeight="SemiBold" />
                             </Border>
                             <TextBlock x:Name="FolderPathText" Style="{StaticResource Caption}" VerticalAlignment="Center" />
                         </DockPanel>
                         <TextBlock Text="Name" FontWeight="SemiBold" Margin="0,10,0,5" />
                         <TextBox x:Name="FolderName" TextChanged="FolderName_TextChanged" />
+                        <TextBlock x:Name="FolderNameError" Foreground="{DynamicResource DangerBrush}" FontSize="12" Margin="0,4,0,0" Visibility="Collapsed" />
                         <TextBlock Text="Description" FontWeight="SemiBold" Margin="0,10,0,5" />
                         <TextBox x:Name="FolderDesc" TextChanged="FolderDesc_TextChanged" />
                         <CheckBox x:Name="FolderInherit" Margin="0,12,0,0" Click="FolderInherit_Click" />
@@ -143,7 +146,7 @@
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="*" />
                         </Grid.RowDefinitions>
-                        <ListBox x:Name="FolderPolicies" BorderBrush="{StaticResource LineBrush}" DisplayMemberPath="Label" MouseDoubleClick="FolderPolicies_DoubleClick" />
+                        <ListBox x:Name="FolderPolicies" BorderBrush="{DynamicResource LineBrush}" DisplayMemberPath="Label" MouseDoubleClick="FolderPolicies_DoubleClick" />
                         <TextBlock x:Name="FolderSoftwareHeader" Grid.Row="1" Style="{StaticResource H3}" Margin="0,14,0,6" />
                         <DataGrid x:Name="FolderSoftware" Grid.Row="2" RowHeight="30">
                             <DataGrid.Columns>
@@ -156,7 +159,7 @@
                             <Button DockPanel.Dock="Right" Content="Move selected to…" Click="MoveFolderComputers_Click" />
                             <TextBlock x:Name="FolderComputersHeader" Style="{StaticResource H3}" VerticalAlignment="Center" />
                         </DockPanel>
-                        <ListBox x:Name="FolderComputers" Grid.Row="4" SelectionMode="Extended" BorderBrush="{StaticResource LineBrush}" DisplayMemberPath="Label" />
+                        <ListBox x:Name="FolderComputers" Grid.Row="4" SelectionMode="Extended" BorderBrush="{DynamicResource LineBrush}" DisplayMemberPath="Label" />
                     </Grid>
                 </DockPanel>
 
@@ -171,13 +174,17 @@
                         </DockPanel>
                         <TextBlock Text="Name" FontWeight="SemiBold" Margin="0,10,0,5" />
                         <TextBox x:Name="PolicyName" TextChanged="PolicyName_TextChanged" />
+                        <TextBlock x:Name="PolicyNameError" Foreground="{DynamicResource DangerBrush}" FontSize="12" Margin="0,4,0,0" Visibility="Collapsed" />
                         <TextBlock Text="Description" FontWeight="SemiBold" Margin="0,10,0,5" />
                         <TextBox x:Name="PolicyDesc" TextChanged="PolicyDesc_TextChanged" />
                         <CheckBox x:Name="PolicyInherit" Margin="0,12,0,0" Click="PolicyInherit_Click" />
+                        <TextBlock Text="Updates" FontWeight="SemiBold" Margin="0,12,0,5" />
+                        <ComboBox x:Name="UpdateModeCombo" Width="520" HorizontalAlignment="Left" DisplayMemberPath="Label" SelectionChanged="UpdateMode_Changed" />
                         <DockPanel Margin="0,16,0,8">
                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                                 <Button Content="Add software…" Click="AddSoftware_Click" />
-                                <Button Content="Remove" Click="RemoveSoftware_Click" Margin="8,0,0,0" />
+                                <Button Content="Remove" Click="RemoveSoftware_Click" Margin="8,0,0,0" ToolTip="Removes the app from this policy. It is uninstalled from the computers that got it from this policy when you apply." />
+                                <Button x:Name="PolicyDeployButton" Style="{StaticResource PrimaryButton}" Click="DeployPolicyUpdates_Click" Margin="8,0,0,0" ToolTip="Install the available updates on the computers in this policy (held apps are skipped)" />
                             </StackPanel>
                             <TextBlock Text="Software in this policy" Style="{StaticResource H3}" VerticalAlignment="Center" />
                         </DockPanel>
@@ -193,9 +200,18 @@
                         <DataGrid x:Name="OwnItems" IsReadOnly="False" CellEditEnding="OwnItems_CellEditEnding">
                             <DataGrid.Columns>
                                 <DataGridTextColumn Header="Software" Binding="{Binding Name}" Width="2*" />
-                                <DataGridTextColumn Header="Package Id" Binding="{Binding Id}" Width="2*" IsReadOnly="True" />
-                                <DataGridTextColumn Header="Source" Binding="{Binding SourceLabel, Mode=OneWay}" Width="70" IsReadOnly="True" />
+                                <DataGridTextColumn Header="Package Id" Binding="{Binding Id, Mode=OneWay}" Width="1.6*" IsReadOnly="True" />
+                                <DataGridTextColumn Header="Source" Binding="{Binding SourceLabel, Mode=OneWay}" Width="62" IsReadOnly="True" />
                                 <DataGridTextColumn Header="Pinned version" Binding="{Binding Version}" Width="*" />
+                                <DataGridTextColumn Header="Update available" Binding="{Binding UpdateText, Mode=OneWay}" Width="1.4*" IsReadOnly="True" />
+                                <DataGridTemplateColumn Header="Hold updates" Width="96">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <CheckBox IsChecked="{Binding Hold, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Click="Hold_Click" HorizontalAlignment="Center"
+                                                      ToolTip="Stop this app being updated (for example if a recent update has a bug)" />
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
                             </DataGrid.Columns>
                         </DataGrid>
                         <TextBlock x:Name="InheritedHeader" Grid.Row="1" Style="{StaticResource H3}" Margin="0,14,0,6" />
@@ -213,7 +229,54 @@
                             </StackPanel>
                             <TextBlock x:Name="PolicyComputersHeader" Style="{StaticResource H3}" VerticalAlignment="Center" />
                         </DockPanel>
-                        <ListBox x:Name="PolicyComputers" Grid.Row="4" SelectionMode="Extended" BorderBrush="{StaticResource LineBrush}" DisplayMemberPath="Label" />
+                        <ListBox x:Name="PolicyComputers" Grid.Row="4" SelectionMode="Extended" BorderBrush="{DynamicResource LineBrush}" DisplayMemberPath="Label" />
+                    </Grid>
+                </DockPanel>
+
+                <!-- Updates -->
+                <DockPanel x:Name="UpdatesPanel" Visibility="Collapsed">
+                    <StackPanel DockPanel.Dock="Top">
+                        <TextBlock Text="Updates for policy software" Style="{StaticResource H2}" />
+                        <TextBlock Style="{StaticResource Muted}" Margin="0,0,0,12" LineHeight="20"
+                                   Text="Updates that agents have found for apps your policies deploy. Deploy them to one policy first (for example a pilot or test policy), then to the rest. Apps on hold are never updated. Click a policy name to open it." />
+                        <DockPanel Margin="0,0,0,10">
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                <Button Content="Hold selected" Click="HoldSelected_Click" ToolTip="Stop the selected apps being updated in their policy (click Apply changes afterwards)" />
+                                <Button Content="Deploy selected" Click="DeploySelected_Click" Margin="8,0,0,0" />
+                                <Button x:Name="DeployAllButton" Style="{StaticResource PrimaryButton}" Click="DeployAllShown_Click" Margin="8,0,0,0" />
+                            </StackPanel>
+                            <TextBlock Text="Policy" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,8,0" />
+                            <ComboBox x:Name="UpdatesFilter" Width="300" HorizontalAlignment="Left" DisplayMemberPath="Label" SelectionChanged="UpdatesFilter_Changed" />
+                        </DockPanel>
+                    </StackPanel>
+                    <Grid>
+                        <DataGrid x:Name="UpdatesGrid" IsReadOnly="False" RowHeight="34">
+                            <DataGrid.Columns>
+                                <DataGridTemplateColumn Width="36">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <CheckBox IsChecked="{Binding Selected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" HorizontalAlignment="Center" IsEnabled="{Binding CanDeploy}" />
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
+                                <DataGridTemplateColumn Header="Policy" Width="1.6*">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <TextBlock VerticalAlignment="Center" TextTrimming="CharacterEllipsis">
+                                                <Hyperlink Click="OpenPolicy_Click" Tag="{Binding PolicyId}"><Run Text="{Binding PolicyPath, Mode=OneWay}" /></Hyperlink>
+                                            </TextBlock>
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
+                                <DataGridTextColumn Header="ID" Binding="{Binding Code, Mode=OneWay}" Width="96" IsReadOnly="True" />
+                                <DataGridTextColumn Header="Software" Binding="{Binding Software, Mode=OneWay}" Width="1.5*" IsReadOnly="True" />
+                                <DataGridTextColumn Header="Update" Binding="{Binding Versions, Mode=OneWay}" Width="1.4*" IsReadOnly="True" />
+                                <DataGridTextColumn Header="Computers" Binding="{Binding ComputersText, Mode=OneWay}" Width="1.3*" IsReadOnly="True" />
+                                <DataGridTextColumn Header="Status" Binding="{Binding Status, Mode=OneWay}" Width="*" IsReadOnly="True" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+                        <TextBlock x:Name="UpdatesEmpty" Style="{StaticResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center"
+                                   Text="No updates found for policy software.&#x0a;Agents report updates with their inventory." Visibility="Collapsed" />
                     </Grid>
                 </DockPanel>
 
@@ -228,7 +291,7 @@
                             <TextBlock x:Name="UnassignedHeader" Style="{StaticResource H3}" VerticalAlignment="Center" />
                         </DockPanel>
                     </StackPanel>
-                    <ListBox x:Name="UnassignedList" SelectionMode="Extended" BorderBrush="{StaticResource LineBrush}" DisplayMemberPath="Label" />
+                    <ListBox x:Name="UnassignedList" SelectionMode="Extended" BorderBrush="{DynamicResource LineBrush}" DisplayMemberPath="Label" />
                 </DockPanel>
 
                 <!-- Computer details -->

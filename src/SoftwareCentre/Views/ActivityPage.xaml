@@ -57,7 +57,7 @@
             </DataGrid.Columns>
             <DataGrid.RowDetailsTemplate>
                 <DataTemplate>
-                    <TextBox Text="{Binding Detail, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" Margin="12,0,12,8" BorderThickness="0" Background="#F8F9FC"
+                    <TextBox Text="{Binding Detail, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" Margin="12,0,12,8" BorderThickness="0" Background="{DynamicResource SurfaceAltBrush}"
                              Visibility="{Binding Detail, Converter={StaticResource NullToCollapsed}}" />
                 </DataTemplate>
             </DataGrid.RowDetailsTemplate>

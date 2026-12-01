@@ -3,26 +3,26 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Software Centre" Width="580" Height="680" MinWidth="480" MinHeight="520"
         WindowStartupLocation="CenterScreen"
-        Background="{StaticResource WindowBrush}"
+        Background="{DynamicResource WindowBrush}"
         FontFamily="{StaticResource UiFont}" FontSize="13"
-        Foreground="{StaticResource TextBrush}" UseLayoutRounding="True">
+        Foreground="{DynamicResource TextBrush}" UseLayoutRounding="True">
     <DockPanel>
         <!-- Header -->
-        <Border DockPanel.Dock="Top" Background="{StaticResource SidebarBrush}" Padding="26,22">
+        <Border DockPanel.Dock="Top" Background="{DynamicResource SidebarBrush}" Padding="26,22">
             <DockPanel>
                 <Border DockPanel.Dock="Left" Width="52" Height="52" CornerRadius="12" Background="White" Margin="0,0,16,0">
                     <Image x:Name="LogoImage" Margin="6" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" />
                 </Border>
                 <StackPanel VerticalAlignment="Center">
-                    <TextBlock x:Name="ProductText" Foreground="{StaticResource SidebarMutedBrush}" FontSize="12" />
-                    <TextBlock Text="This workstation is managed by" Foreground="{StaticResource SidebarTextBrush}" FontSize="13" Margin="0,4,0,0" />
+                    <TextBlock x:Name="ProductText" Foreground="{DynamicResource SidebarMutedBrush}" FontSize="12" />
+                    <TextBlock Text="This workstation is managed by" Foreground="{DynamicResource SidebarTextBrush}" FontSize="13" Margin="0,4,0,0" />
                     <TextBlock x:Name="ServerText" Foreground="White" FontSize="22" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
                 </StackPanel>
             </DockPanel>
         </Border>
 
         <!-- Footer -->
-        <Border DockPanel.Dock="Bottom" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Padding="22,12">
+        <Border DockPanel.Dock="Bottom" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Padding="22,12">
             <DockPanel>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                     <Button Content="Check in now" Click="CheckIn_Click" />

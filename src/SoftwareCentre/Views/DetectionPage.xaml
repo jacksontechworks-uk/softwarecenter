@@ -21,7 +21,7 @@
                 </DockPanel>
                 <TextBlock Style="{StaticResource Caption}" Margin="0,8,0,0" TextWrapping="Wrap"
                            Text="Scanning pings each address and probes SMB (TCP 445). MAC addresses are read from ARP for hosts on the local subnet. Active Directory lists enabled Windows computer accounts in this domain." />
-                <ProgressBar x:Name="Progress" Height="4" Margin="0,10,0,0" Visibility="Collapsed" Background="#EEF1F5" />
+                <ProgressBar x:Name="Progress" Height="4" Margin="0,10,0,0" Visibility="Collapsed" Background="{DynamicResource GridLineBrush}" />
             </StackPanel>
         </Border>
 

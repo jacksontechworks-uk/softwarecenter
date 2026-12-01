@@ -1,0 +1,35 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- Dark palette. Accent brushes are added at start-up from branding. -->
+    <SolidColorBrush x:Key="WindowBrush" Color="#0F141B" />
+    <SolidColorBrush x:Key="SurfaceBrush" Color="#171D26" />
+    <SolidColorBrush x:Key="SurfaceAltBrush" Color="#1C2330" />
+    <SolidColorBrush x:Key="LineBrush" Color="#2A3341" />
+    <SolidColorBrush x:Key="TextBrush" Color="#E6E9EF" />
+    <SolidColorBrush x:Key="TextSecondaryBrush" Color="#A6AFBD" />
+    <SolidColorBrush x:Key="TextMutedBrush" Color="#7C8696" />
+    <SolidColorBrush x:Key="SidebarBrush" Color="#0A0E14" />
+    <SolidColorBrush x:Key="SidebarHoverBrush" Color="#1A2230" />
+    <SolidColorBrush x:Key="SidebarTextBrush" Color="#D1D5DB" />
+    <SolidColorBrush x:Key="SidebarMutedBrush" Color="#6B7280" />
+    <SolidColorBrush x:Key="SuccessBrush" Color="#4ADE80" />
+    <SolidColorBrush x:Key="SuccessSoftBrush" Color="#14301F" />
+    <SolidColorBrush x:Key="WarningBrush" Color="#FBBF24" />
+    <SolidColorBrush x:Key="WarningSoftBrush" Color="#3A2C10" />
+    <SolidColorBrush x:Key="DangerBrush" Color="#F87171" />
+    <SolidColorBrush x:Key="DangerSoftBrush" Color="#3B1A18" />
+    <SolidColorBrush x:Key="NeutralSoftBrush" Color="#252D3A" />
+    <SolidColorBrush x:Key="ControlBorderBrush" Color="#364254" />
+    <SolidColorBrush x:Key="HoverBrush" Color="#222B38" />
+    <SolidColorBrush x:Key="PressedBrush" Color="#2A3442" />
+    <SolidColorBrush x:Key="DangerBorderBrush" Color="#5C2A26" />
+    <SolidColorBrush x:Key="InputBorderBrush" Color="#3A4658" />
+    <SolidColorBrush x:Key="InputBrush" Color="#121821" />
+    <SolidColorBrush x:Key="GridLineBrush" Color="#232B37" />
+    <SolidColorBrush x:Key="RowBrush" Color="#171D26" />
+    <SolidColorBrush x:Key="TooltipBrush" Color="#2A3341" />
+    <SolidColorBrush x:Key="SidebarCardBrush" Color="#151C26" />
+    <SolidColorBrush x:Key="SidebarCardLineBrush" Color="#2A3341" />
+    <SolidColorBrush x:Key="SidebarSparkBrush" Color="#0A0E14" />
+    <SolidColorBrush x:Key="LogoTileBrush" Color="#FFFFFF" />
+</ResourceDictionary>

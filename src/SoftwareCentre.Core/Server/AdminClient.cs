@@ -76,6 +76,8 @@ public sealed class AdminClient : IDisposable
     public Task StartVulnerabilityScanAsync() => Post("api/admin/vulnerabilities/scan");
     public Task<List<PolicyFile>> ExportPoliciesAsync() => Get<List<PolicyFile>>("api/admin/policies/export");
     public async Task<PolicyImportResult> ImportPoliciesAsync(List<PolicyFile> files) => (await Send<PolicyImportResult>(HttpMethod.Post, "api/admin/policies/import", files))!;
+    public Task<List<PolicyUpdate>> PolicyUpdatesAsync() => Get<List<PolicyUpdate>>("api/admin/policies/updates");
+    public Task<DeployUpdatesResult> DeployPolicyUpdatesAsync(DeployUpdatesRequest r) => Send<DeployUpdatesResult>(HttpMethod.Post, "api/admin/policies/updates/deploy", r);
     public Task VerifyPoliciesAsync() => Post("api/admin/policies/verify");
     public Task VerifyClientAsync(string id) => Post($"api/admin/clients/{id}/verify");
     public Task RequestManageAsync(string id, SoftwareItem item) => Post($"api/admin/clients/{id}/manage", new ManageRequest { Item = item });

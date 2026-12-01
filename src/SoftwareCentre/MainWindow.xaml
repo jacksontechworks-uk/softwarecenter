@@ -3,9 +3,9 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Software Centre" Width="1320" Height="860" MinWidth="1040" MinHeight="660"
         WindowStartupLocation="CenterScreen"
-        Background="{StaticResource WindowBrush}"
+        Background="{DynamicResource WindowBrush}"
         FontFamily="{StaticResource UiFont}" FontSize="13"
-        Foreground="{StaticResource TextBrush}"
+        Foreground="{DynamicResource TextBrush}"
         UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
     <Grid>
         <Grid.ColumnDefinitions>
@@ -14,7 +14,7 @@
         </Grid.ColumnDefinitions>
 
         <!-- ===================== Sidebar ===================== -->
-        <Border Background="{StaticResource SidebarBrush}">
+        <Border Background="{DynamicResource SidebarBrush}">
             <DockPanel>
                 <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="20,22,16,10">
                     <Border Width="40" Height="40" CornerRadius="10" Background="White">
@@ -22,42 +22,56 @@
                     </Border>
                     <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
                         <TextBlock x:Name="BrandName" Foreground="White" FontWeight="SemiBold" FontSize="15" TextTrimming="CharacterEllipsis" MaxWidth="165" />
-                        <TextBlock x:Name="BrandCompany" Foreground="{StaticResource SidebarMutedBrush}" FontSize="11.5" TextTrimming="CharacterEllipsis" MaxWidth="165" ToolTip="Set under Settings → Branding" />
+                        <TextBlock x:Name="BrandCompany" Foreground="{DynamicResource SidebarMutedBrush}" FontSize="11.5" TextTrimming="CharacterEllipsis" MaxWidth="165" ToolTip="Set under Settings → Branding" />
                     </StackPanel>
                 </StackPanel>
 
                 <!-- This PC: identity, agent status and live disk activity -->
-                <Border DockPanel.Dock="Bottom" Margin="12,8,12,14" Padding="12,10" CornerRadius="8" Background="#1F2937">
+                <Border DockPanel.Dock="Bottom" Margin="12,8,12,14" Padding="12,10" CornerRadius="8" Background="{DynamicResource SidebarCardBrush}">
                     <StackPanel>
                         <StackPanel Orientation="Horizontal">
                             <Ellipse x:Name="ModeDot" Width="8" Height="8" Fill="#22C55E" Margin="0,0,8,0" VerticalAlignment="Center" />
                             <TextBlock x:Name="ModeText" Foreground="White" FontWeight="SemiBold" FontSize="12.5" />
                         </StackPanel>
-                        <TextBlock x:Name="ModeDetail" Foreground="{StaticResource SidebarMutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="16,2,0,0" />
+                        <TextBlock x:Name="ModeDetail" Foreground="{DynamicResource SidebarMutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="16,2,0,0" />
+                        <StackPanel x:Name="AgentCounts" Orientation="Horizontal" Margin="16,6,0,0" Visibility="Collapsed" Background="Transparent" Cursor="Hand"
+                                    MouseLeftButtonUp="AgentCounts_Click">
+                            <Ellipse Width="8" Height="8" Fill="#22C55E" VerticalAlignment="Center" Margin="0,0,5,0" />
+                            <TextBlock x:Name="OnlineCount" Foreground="{DynamicResource SidebarTextBrush}" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            <Ellipse Width="8" Height="8" Fill="#EF4444" VerticalAlignment="Center" Margin="14,0,5,0" />
+                            <TextBlock x:Name="OfflineCount" Foreground="{DynamicResource SidebarTextBrush}" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        </StackPanel>
 
-                        <Border Height="1" Background="#374151" Margin="0,9,0,8" />
+                        <Border Height="1" Background="{DynamicResource SidebarCardLineBrush}" Margin="0,9,0,8" />
                         <TextBlock x:Name="PcHost" Foreground="White" FontWeight="SemiBold" FontSize="12" TextTrimming="CharacterEllipsis" />
-                        <TextBlock x:Name="PcOs" Foreground="{StaticResource SidebarTextBrush}" FontSize="11" TextTrimming="CharacterEllipsis" Margin="0,1,0,0" />
-                        <TextBlock x:Name="PcNet" Foreground="{StaticResource SidebarMutedBrush}" FontSize="11" FontFamily="Consolas" Margin="0,3,0,0" />
-                        <TextBlock x:Name="PcMac" Foreground="{StaticResource SidebarMutedBrush}" FontSize="11" FontFamily="Consolas" />
+                        <TextBlock x:Name="PcOs" Foreground="{DynamicResource SidebarTextBrush}" FontSize="11" TextTrimming="CharacterEllipsis" Margin="0,1,0,0" />
+                        <TextBlock x:Name="PcNet" Foreground="{DynamicResource SidebarMutedBrush}" FontSize="11" FontFamily="Consolas" Margin="0,3,0,0" />
+                        <TextBlock x:Name="PcMac" Foreground="{DynamicResource SidebarMutedBrush}" FontSize="11" FontFamily="Consolas" />
                         <StackPanel Orientation="Horizontal" Margin="0,5,0,0">
                             <Ellipse x:Name="AgentDot" Width="7" Height="7" Fill="#6B7280" Margin="0,0,6,0" VerticalAlignment="Center" />
-                            <TextBlock x:Name="AgentText" Foreground="{StaticResource SidebarTextBrush}" FontSize="11" TextTrimming="CharacterEllipsis" MaxWidth="190" />
+                            <TextBlock x:Name="AgentText" Foreground="{DynamicResource SidebarTextBrush}" FontSize="11" TextTrimming="CharacterEllipsis" MaxWidth="190" />
                         </StackPanel>
 
                         <DockPanel Margin="0,9,0,2">
-                            <TextBlock x:Name="DiskActText" DockPanel.Dock="Right" Foreground="{StaticResource SidebarTextBrush}" FontSize="11" />
-                            <TextBlock Text="Disk activity" Foreground="{StaticResource SidebarMutedBrush}" FontSize="11" />
+                            <TextBlock x:Name="DiskActText" DockPanel.Dock="Right" Foreground="{DynamicResource SidebarTextBrush}" FontSize="11" />
+                            <TextBlock Text="Disk activity" Foreground="{DynamicResource SidebarMutedBrush}" FontSize="11" />
                         </DockPanel>
-                        <Border Height="26" Background="#111827" CornerRadius="4" ClipToBounds="True">
+                        <Border Height="26" Background="{DynamicResource SidebarSparkBrush}" CornerRadius="4" ClipToBounds="True">
                             <Polyline x:Name="DiskSpark" Stroke="{DynamicResource AccentBrush}" StrokeThickness="1.5" StrokeLineJoin="Round" />
                         </Border>
                         <DockPanel Margin="0,7,0,2">
-                            <TextBlock x:Name="DiskSpaceText" DockPanel.Dock="Right" Foreground="{StaticResource SidebarTextBrush}" FontSize="11" />
-                            <TextBlock Text="System drive" Foreground="{StaticResource SidebarMutedBrush}" FontSize="11" />
+                            <TextBlock x:Name="DiskSpaceText" DockPanel.Dock="Right" Foreground="{DynamicResource SidebarTextBrush}" FontSize="11" />
+                            <TextBlock Text="System drive" Foreground="{DynamicResource SidebarMutedBrush}" FontSize="11" />
                         </DockPanel>
-                        <ProgressBar x:Name="DiskSpaceBar" Height="4" Maximum="100" Background="#374151" />
-                        <TextBlock x:Name="DepsText" Foreground="{StaticResource SidebarMutedBrush}" FontSize="10.5" TextWrapping="Wrap" Margin="0,7,0,0" />
+                        <ProgressBar x:Name="DiskSpaceBar" Height="4" Maximum="100" Background="{DynamicResource SidebarCardLineBrush}" />
+                        <TextBlock x:Name="DepsText" Foreground="{DynamicResource SidebarMutedBrush}" FontSize="10.5" TextWrapping="Wrap" Margin="0,7,0,0" />
+                        <Border Height="1" Background="{DynamicResource SidebarCardLineBrush}" Margin="0,9,0,4" />
+                        <Button x:Name="ThemeToggle" Style="{StaticResource NavTreeButton}" Padding="0,4,4,2" Click="ThemeToggle_Click" ToolTip="Switch between light and dark mode (also in Settings)">
+                            <StackPanel Orientation="Horizontal" Margin="-8,0,0,0">
+                                <TextBlock x:Name="ThemeGlyph" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                <TextBlock x:Name="ThemeText" FontSize="11.5" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
                     </StackPanel>
                 </Border>
 
@@ -107,10 +121,10 @@
             <ProgressBar x:Name="BusyBar" Grid.Row="2" IsIndeterminate="True" VerticalAlignment="Top" Margin="32,6,32,0" Visibility="Collapsed" />
             <ContentControl x:Name="PageHost" Grid.Row="2" Margin="32,16,32,16" Focusable="False" />
 
-            <Border Grid.Row="3" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Padding="32,8">
+            <Border Grid.Row="3" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Padding="32,8">
                 <DockPanel>
                     <TextBlock x:Name="StatusRight" DockPanel.Dock="Right" Style="{StaticResource Caption}" Margin="16,0,0,0" />
-                    <Ellipse x:Name="StatusDot" Width="7" Height="7" Margin="0,0,8,0" Fill="{StaticResource TextMutedBrush}" VerticalAlignment="Center" />
+                    <Ellipse x:Name="StatusDot" Width="7" Height="7" Margin="0,0,8,0" Fill="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
                     <TextBlock x:Name="StatusText" Style="{StaticResource Caption}" TextTrimming="CharacterEllipsis" />
                 </DockPanel>
             </Border>

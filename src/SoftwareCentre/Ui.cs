@@ -45,13 +45,75 @@ public static class Ui
         try { return (Color)ColorConverter.ConvertFromString(hex ?? ""); } catch { return fallback; }
     }
 
+    public static bool IsDark { get; private set; }
+    public static event Action? ThemeChanged;
+
+    /// <summary>Loads the light or dark palette plus the shared styles (palette first, so styles can find its brushes).</summary>
+    public static void LoadTheme(Application app, bool dark)
+    {
+        IsDark = dark;
+        app.Resources.MergedDictionaries.Clear();
+        app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri($"pack://application:,,,/SoftwareCentre;component/Themes/{(dark ? "Dark" : "Light")}.xaml") });
+        app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("pack://application:,,,/SoftwareCentre;component/Themes/Theme.xaml") });
+        ApplyBranding(app);
+        if (!_titleBarHooked)
+        {
+            _titleBarHooked = true;
+            EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.LoadedEvent, new RoutedEventHandler((sender, _) => { if (sender is Window w) ApplyTitleBar(w); }));
+        }
+    }
+
+    static bool _titleBarHooked;
+
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+    static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+
+    /// <summary>Dark or light Windows title bar to match the theme (Windows 10 20H1+ / Windows 11).</summary>
+    public static void ApplyTitleBar(Window w)
+    {
+        try
+        {
+            var handle = new System.Windows.Interop.WindowInteropHelper(w).Handle;
+            if (handle == IntPtr.Zero) return;
+            var value = IsDark ? 1 : 0;
+            DwmSetWindowAttribute(handle, 20, ref value, sizeof(int));
+        }
+        catch { }
+    }
+
+    /// <summary>Switches between light and dark while the app is running (all colours are dynamic resources).</summary>
+    public static void SetDarkMode(bool dark)
+    {
+        if (dark == IsDark) return;
+        IsDark = dark;
+        var app = Application.Current;
+        app.Resources.MergedDictionaries[0] = new ResourceDictionary { Source = new Uri($"pack://application:,,,/SoftwareCentre;component/Themes/{(dark ? "Dark" : "Light")}.xaml") };
+        ApplyBranding(app);
+        AppSettings.Current.DarkMode = dark;
+        AppSettings.Current.Save();
+        foreach (Window w in app.Windows) ApplyTitleBar(w);
+        ThemeChanged?.Invoke();
+    }
+
     public static void ApplyBranding(Application app)
     {
         var b = Branding.Current;
         var accent = ParseColor(b.AccentColor, Color.FromRgb(0x0F, 0x6C, 0xBD));
-        app.Resources["AccentBrush"] = Frozen(accent);
-        app.Resources["AccentDarkBrush"] = Frozen(Blend(accent, Colors.Black, 0.18));
-        app.Resources["AccentSoftBrush"] = Frozen(Blend(accent, Colors.White, 0.88));
+        if (IsDark)
+        {
+            // Lighter accent for text and icons on dark surfaces; soft accent is a dark tint for selections.
+            var surface = Color.FromRgb(0x17, 0x1D, 0x26);
+            var bright = Blend(accent, Colors.White, 0.22);
+            app.Resources["AccentBrush"] = Frozen(bright);
+            app.Resources["AccentDarkBrush"] = Frozen(accent);
+            app.Resources["AccentSoftBrush"] = Frozen(Blend(accent, surface, 0.72));
+        }
+        else
+        {
+            app.Resources["AccentBrush"] = Frozen(accent);
+            app.Resources["AccentDarkBrush"] = Frozen(Blend(accent, Colors.Black, 0.18));
+            app.Resources["AccentSoftBrush"] = Frozen(Blend(accent, Colors.White, 0.88));
+        }
     }
 
     static SolidColorBrush Frozen(Color c)

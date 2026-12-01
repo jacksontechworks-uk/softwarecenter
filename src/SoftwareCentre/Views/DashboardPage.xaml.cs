@@ -13,7 +13,7 @@ public partial class DashboardPage : UserControl, IPage
 
     public sealed record Stat(string Label, string Value, string Glyph, Brush Brush);
     public sealed record Deployment(string When, string Client, string Software, string Action, string Result, string Trigger);
-    public sealed record AttentionItem(string Title, string Detail, string Glyph, Brush Brush);
+    public sealed record AttentionItem(string Title, string Detail, string Glyph, Brush Brush, Action? Open = null);
 
     public DashboardPage()
     {
@@ -37,6 +37,7 @@ public partial class DashboardPage : UserControl, IPage
         var approved = clients.Where(c => c.Record.Status == ClientStatus.Approved).ToList();
         var online = approved.Count(c => c.Online);
         var since = DateTimeOffset.Now.AddHours(-24);
+        var updates = PolicyTree.PendingUpdates(s.Policies, clients.Where(c => !c.IsServer).Select(c => c.Record));
         var history = clients.SelectMany(c => c.Record.History.Select(h => (c, h))).OrderByDescending(x => x.h.Timestamp).ToList();
 
         Stats.ItemsSource = new[]
@@ -46,6 +47,7 @@ public partial class DashboardPage : UserControl, IPage
             new Stat("Unreachable", (approved.Count - online).ToString(), "", approved.Count - online > 0 ? B("DangerBrush") : B("TextBrush")),
             new Stat("Awaiting approval", clients.Count(c => c.Record.Status == ClientStatus.Pending).ToString(), "", B("WarningBrush")),
             new Stat("Requests to review", s.Reviews.Count(r => r.Status == ReviewStatus.Pending).ToString(), "", (Brush)FindResource("AccentBrush")),
+            new Stat("Policy updates", updates.Count(u => !u.Hold).ToString(), "\uE896", updates.Any(u => !u.Hold) ? (Brush)FindResource("AccentBrush") : B("TextBrush")),
             new Stat("Failed (24 h)", history.Count(x => !x.h.Success && x.h.Timestamp > since).ToString(), "", B("DangerBrush")),
         };
 
@@ -64,10 +66,27 @@ public partial class DashboardPage : UserControl, IPage
             attention.Add(new AttentionItem($"{c.Hostname} is waiting for approval", $"{c.Record.MacSummary} · registered {Ui.Relative(c.Record.RegisteredAt)}", "", B("WarningBrush")));
         foreach (var r in s.Reviews.Where(r => r.Status == ReviewStatus.Pending).Take(10))
             attention.Add(new AttentionItem($"{r.Item.DisplayName} requested on {r.Hostname}", $"by {r.RequestedBy} · {Ui.Relative(r.RequestedAt)}{(r.InstalledBeforeReview ? " · already installed" : "")}", "", (Brush)FindResource("AccentBrush")));
+        foreach (var g in updates.Where(u => !u.Hold).GroupBy(u => u.PolicyId).Take(10))
+        {
+            var first = g.First();
+            var apps = string.Join(", ", g.Select(u => $"{u.Item.DisplayName} {u.Available}").Take(4)) + (g.Count() > 4 ? $" and {g.Count() - 4} more" : "");
+            var pcs = g.SelectMany(u => u.Computers.Select(c => c.ClientId)).Distinct().Count();
+            attention.Add(new AttentionItem($"{g.Count()} update(s) for policy \"{first.PolicyPath}\"", $"{apps} · {pcs} computer(s) · {(first.Mode == PolicyUpdateMode.Manual ? "waiting for you to deploy" : "agents update automatically")}. Click to review.",
+                "\uE896", (Brush)FindResource("AccentBrush"), () => { PoliciesPage.RequestSelect("__updates"); MainWindow.Current?.Navigate("policies"); }));
+        }
         foreach (var x in history.Where(x => !x.h.Success && x.h.Timestamp > since).Take(10))
             attention.Add(new AttentionItem($"{x.h.Name} failed on {x.c.Hostname}", x.h.Message, "", B("DangerBrush")));
         if (attention.Count == 0) attention.Add(new AttentionItem("All good", "Nothing needs your attention right now.", "", B("SuccessBrush")));
         Attention.ItemsSource = attention;
+    }
+
+    void Attention_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (Attention.SelectedItem is AttentionItem { Open: { } open })
+        {
+            Attention.SelectedItem = null;
+            open();
+        }
     }
 
     public static string FormatKey(string key) => key.Length == 8 ? $"{key[..4]} {key[4..]}" : key;

@@ -24,6 +24,8 @@ public partial class SettingsPage : UserControl, IPage
     public SettingsPage()
     {
         InitializeComponent();
+        RenderTheme();
+        Ui.ThemeChanged += () => Dispatcher.BeginInvoke(RenderTheme);
         LoadPreferences();
         LoadBranding();
         RenderRole();
@@ -36,6 +38,22 @@ public partial class SettingsPage : UserControl, IPage
 
     readonly System.Windows.Threading.DispatcherTimer _repoTimer = new() { Interval = TimeSpan.FromSeconds(3) };
     bool _repoLoaded;
+
+    bool _themeLoading;
+
+    void RenderTheme()
+    {
+        _themeLoading = true;
+        ThemeDark.IsChecked = Ui.IsDark;
+        ThemeLight.IsChecked = !Ui.IsDark;
+        _themeLoading = false;
+    }
+
+    void Theme_Checked(object sender, RoutedEventArgs e)
+    {
+        if (_themeLoading) return;
+        Ui.SetDarkMode(ThemeDark.IsChecked == true);
+    }
 
     public async Task OnShownAsync()
     {

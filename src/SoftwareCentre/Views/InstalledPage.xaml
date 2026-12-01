@@ -40,8 +40,8 @@
                 <DataGridTemplateColumn Header="Managed" Width="150">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
-                            <Border Style="{StaticResource Badge}" Background="{StaticResource SuccessSoftBrush}" Visibility="{Binding IsManaged, Converter={StaticResource BoolToVis}}">
-                                <TextBlock Text="{Binding ManagedText}" FontSize="11" Foreground="{StaticResource SuccessBrush}" />
+                            <Border Style="{StaticResource Badge}" Background="{DynamicResource SuccessSoftBrush}" Visibility="{Binding IsManaged, Converter={StaticResource BoolToVis}}">
+                                <TextBlock Text="{Binding ManagedText}" FontSize="11" Foreground="{DynamicResource SuccessBrush}" />
                             </Border>
                         </DataTemplate>
                     </DataGridTemplateColumn.CellTemplate>

@@ -25,7 +25,7 @@
                         ToolTip="Scans the software inventory of every managed computer" />
             </StackPanel>
             <StackPanel>
-                <Border Background="{StaticResource NeutralSoftBrush}" CornerRadius="7" Padding="2" HorizontalAlignment="Left">
+                <Border Background="{DynamicResource NeutralSoftBrush}" CornerRadius="7" Padding="2" HorizontalAlignment="Left">
                     <StackPanel Orientation="Horizontal">
                         <RadioButton x:Name="ViewNetwork" Style="{StaticResource Segment}" GroupName="vv" Content="Network (all managed computers)" IsChecked="True" Checked="View_Changed" />
                         <RadioButton x:Name="ViewLocal" Style="{StaticResource Segment}" GroupName="vv" Content="This computer" Checked="View_Changed" />
@@ -43,10 +43,10 @@
                 <StackPanel><TextBlock Text="CVEs found" Style="{StaticResource Caption}" /><TextBlock x:Name="StatCves" FontSize="26" FontWeight="SemiBold" /></StackPanel>
             </Border>
             <Border Style="{StaticResource Card}" Margin="0,0,12,0" Padding="16,12">
-                <StackPanel><TextBlock Text="Critical / high" Style="{StaticResource Caption}" /><TextBlock x:Name="StatHigh" FontSize="26" FontWeight="SemiBold" Foreground="{StaticResource DangerBrush}" /></StackPanel>
+                <StackPanel><TextBlock Text="Critical / high" Style="{StaticResource Caption}" /><TextBlock x:Name="StatHigh" FontSize="26" FontWeight="SemiBold" Foreground="{DynamicResource DangerBrush}" /></StackPanel>
             </Border>
             <Border Style="{StaticResource Card}" Margin="0,0,12,0" Padding="16,12">
-                <StackPanel><TextBlock Text="Actively exploited (CISA KEV)" Style="{StaticResource Caption}" /><TextBlock x:Name="StatKev" FontSize="26" FontWeight="SemiBold" Foreground="{StaticResource DangerBrush}" /></StackPanel>
+                <StackPanel><TextBlock Text="Actively exploited (CISA KEV)" Style="{StaticResource Caption}" /><TextBlock x:Name="StatKev" FontSize="26" FontWeight="SemiBold" Foreground="{DynamicResource DangerBrush}" /></StackPanel>
             </Border>
         </UniformGrid>
 

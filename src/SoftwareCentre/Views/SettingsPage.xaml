@@ -126,10 +126,10 @@
                     <CheckBox x:Name="RepoAgentsUse" Content="Agents install and update winget software from this server instead of the internet" Margin="0,2" />
                     <CheckBox x:Name="RepoFallback" Content="If a package isn't in the repository yet, agents may download it from the internet" Margin="0,2" />
 
-                    <Border Background="{StaticResource SurfaceAltBrush}" CornerRadius="8" Padding="14,10" Margin="0,14,0,0">
+                    <Border Background="{DynamicResource SurfaceAltBrush}" CornerRadius="8" Padding="14,10" Margin="0,14,0,0">
                         <StackPanel>
                             <TextBlock x:Name="RepoStatusText" TextWrapping="Wrap" />
-                            <ProgressBar x:Name="RepoProgress" Height="4" Margin="0,8,0,0" Visibility="Collapsed" Background="#E5E9F0" />
+                            <ProgressBar x:Name="RepoProgress" Height="4" Margin="0,8,0,0" Visibility="Collapsed" Background="{DynamicResource GridLineBrush}" />
                             <TextBlock x:Name="RepoEstimateText" TextWrapping="Wrap" Margin="0,8,0,0" />
                         </StackPanel>
                     </Border>
@@ -188,6 +188,13 @@
                             <ComboBoxItem Content="All users (system administrator)" />
                         </ComboBox>
                     </DockPanel>
+                    <DockPanel Margin="0,0,0,10">
+                        <TextBlock Text="Appearance" Width="190" VerticalAlignment="Center" Style="{StaticResource Muted}" />
+                        <StackPanel Orientation="Horizontal">
+                            <RadioButton x:Name="ThemeLight" Content="Light" GroupName="theme" Margin="0,0,18,0" Checked="Theme_Checked" />
+                            <RadioButton x:Name="ThemeDark" Content="Dark" GroupName="theme" Checked="Theme_Checked" />
+                        </StackPanel>
+                    </DockPanel>
                     <CheckBox x:Name="CheckDeps" Content="Check for winget and Chocolatey when Software Centre starts" Margin="0,4" />
                     <CheckBox x:Name="ShowDebug" Content="Show installer output in the activity log by default" Margin="0,4" />
                     <Button Content="Save settings" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left" Margin="0,12,0,0" Click="SaveSettings_Click" />
@@ -223,7 +230,7 @@
                         <TextBox x:Name="BrandCompany" Grid.Row="2" Grid.Column="1" Margin="0,5" />
                         <TextBlock Grid.Row="3" Text="Accent colour (#RRGGBB)" Style="{StaticResource Muted}" VerticalAlignment="Center" />
                         <DockPanel Grid.Row="3" Grid.Column="1" Margin="0,5">
-                            <Border x:Name="AccentSwatch" DockPanel.Dock="Right" Width="32" Height="32" CornerRadius="6" Margin="8,0,0,0" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" />
+                            <Border x:Name="AccentSwatch" DockPanel.Dock="Right" Width="32" Height="32" CornerRadius="6" Margin="8,0,0,0" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" />
                             <TextBox x:Name="BrandAccent" TextChanged="BrandAccent_TextChanged" />
                         </DockPanel>
                         <TextBlock Grid.Row="4" Text="Support URL / email" Style="{StaticResource Muted}" VerticalAlignment="Center" />
@@ -236,13 +243,13 @@
                             <Button DockPanel.Dock="Right" Content="Browse…" Click="BrowseLogo_Click" Margin="8,0,0,0" />
                             <TextBox x:Name="BrandLogo" />
                         </DockPanel>
-                        <Border Grid.Column="2" Grid.RowSpan="6" Margin="20,5,0,5" CornerRadius="10" Background="{StaticResource SidebarBrush}" Padding="14">
+                        <Border Grid.Column="2" Grid.RowSpan="6" Margin="20,5,0,5" CornerRadius="10" Background="{DynamicResource SidebarBrush}" Padding="14">
                             <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
                                 <Border Width="56" Height="56" CornerRadius="12" Background="White" HorizontalAlignment="Center">
                                     <Image x:Name="LogoPreview" Margin="6" Stretch="Uniform" />
                                 </Border>
                                 <TextBlock x:Name="PreviewName" Foreground="White" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,10,0,0" TextTrimming="CharacterEllipsis" />
-                                <TextBlock x:Name="PreviewCompany" Foreground="{StaticResource SidebarMutedBrush}" FontSize="11" HorizontalAlignment="Center" />
+                                <TextBlock x:Name="PreviewCompany" Foreground="{DynamicResource SidebarMutedBrush}" FontSize="11" HorizontalAlignment="Center" />
                             </StackPanel>
                         </Border>
                         <StackPanel Grid.Row="6" Grid.Column="1" Orientation="Horizontal" Margin="0,12,0,0">

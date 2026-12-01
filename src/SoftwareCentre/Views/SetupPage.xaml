@@ -49,7 +49,7 @@
                     <DockPanel>
                         <Button DockPanel.Dock="Bottom" Content="Use standalone" Click="Standalone_Click" Margin="0,18,0,0" />
                         <StackPanel>
-                            <TextBlock Text="&#xE770;" Style="{StaticResource Icon}" FontSize="30" Foreground="{StaticResource TextSecondaryBrush}" HorizontalAlignment="Left" />
+                            <TextBlock Text="&#xE770;" Style="{StaticResource Icon}" FontSize="30" Foreground="{DynamicResource TextSecondaryBrush}" HorizontalAlignment="Left" />
                             <TextBlock Text="Standalone (single computer)" Style="{StaticResource H2}" Margin="0,14,0,6" />
                             <TextBlock Style="{StaticResource Muted}" Text="Search, install and update software on this computer only. No server or agent." />
                             <TextBlock Style="{StaticResource Caption}" Margin="0,10,0,0" TextWrapping="Wrap"

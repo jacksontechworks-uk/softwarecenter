@@ -1,5 +1,7 @@
 using System.Text.Json.Serialization;
+using SoftwareCentre.Core.Packages;
 using SoftwareCentre.Core.Protocol;
+using SoftwareCentre.Core.Util;
 
 namespace SoftwareCentre.Core.Server;
 
@@ -98,9 +100,20 @@ public enum PolicyNodeKind { Policy = 0, Folder = 1 }
 ///    policies; a sub-folder (e.g. "Student PCs") groups computers and normally inherits the software of the policy above it.
 /// Computers can be placed in any policy or folder.
 /// </summary>
+public enum PolicyUpdateMode
+{
+    /// <summary>Agents install updates for this policy's software as soon as they find them.</summary>
+    Automatic = 0,
+    /// <summary>Updates are only installed when deployed from the console (e.g. after testing in a pilot policy).</summary>
+    Manual = 1,
+}
+
 public sealed class PolicyNode
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    /// <summary>Short unique identifier shown to administrators (e.g. POL-7K3M9Q, FLD-2H8D4X).</summary>
+    public string Code { get; set; } = "";
+    public PolicyUpdateMode UpdateMode { get; set; } = PolicyUpdateMode.Automatic;
     public string? ParentId { get; set; }
     public PolicyNodeKind Kind { get; set; } = PolicyNodeKind.Policy;
     public string Name { get; set; } = "";
@@ -176,6 +189,87 @@ public static class PolicyTree
             ? n.IsFolder && !string.IsNullOrEmpty(n.InheritFromPolicyId)
             : n.InheritParent && NearestPolicyAbove(nodes, n) != null;
 
+    const string CodeChars = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+
+    public static string NewCode(PolicyNode n, IEnumerable<PolicyNode> all)
+    {
+        var used = all.Select(x => x.Code).Where(c => !string.IsNullOrEmpty(c)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        while (true)
+        {
+            var code = (n.IsPolicy ? "POL-" : "FLD-") + new string(Enumerable.Range(0, 6).Select(_ => CodeChars[System.Security.Cryptography.RandomNumberGenerator.GetInt32(CodeChars.Length)]).ToArray());
+            if (!used.Contains(code)) return code;
+        }
+    }
+
+    /// <summary>Gives every node a unique code (new nodes, or duplicates after an import).</summary>
+    public static void EnsureCodes(List<PolicyNode> nodes)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var n in nodes)
+        {
+            var prefix = n.IsPolicy ? "POL-" : "FLD-";
+            if (string.IsNullOrEmpty(n.Code) || !n.Code.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) || !seen.Add(n.Code))
+            {
+                n.Code = NewCode(n, nodes);
+                seen.Add(n.Code);
+            }
+        }
+    }
+
+    /// <summary>Policy names are unique; folders are unique among their siblings. Returns an error or null.</summary>
+    public static string? ValidateNames(IReadOnlyList<PolicyNode> nodes)
+    {
+        var dupPolicy = nodes.Where(n => n.IsPolicy).GroupBy(n => n.Name.Trim(), StringComparer.OrdinalIgnoreCase).FirstOrDefault(g => g.Count() > 1);
+        if (dupPolicy != null) return $"There is more than one policy called \"{dupPolicy.Key}\". Policy names must be unique.";
+        var dupFolder = nodes.Where(n => n.IsFolder).GroupBy(n => (n.ParentId ?? "") + "|" + n.Name.Trim().ToLowerInvariant()).FirstOrDefault(g => g.Count() > 1);
+        if (dupFolder != null) return $"There is more than one folder called \"{dupFolder.First().Name}\" in the same place. Give each one a different name.";
+        return null;
+    }
+
+    /// <summary>The computers (placement node ids) that receive a given policy's software.</summary>
+    public static bool Receives(IReadOnlyList<PolicyNode> nodes, string? placementNodeId, string policyId) =>
+        EffectiveItems(nodes, placementNodeId).Any(e => e.FromNodeId == policyId) || placementNodeId == policyId;
+
+    /// <summary>
+    /// Updates found on agents for software their policies deploy: one entry per policy and app, with the computers
+    /// that have an older version.
+    /// </summary>
+    public static List<PolicyUpdate> PendingUpdates(IReadOnlyList<PolicyNode> nodes, IEnumerable<ClientRecord> clients)
+    {
+        var list = new List<PolicyUpdate>();
+        var approved = clients.Where(c => c.Status == ClientStatus.Approved && c.PolicyNodeId != null).ToList();
+        var effectiveByPlacement = approved.Select(c => c.PolicyNodeId!).Distinct()
+            .ToDictionary(id => id, id => EffectiveItems(nodes, id));
+        foreach (var policy in nodes.Where(n => n.IsPolicy))
+        {
+            foreach (var item in policy.Items)
+            {
+                var u = new PolicyUpdate { PolicyId = policy.Id, PolicyCode = policy.Code, PolicyPath = PathOf(nodes, policy.Id), Item = item, Hold = item.HoldUpdates, Mode = policy.UpdateMode };
+                foreach (var c in approved)
+                {
+                    if (!effectiveByPlacement[c.PolicyNodeId!].Any(e => e.FromNodeId == policy.Id && e.Item.Key == item.Key)) continue;
+                    var inv = c.Inventory.FirstOrDefault(p => PackageInfo.MakeKey(p.Source, p.Id) == item.Key);
+                    if (inv == null || string.IsNullOrWhiteSpace(inv.Available) || inv.Available == inv.Version) continue;
+                    if (!string.IsNullOrWhiteSpace(inv.Version) && !SemVer.IsNewer(inv.Available, inv.Version)) continue;
+                    u.Computers.Add(new PolicyUpdateComputer { ClientId = c.Id, Hostname = c.Hostname, Installed = inv.Version, Available = inv.Available! });
+                }
+                if (u.Computers.Count == 0) continue;
+                u.Available = u.Computers.Select(x => x.Available).OrderByDescending(v => v, Comparer<string>.Create((a, b) => SemVer.Compare(a, b))).First();
+                list.Add(u);
+            }
+        }
+        return list.OrderBy(u => u.PolicyPath, StringComparer.OrdinalIgnoreCase).ThenBy(u => u.Item.DisplayName, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    static string PathOf(IReadOnlyList<PolicyNode> nodes, string id)
+    {
+        var parts = new List<string>();
+        var cur = nodes.FirstOrDefault(n => n.Id == id);
+        var guard = 0;
+        while (cur != null && guard++ < 64) { parts.Insert(0, cur.Name); cur = nodes.FirstOrDefault(n => n.Id == cur.ParentId); }
+        return string.Join(" › ", parts);
+    }
+
     /// <summary>
     /// Converts the original model (top-level = policy, children = folders with software) to the current one:
     /// children without software become sub-folders; children with software become policies that inherit.
@@ -188,6 +282,41 @@ public static class PolicyTree
             n.Kind = n.Items.Count == 0 ? PolicyNodeKind.Folder : PolicyNodeKind.Policy;
         }
     }
+}
+
+public sealed class PolicyUpdate
+{
+    public string PolicyId { get; set; } = "";
+    public string PolicyCode { get; set; } = "";
+    public string PolicyPath { get; set; } = "";
+    public SoftwareItem Item { get; set; } = new();
+    public bool Hold { get; set; }
+    public PolicyUpdateMode Mode { get; set; }
+    public string Available { get; set; } = "";
+    public List<PolicyUpdateComputer> Computers { get; set; } = new();
+}
+
+public sealed class PolicyUpdateComputer
+{
+    public string ClientId { get; set; } = "";
+    public string Hostname { get; set; } = "";
+    public string? Installed { get; set; }
+    public string Available { get; set; } = "";
+}
+
+/// <summary>Deploy detected updates. Null lists mean "all".</summary>
+public sealed class DeployUpdatesRequest
+{
+    public List<string>? PolicyIds { get; set; }
+    /// <summary>Package keys to update (source:id); null = every app with an update.</summary>
+    public List<string>? Keys { get; set; }
+}
+
+public sealed class DeployUpdatesResult
+{
+    public int Computers { get; set; }
+    public int Updates { get; set; }
+    public int Held { get; set; }
 }
 
 public sealed class ReviewItem

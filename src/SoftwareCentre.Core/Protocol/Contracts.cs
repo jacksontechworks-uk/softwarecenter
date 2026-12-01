@@ -20,6 +20,10 @@ public sealed class SoftwareItem
     public string Name { get; set; } = "";
     public InstallScope Scope { get; set; } = InstallScope.Machine;
     public string? Version { get; set; }
+    /// <summary>Policy setting: never update this app (e.g. a recent update has a bug). Deployed updates skip it too.</summary>
+    public bool HoldUpdates { get; set; }
+    /// <summary>Sent to agents: don't update this app automatically; the server deploys its updates.</summary>
+    public bool ManualUpdates { get; set; }
 
     [JsonIgnore] public string Key => PackageInfo.MakeKey(Source, Id);
     [JsonIgnore] public string SourceLabel => Source == PackageSource.Winget ? "winget" : "choco";

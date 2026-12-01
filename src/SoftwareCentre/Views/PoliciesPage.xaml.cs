@@ -62,6 +62,9 @@ public partial class PoliciesPage : UserControl, IPage
     /// <summary>Raised by the sidebar to open a node in the editor (handled when the page is shown).</summary>
     public static string? PendingSelect { get; set; }
     public static event Action? SelectRequested;
+    /// <summary>The tree as shown on the page (including unapplied changes) and the selected node, for the sidebar.</summary>
+    public static event Action<IReadOnlyList<PolicyNode>, string?>? TreeShown;
+    public static IReadOnlyList<PolicyNode>? StagedNodes { get; private set; }
     public static void RequestSelect(string nodeId)
     {
         PendingSelect = nodeId;
@@ -76,7 +79,8 @@ public partial class PoliciesPage : UserControl, IPage
     int _changes;
     string? _selectedId;
     bool _loadingEditor;
-    ObservableCollection<SoftwareItem> _ownItems = new();
+    List<PolicyItemRow> _ownRows = new();
+    const string UpdatesId = "__updates";
     readonly DispatcherTimer _appliedTimer = new() { Interval = TimeSpan.FromSeconds(10) };
 
     Point _dragStart;
@@ -87,6 +91,34 @@ public partial class PoliciesPage : UserControl, IPage
     public string Subtitle => "Policies hold software; folders organise them. Drag computers, policies and folders anywhere, then click Apply changes.";
 
     sealed record SoftwareLine(string Name, string Source, string From);
+
+    /// <summary>A row in a policy's software list (edits go straight to the staged item).</summary>
+    public sealed class PolicyItemRow
+    {
+        public SoftwareItem Item { get; }
+        public string UpdateText { get; }
+        public PolicyItemRow(SoftwareItem item, string updateText) { Item = item; UpdateText = updateText; }
+        public string Name { get => Item.Name; set => Item.Name = value; }
+        public string Id => Item.Id;
+        public string SourceLabel => Item.SourceLabel;
+        public string? Version { get => Item.Version; set => Item.Version = string.IsNullOrWhiteSpace(value) ? null : value.Trim(); }
+        public bool Hold { get => Item.HoldUpdates; set => Item.HoldUpdates = value; }
+    }
+
+    public sealed class UpdateRow
+    {
+        public PolicyUpdate U { get; init; } = new();
+        public bool Selected { get; set; }
+        public bool HeldNow { get; init; }
+        public bool CanDeploy => !HeldNow;
+        public string PolicyId => U.PolicyId;
+        public string PolicyPath => U.PolicyPath;
+        public string Code => U.PolicyCode;
+        public string Software => U.Item.DisplayName;
+        public string Versions => $"{string.Join(", ", U.Computers.Select(c => c.Installed ?? "?").Distinct().Take(3))} → {U.Available}";
+        public string ComputersText => U.Computers.Count == 1 ? U.Computers[0].Hostname : $"{U.Computers.Count} computers";
+        public string Status => HeldNow ? "On hold" : U.Mode == PolicyUpdateMode.Manual ? "Waiting for deployment" : "Agents update automatically";
+    }
     sealed record ComputerLine(string Id, string Label);
     sealed record NodeLine(string? Id, string Label);
 
@@ -109,7 +141,7 @@ public partial class PoliciesPage : UserControl, IPage
         return Core.Util.Json.Serialize(new
         {
             p = s.Policies,
-            c = s.Clients.Select(c => new { c.Id, c.Record.Hostname, c.Record.PolicyNodeId, c.Record.Status, c.Online, c.Record.Code, v = c.Record.Verification?.Detail }),
+            c = s.Clients.Select(c => new { c.Id, c.Record.Hostname, c.Record.PolicyNodeId, c.Record.Status, c.Online, c.Record.Code, v = c.Record.Verification?.Detail, c.Record.InventoryAt }),
         });
     }
 
@@ -231,6 +263,8 @@ public partial class PoliciesPage : UserControl, IPage
             ShowEditor(sel);
         }
         else ShowEditor(null);
+        StagedNodes = _nodes;
+        TreeShown?.Invoke(_nodes, _selectedId);
     }
 
     TreeNodeVm BuildNode(PolicyNode n, TreeNodeVm? parent)
@@ -288,6 +322,7 @@ public partial class PoliciesPage : UserControl, IPage
         var vm = e.NewValue as TreeNodeVm;
         _selectedId = vm?.Id;
         ShowEditor(vm);
+        TreeShown?.Invoke(_nodes, _selectedId);
     }
 
     // ------------------------------------------------------------------ context menu
@@ -440,6 +475,11 @@ public partial class PoliciesPage : UserControl, IPage
         var node = Node(id);
         if (node == null || node.ParentId == newParent) return;
         if (newParent != null && (newParent == id || IsDescendant(newParent, id))) return;
+        if (node.IsFolder && NameClash(node, node.Name, newParent, useParent: true) is { } clash)
+        {
+            Ui.Info("Duplicate name", clash + " Rename one of them first.");
+            return;
+        }
         node.ParentId = newParent;
         node.Order = ChildrenOf(newParent).Count();
         if (newParent != null) node.InheritFromPolicyId = null;          // only top-level folders pick a policy to inherit
@@ -455,8 +495,10 @@ public partial class PoliciesPage : UserControl, IPage
 
     void ShowEditor(TreeNodeVm? vm)
     {
-        EmptyPanel.Visibility = FolderPanel.Visibility = PolicyPanel.Visibility = ComputerPanel.Visibility = UnassignedPanel.Visibility = Visibility.Collapsed;
+        EmptyPanel.Visibility = FolderPanel.Visibility = PolicyPanel.Visibility = ComputerPanel.Visibility = UnassignedPanel.Visibility = UpdatesPanel.Visibility = Visibility.Collapsed;
+        RenderUpdatesButton();
 
+        if (vm == null && _selectedId == UpdatesId) { ShowUpdates(); return; }
         if (vm == null || vm.Kind == TreeKind.Unassigned)
         {
             if (vm?.Kind == TreeKind.Unassigned) ShowUnassigned();
@@ -480,7 +522,8 @@ public partial class PoliciesPage : UserControl, IPage
         FolderPanel.Visibility = Visibility.Visible;
         var isRoot = node.ParentId == null;
         FolderKindText.Text = isRoot ? "FOLDER" : "SUB-FOLDER";
-        FolderPathText.Text = Path(node.Id);
+        FolderPathText.Text = $"{(string.IsNullOrEmpty(node.Code) ? "New" : node.Code)}   ·   {Path(node.Id)}";
+        FolderNameError.Visibility = Visibility.Collapsed;
         FolderName.Text = node.Name;
         FolderDesc.Text = node.Description ?? "";
 
@@ -527,15 +570,31 @@ public partial class PoliciesPage : UserControl, IPage
     void ShowPolicy(PolicyNode node)
     {
         PolicyPanel.Visibility = Visibility.Visible;
-        PolicyPathText.Text = Path(node.Id);
+        PolicyPathText.Text = $"{(string.IsNullOrEmpty(node.Code) ? "New" : node.Code)}   ·   {Path(node.Id)}";
+        PolicyNameError.Visibility = Visibility.Collapsed;
+        var modes = new List<NodeLine>
+        {
+            new("0", "Automatic — agents install updates as soon as they find them"),
+            new("1", "Manual — updates are installed only when you deploy them"),
+        };
+        UpdateModeCombo.ItemsSource = modes;
+        UpdateModeCombo.SelectedIndex = (int)node.UpdateMode;
         PolicyName.Text = node.Name;
         PolicyDesc.Text = node.Description ?? "";
         var above = node.ParentId == null ? null : PolicyTree.NearestPolicyAbove(_nodes, node);
         PolicyInherit.Visibility = above != null ? Visibility.Visible : Visibility.Collapsed;
         PolicyInherit.Content = $"Also give computers here the software from the policy above (\"{Node(above)?.Name}\")";
         PolicyInherit.IsChecked = node.InheritParent;
-        _ownItems = new ObservableCollection<SoftwareItem>(node.Items);
-        OwnItems.ItemsSource = _ownItems;
+        var updates = UpdatesFor(node.Id);
+        _ownRows = node.Items.Select(i =>
+        {
+            var u = updates.FirstOrDefault(x => x.Item.Key == i.Key);
+            return new PolicyItemRow(i, u == null ? "" : $"{u.Available} · {u.Computers.Count} PC(s)");
+        }).ToList();
+        OwnItems.ItemsSource = _ownRows;
+        var deployable = updates.Count(u => !(node.Items.FirstOrDefault(i => i.Key == u.Item.Key)?.HoldUpdates ?? u.Hold));
+        PolicyDeployButton.Content = deployable > 0 ? $"Deploy updates ({deployable})" : "No updates";
+        PolicyDeployButton.IsEnabled = deployable > 0;
         RenderInherited(node);
         var here = ComputersAt(node.Id);
         PolicyComputers.ItemsSource = here;
@@ -640,8 +699,26 @@ public partial class PoliciesPage : UserControl, IPage
     {
         if (_loadingEditor || SelectedNode is not { } node || node.Name == text) return;
         node.Name = text;
+        var error = NameClash(node, text);
+        var box = node.IsPolicy ? PolicyNameError : FolderNameError;
+        box.Text = error ?? "";
+        box.Visibility = error == null ? Visibility.Collapsed : Visibility.Visible;
         MarkChanged();
         RefreshTreeLabelsSoon();
+    }
+
+    /// <summary>Policy names are unique everywhere; folder names are unique among their siblings.</summary>
+    string? NameClash(PolicyNode node, string name, string? parentId = null, bool useParent = false)
+    {
+        name = name.Trim();
+        if (name.Length == 0) return "A name is required.";
+        var parent = useParent ? parentId : node.ParentId;
+        var clash = node.IsPolicy
+            ? _nodes.FirstOrDefault(n => n != node && n.IsPolicy && n.Name.Trim().Equals(name, StringComparison.OrdinalIgnoreCase))
+            : _nodes.FirstOrDefault(n => n != node && n.IsFolder && n.ParentId == parent && n.Name.Trim().Equals(name, StringComparison.OrdinalIgnoreCase));
+        if (clash == null) return null;
+        return node.IsPolicy ? $"A policy called \"{clash.Name}\" already exists ({Path(clash.Id)}). Policy names must be unique."
+                             : $"There is already a folder called \"{clash.Name}\" here.";
     }
 
     void SetDesc(string text)
@@ -683,11 +760,23 @@ public partial class PoliciesPage : UserControl, IPage
 
     void OwnItems_CellEditEnding(object sender, DataGridCellEditEndingEventArgs e)
     {
-        if (!_loadingEditor) Dispatcher.BeginInvoke(() =>
-        {
-            foreach (var i in _ownItems) if (string.IsNullOrWhiteSpace(i.Version)) i.Version = null;
-            MarkChanged();
-        });
+        if (!_loadingEditor) Dispatcher.BeginInvoke(MarkChanged);
+    }
+
+    void Hold_Click(object sender, RoutedEventArgs e)
+    {
+        if (_loadingEditor) return;
+        MarkChanged();
+        Dispatcher.BeginInvoke(() => { if (SelectedNode is { IsPolicy: true } n) { _loadingEditor = true; try { ShowPolicy(n); } finally { _loadingEditor = false; } } });
+    }
+
+    void UpdateMode_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loadingEditor || SelectedNode is not { IsPolicy: true } node || UpdateModeCombo.SelectedIndex < 0) return;
+        var mode = (PolicyUpdateMode)UpdateModeCombo.SelectedIndex;
+        if (node.UpdateMode == mode) return;
+        node.UpdateMode = mode;
+        MarkChanged();
     }
 
     void AddSoftware_Click(object sender, RoutedEventArgs e)
@@ -695,25 +784,21 @@ public partial class PoliciesPage : UserControl, IPage
         if (SelectedNode is not { IsPolicy: true } node) return;
         var picker = new PackagePickerDialog(Window.GetWindow(this));
         if (picker.ShowDialog() != true) return;
-        foreach (var i in picker.Selected.Where(i => node.Items.All(x => x.Key != i.Key)))
-        {
-            node.Items.Add(i);
-            _ownItems.Add(i);
-        }
+        foreach (var i in picker.Selected.Where(i => node.Items.All(x => x.Key != i.Key))) node.Items.Add(i);
         MarkChanged();
-        RefreshTreeLabelsSoon();
+        BuildTree();
     }
 
     void RemoveSoftware_Click(object sender, RoutedEventArgs e)
     {
         if (SelectedNode is not { IsPolicy: true } node) return;
-        foreach (var i in OwnItems.SelectedItems.OfType<SoftwareItem>().ToList())
-        {
-            node.Items.Remove(i);
-            _ownItems.Remove(i);
-        }
+        var rows = OwnItems.SelectedItems.OfType<PolicyItemRow>().ToList();
+        if (rows.Count == 0) { Ui.Info("Nothing selected", "Select the software to remove."); return; }
+        var names = string.Join(", ", rows.Select(r => r.Item.DisplayName));
+        if (!Ui.Confirm("Remove software", $"Remove {names} from \"{node.Name}\"? When you apply, it is uninstalled from the computers that get it from this policy (unless they also get it from another policy or individually).", "Remove", danger: true)) return;
+        foreach (var r in rows) node.Items.Remove(r.Item);
         MarkChanged();
-        RefreshTreeLabelsSoon();
+        BuildTree();
     }
 
     string? ChooseNode(string title)
@@ -780,7 +865,9 @@ public partial class PoliciesPage : UserControl, IPage
             example = "e.g. Student Computers, Teacher Computer";
         }
 
+        var probe = new PolicyNode { Kind = kind, ParentId = parentId };
         var form = new FormDialog(Window.GetWindow(this), title, intro, "Create").Text("name", "Name", "", example, required: true);
+        form.Validate(f => NameClash(probe, f.S("name")));
         var above = parent == null ? null : parent.IsPolicy ? parent.Id : PolicyTree.NearestPolicyAbove(_nodes, new PolicyNode { ParentId = parent.Id });
         if (above != null)
             form.Check("inherit", isPolicy ? $"Also inherit software from \"{Node(above)?.Name}\"" : $"Inherit software from \"{Node(above)?.Name}\"",
@@ -795,6 +882,7 @@ public partial class PoliciesPage : UserControl, IPage
             InheritParent = above != null && form.B("inherit"),
             Order = ChildrenOf(parentId).Count(),
         };
+        n.Code = PolicyTree.NewCode(n, _nodes);
         _nodes.Add(n);
         if (parentId != null) _expanded.Add(parentId);
         _expanded.Add(n.Id);
@@ -807,6 +895,7 @@ public partial class PoliciesPage : UserControl, IPage
     {
         if (Node(id) is not { } node) return;
         var form = new FormDialog(Window.GetWindow(this), $"Rename {KindLabel(node)}", ok: "Rename").Text("name", "Name", node.Name, required: true);
+        form.Validate(f => NameClash(node, f.S("name")));
         if (!form.ShowForm() || form.S("name") == node.Name) return;
         node.Name = form.S("name");
         MarkChanged();
@@ -826,6 +915,128 @@ public partial class PoliciesPage : UserControl, IPage
         _selectedId = node.ParentId;
         MarkChanged();
         BuildTree();
+    }
+
+    // ------------------------------------------------------------------ updates (patching)
+
+    /// <summary>Updates agents have found for software the applied policies deploy.</summary>
+    static List<PolicyUpdate> CurrentUpdates()
+    {
+        var s = ServerContext.Snapshot;
+        if (s == null) return new();
+        return PolicyTree.PendingUpdates(s.Policies, s.Clients.Where(c => !c.IsServer).Select(c => c.Record));
+    }
+
+    List<PolicyUpdate> UpdatesFor(string policyId) => CurrentUpdates().Where(u => u.PolicyId == policyId).ToList();
+
+    /// <summary>Hold state as currently edited (staged), falling back to what the server has.</summary>
+    bool HeldNow(PolicyUpdate u) => Node(u.PolicyId)?.Items.FirstOrDefault(i => i.Key == u.Item.Key)?.HoldUpdates ?? u.Hold;
+
+    void RenderUpdatesButton()
+    {
+        var n = CurrentUpdates().Count(u => !HeldNow(u));
+        UpdatesButton.Content = n > 0 ? $"\u2B06  Updates ({n})" : "Updates";
+        UpdatesButton.SetResourceReference(StyleProperty, n > 0 ? "PrimaryButton" : typeof(Button));
+    }
+
+    void ShowUpdates_Click(object sender, RoutedEventArgs e)
+    {
+        if (Selected is { } sel) sel.IsSelected = false;
+        _selectedId = UpdatesId;
+        ShowEditor(null);
+    }
+
+    void ShowUpdates()
+    {
+        UpdatesPanel.Visibility = Visibility.Visible;
+        var all = CurrentUpdates();
+        var keep = (UpdatesFilter.SelectedItem as NodeLine)?.Id;
+        var options = new List<NodeLine> { new(null, "All policies") };
+        options.AddRange(all.Select(u => (u.PolicyId, u.PolicyPath)).Distinct().OrderBy(x => x.PolicyPath).Select(x => new NodeLine(x.PolicyId, x.PolicyPath)));
+        _loadingEditor = true;
+        UpdatesFilter.ItemsSource = options;
+        UpdatesFilter.SelectedItem = options.FirstOrDefault(o => o.Id == keep) ?? options[0];
+        _loadingEditor = false;
+        RenderUpdateRows();
+    }
+
+    void RenderUpdateRows()
+    {
+        var filter = (UpdatesFilter.SelectedItem as NodeLine)?.Id;
+        var rows = CurrentUpdates().Where(u => filter == null || u.PolicyId == filter)
+            .Select(u => new UpdateRow { U = u, HeldNow = HeldNow(u) }).ToList();
+        UpdatesGrid.ItemsSource = rows;
+        UpdatesEmpty.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        var deployable = rows.Count(r => r.CanDeploy);
+        DeployAllButton.Content = filter == null ? $"Deploy all to all policies ({deployable})" : $"Deploy all to this policy ({deployable})";
+        DeployAllButton.IsEnabled = deployable > 0;
+    }
+
+    void UpdatesFilter_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_loadingEditor) RenderUpdateRows();
+    }
+
+    void OpenPolicy_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Documents.Hyperlink { Tag: string id }) Select(id);
+    }
+
+    void HoldSelected_Click(object sender, RoutedEventArgs e)
+    {
+        var rows = (UpdatesGrid.ItemsSource as List<UpdateRow> ?? new()).Where(r => r.Selected).ToList();
+        if (rows.Count == 0) { Ui.Info("Nothing selected", "Tick the updates to hold."); return; }
+        foreach (var r in rows)
+        {
+            var item = Node(r.PolicyId)?.Items.FirstOrDefault(i => i.Key == r.U.Item.Key);
+            if (item != null) item.HoldUpdates = true;
+        }
+        MarkChanged();
+        RenderUpdateRows();
+        RenderUpdatesButton();
+    }
+
+    async void DeploySelected_Click(object sender, RoutedEventArgs e)
+    {
+        var rows = (UpdatesGrid.ItemsSource as List<UpdateRow> ?? new()).Where(r => r.Selected && r.CanDeploy).ToList();
+        if (rows.Count == 0) { Ui.Info("Nothing selected", "Tick the updates to deploy."); return; }
+        await DeployAsync(rows.Select(r => r.U).ToList());
+    }
+
+    async void DeployAllShown_Click(object sender, RoutedEventArgs e)
+    {
+        var rows = (UpdatesGrid.ItemsSource as List<UpdateRow> ?? new()).Where(r => r.CanDeploy).ToList();
+        await DeployAsync(rows.Select(r => r.U).ToList());
+    }
+
+    async void DeployPolicyUpdates_Click(object sender, RoutedEventArgs e)
+    {
+        if (SelectedNode is not { IsPolicy: true } node) return;
+        await DeployAsync(UpdatesFor(node.Id).Where(u => !HeldNow(u)).ToList());
+    }
+
+    async Task DeployAsync(List<PolicyUpdate> updates)
+    {
+        if (updates.Count == 0) return;
+        if (_changes > 0 && !Ui.Confirm("Unsaved changes", "You have unsaved policy changes (such as apps put on hold). Updates are deployed using the policies as they are on the server now. Apply your changes first if they matter. Deploy anyway?", "Deploy anyway")) return;
+        var policies = updates.Select(u => u.PolicyPath).Distinct().ToList();
+        var pcs = updates.SelectMany(u => u.Computers.Select(c => c.ClientId)).Distinct().Count();
+        var summary = string.Join("\n", updates.Take(12).Select(u => $"• {u.Item.DisplayName} {u.Available} → {u.PolicyPath} ({u.Computers.Count} PC(s))")) + (updates.Count > 12 ? $"\n…and {updates.Count - 12} more" : "");
+        if (!Ui.Confirm("Deploy updates", $"Install {updates.Count} update(s) on {pcs} computer(s) in {policies.Count} polic{(policies.Count == 1 ? "y" : "ies")}?\n\n{summary}", "Deploy")) return;
+
+        DeployUpdatesResult? total = new();
+        foreach (var g in updates.GroupBy(u => u.PolicyId))
+        {
+            var req = new DeployUpdatesRequest { PolicyIds = new() { g.Key }, Keys = g.Select(u => u.Item.Key).ToList() };
+            var r = await ServerContext.GetAsync(c => c.DeployPolicyUpdatesAsync(req));
+            if (r == null) { total = null; break; }
+            total.Updates += r.Updates;
+            total.Computers += r.Computers;
+            total.Held += r.Held;
+        }
+        if (total == null) return;
+        ShowApplied($"✓ {total.Updates} update(s) queued for {total.Computers} computer(s) — installing at their next check-in");
+        await ServerContext.RefreshAsync();
     }
 
     // ------------------------------------------------------------------ apply
@@ -849,6 +1060,7 @@ public partial class PoliciesPage : UserControl, IPage
     {
         var empty = _nodes.FirstOrDefault(n => string.IsNullOrWhiteSpace(n.Name));
         if (empty != null) { Ui.Info("Name required", "Every policy and folder needs a name."); return; }
+        if (PolicyTree.ValidateNames(_nodes) is { } nameError) { Ui.Info("Duplicate name", nameError); return; }
         var update = new PolicyTreeUpdate { Nodes = _nodes, Placements = _placements };
         ApplyButton.IsEnabled = DiscardButton.IsEnabled = false;
         if (await ServerContext.RunAsync(c => c.ApplyPoliciesAsync(update)))

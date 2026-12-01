@@ -24,7 +24,8 @@ public class DialogShell : Window
         SizeToContent = SizeToContent.Height;
         Width = width;
         ShowInTaskbar = owner == null;
-        Background = (Brush)Application.Current.FindResource("SurfaceBrush");
+        SetResourceReference(BackgroundProperty, "SurfaceBrush");
+        SetResourceReference(ForegroundProperty, "TextBrush");
         FontFamily = (FontFamily)Application.Current.FindResource("UiFont");
         FontSize = 13;
         UseLayoutRounding = true;

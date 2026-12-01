@@ -431,10 +431,13 @@ public sealed class AgentService
         {
             _status.CurrentActivity = "Updating managed software";
             _lastUpdateCheck = DateTimeOffset.Now;
-            if (policy.UseServerRepository) await UpdateFromRepositoryAsync(ct);
+            // Apps on hold, or in policies whose updates are deployed from the console, are left alone here.
+            var manual = desired.Where(d => d.ManualUpdates).Select(d => d.Key).ToHashSet();
+            if (manual.Count > 0) AuditLog.Info("Auto-update", $"{manual.Count} app(s) are updated only when the server deploys an update: {string.Join(", ", desired.Where(d => d.ManualUpdates).Select(d => d.DisplayName))}.");
+            if (policy.UseServerRepository) await UpdateFromRepositoryAsync(manual, ct);
             if (!policy.UseServerRepository || policy.RepositoryInternetFallback)
             {
-                var results = await AutoUpdater.UpdateManagedAsync(machine: true, origin: "Auto-update", ct: ct);
+                var results = await AutoUpdater.UpdateManagedAsync(machine: true, origin: "Auto-update", skip: manual, ct: ct);
                 foreach (var r in results) Record(r.Job, r, "Auto-update");
             }
             _lastInventory = DateTimeOffset.MinValue;
@@ -502,14 +505,14 @@ public sealed class AgentService
         return new JobResult { Job = job, Success = r.Success, ExitCode = r.ExitCode, Message = r.Message, RebootRequired = r.RebootRequired };
     }
 
-    async Task UpdateFromRepositoryAsync(CancellationToken ct)
+    async Task UpdateFromRepositoryAsync(HashSet<string> skip, CancellationToken ct)
     {
         List<RepoIndexEntry>? index;
         try { index = await Http().GetFromJsonAsync<List<RepoIndexEntry>>("api/repo/index", Json.Options, ct); }
         catch (Exception ex) { AuditLog.Warn("Auto-update", $"Could not read the server repository: {ex.Message}"); return; }
         if (index == null) return;
         var latest = index.ToDictionary(i => i.Id, i => i.Version, StringComparer.OrdinalIgnoreCase);
-        foreach (var m in ManagedPackageStore.Machine.Load().Where(m => m.Source == PackageSource.Winget))
+        foreach (var m in ManagedPackageStore.Machine.Load().Where(m => m.Source == PackageSource.Winget && !skip.Contains(m.Key)))
         {
             ct.ThrowIfCancellationRequested();
             if (!latest.TryGetValue(m.Id, out var v) || string.IsNullOrWhiteSpace(m.Version) || v == m.Version || !SemVer.IsNewer(v, m.Version)) continue;

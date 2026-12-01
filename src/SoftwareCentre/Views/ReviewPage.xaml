@@ -20,7 +20,7 @@
                 <Button Content="Approve…" Style="{StaticResource PrimaryButton}" Click="Approve_Click" />
                 <Button Content="Reject…" Style="{StaticResource DangerButton}" Click="Reject_Click" Margin="8,0,0,0" />
             </StackPanel>
-            <Border Background="{StaticResource NeutralSoftBrush}" CornerRadius="7" Padding="2" HorizontalAlignment="Left">
+            <Border Background="{DynamicResource NeutralSoftBrush}" CornerRadius="7" Padding="2" HorizontalAlignment="Left">
                 <StackPanel Orientation="Horizontal">
                     <RadioButton x:Name="ShowPending" Style="{StaticResource Segment}" GroupName="rv" Content="Waiting for review" IsChecked="True" Checked="View_Changed" />
                     <RadioButton Style="{StaticResource Segment}" GroupName="rv" Content="History" Checked="View_Changed" />

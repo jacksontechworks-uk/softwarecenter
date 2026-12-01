@@ -249,6 +249,8 @@ public sealed class ServerHost : IAsyncDisposable
         }));
         app.MapGet("/api/admin/policies/export", (HttpRequest h) => Admin(h, () => Results.Ok(s.BuildPolicyFiles())));
         app.MapPost("/api/admin/policies/import", (HttpRequest h, List<PolicyFile> files) => Admin(h, () => Results.Ok(s.ImportPolicies(files, By(h)))));
+        app.MapGet("/api/admin/policies/updates", (HttpRequest h) => Admin(h, () => Results.Ok(s.PendingPolicyUpdates())));
+        app.MapPost("/api/admin/policies/updates/deploy", (HttpRequest h, DeployUpdatesRequest r) => Admin(h, () => Results.Ok(s.DeployPolicyUpdates(r, By(h)))));
         app.MapPost("/api/admin/policies/verify", (HttpRequest h) => Admin(h, () => Results.Ok(s.QueueVerification(null))));
         app.MapPost("/api/admin/clients/{id}/verify", (HttpRequest h, string id) => Admin(h, () => Results.Ok(s.QueueVerification(id))));
         app.MapPost("/api/admin/clients/{id}/manage", (HttpRequest h, string id, ManageRequest r) => Admin(h, () => OkOr404(s.RequestManage(id, r.Item, By(h)))));

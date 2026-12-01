@@ -140,8 +140,7 @@ public static class Program
 
         AuditLog.Initialise(AppPaths.UserLogs, "audit");
         var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
-        app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("pack://application:,,,/SoftwareCentre;component/Themes/Theme.xaml") });
-        Ui.ApplyBranding(app);
+        Ui.LoadTheme(app, AppSettings.Current.DarkMode);
         app.DispatcherUnhandledException += (_, e) =>
         {
             AuditLog.Error("UI", e.Exception.Message, e.Exception.ToString());

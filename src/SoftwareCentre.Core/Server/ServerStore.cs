@@ -26,6 +26,7 @@ public sealed class ServerStore
             _state.SchemaVersion = 2;
             changed = true;
         }
+        if (_state.Policies.Any(n => string.IsNullOrEmpty(n.Code))) { PolicyTree.EnsureCodes(_state.Policies); changed = true; }
         if (changed) Save();
         if (_state.Policies.Count == 0 && path == null) AutoImportPolicyFiles();
     }
@@ -317,7 +318,14 @@ public sealed class ServerStore
     List<SoftwareItem> DesiredFor(ClientRecord client)
     {
         var items = new List<SoftwareItem>(client.Items);
-        items.AddRange(PolicyTree.EffectiveItems(_state.Policies, client.PolicyNodeId).Select(e => e.Item));
+        foreach (var e in PolicyTree.EffectiveItems(_state.Policies, client.PolicyNodeId))
+        {
+            // Agents auto-update policy software unless the app is on hold or its policy deploys updates manually.
+            var from = _state.Policies.FirstOrDefault(n => n.Id == e.FromNodeId);
+            var copy = e.Item.Clone();
+            copy.ManualUpdates = copy.HoldUpdates || from?.UpdateMode == PolicyUpdateMode.Manual;
+            items.Add(copy);
+        }
         return items.GroupBy(i => i.Key).Select(g => g.First()).ToList();
     }
 
@@ -500,6 +508,16 @@ public sealed class ServerStore
                 if (n.ParentId != null) n.InheritFromPolicyId = null;
             }
 
+            var nameError = PolicyTree.ValidateNames(nodes);
+            if (nameError != null) return nameError;
+            foreach (var n in nodes) n.Name = n.Name.Trim();
+            PolicyTree.EnsureCodes(nodes);
+
+            // Before the change: what each computer received from each policy (to uninstall apps removed from a policy).
+            var oldNodes = _state.Policies;
+            var before = _state.Clients.Where(c => c.Status == ClientStatus.Approved)
+                .ToDictionary(c => c.Id, c => PolicyTree.EffectiveItems(oldNodes, c.PolicyNodeId));
+
             int moved = 0;
             foreach (var c in _state.Clients)
             {
@@ -510,10 +528,103 @@ public sealed class ServerStore
                 if (target != c.PolicyNodeId) { moved++; c.PolicyNodeId = target; }
             }
             _state.Policies = nodes;
+
+            // Software removed from a policy is uninstalled from the computers that received it from that policy
+            // (unless they still get it from somewhere else). Deleting a policy or moving a computer doesn't uninstall.
+            var removedFrom = oldNodes.Where(o => o.IsPolicy).Select(o => (old: o, now: byId.GetValueOrDefault(o.Id)))
+                .Where(x => x.now is { IsPolicy: true })
+                .SelectMany(x => x.old.Items.Where(i => x.now!.Items.All(n => n.Key != i.Key)).Select(i => (policy: x.now!, item: i)))
+                .ToList();
+            var uninstalls = 0;
+            foreach (var (policy, item) in removedFrom)
+            {
+                var path = PolicyPathOf(nodes, policy.Id);
+                AuditLog.Warn("Policies", $"{item.DisplayName} removed from policy \"{path}\" ({policy.Code}) by {by}. Uninstalling it from the computers in that policy.");
+                foreach (var c in _state.Clients.Where(c => c.Status == ClientStatus.Approved && !IsServerRecord(c)))
+                {
+                    if (!before.TryGetValue(c.Id, out var had) || !had.Any(e => e.FromNodeId == policy.Id && e.Item.Key == item.Key)) continue;
+                    if (DesiredFor(c).Any(d => d.Key == item.Key)) continue;
+                    if (c.PendingActions.Any(a => a.Type == AgentActionType.Uninstall && a.Item?.Key == item.Key)) continue;
+                    c.PendingActions.Add(new AgentAction { Type = AgentActionType.Uninstall, Item = item.Clone(), Trigger = $"Removed from policy {policy.Name}" });
+                    AddHistory(c, item, PackageAction.Uninstall, $"Queued: removed from policy \"{path}\" by {by}. Uninstalls at the next check-in.", "Policy");
+                    AuditLog.Info("Policies", $"{c.Hostname}: uninstall of {item.DisplayName} queued (removed from \"{path}\").");
+                    uninstalls++;
+                }
+            }
+
             Save();
             WritePolicyFiles();
-            AuditLog.Success("Policies", $"Policy changes applied by {by}: {nodes.Count(n => n.IsPolicy)} policies, {nodes.Count(n => n.IsFolder)} folders, {moved} computer(s) moved. Agents update at their next check-in.");
+            AuditLog.Success("Policies", $"Policy changes applied by {by}: {nodes.Count(n => n.IsPolicy)} policies, {nodes.Count(n => n.IsFolder)} folders, {moved} computer(s) moved{(uninstalls > 0 ? $", {uninstalls} uninstall(s) queued" : "")}. Agents update at their next check-in.");
             return null;
+        }
+    }
+
+    /// <summary>After an import: rename clashing names ("Office (2)") so names stay unique.</summary>
+    static void UniquifyNames(List<PolicyNode> nodes)
+    {
+        for (var guard = 0; guard < 100 && PolicyTree.ValidateNames(nodes) != null; guard++)
+        {
+            foreach (var g in nodes.Where(n => n.IsPolicy).GroupBy(n => n.Name.Trim(), StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1)
+                         .Concat(nodes.Where(n => n.IsFolder).GroupBy(n => (n.ParentId ?? "") + "|" + n.Name.Trim().ToLowerInvariant()).Where(g => g.Count() > 1)))
+            {
+                var i = 2;
+                foreach (var n in g.Skip(1))
+                {
+                    var baseName = n.Name.Trim();
+                    while (nodes.Any(x => x.Name.Equals($"{baseName} ({i})", StringComparison.OrdinalIgnoreCase))) i++;
+                    n.Name = $"{baseName} ({i++})";
+                }
+            }
+        }
+    }
+
+    static void AddHistory(ClientRecord c, SoftwareItem item, PackageAction action, string message, string trigger)
+    {
+        c.History.Insert(0, new DeploymentResult { Source = item.Source, Id = item.Id, Name = item.DisplayName, Action = action, Success = true, Message = message, Trigger = trigger });
+        if (c.History.Count > 500) c.History.RemoveRange(500, c.History.Count - 500);
+    }
+
+    public List<PolicyUpdate> PendingPolicyUpdates()
+    {
+        lock (_gate) return PolicyTree.PendingUpdates(_state.Policies, _state.Clients);
+    }
+
+    /// <summary>Queues upgrades for updates found on agents, for one, several or all policies. Held apps are skipped.</summary>
+    public DeployUpdatesResult DeployPolicyUpdates(DeployUpdatesRequest req, string by)
+    {
+        lock (_gate)
+        {
+            var result = new DeployUpdatesResult();
+            var keys = req.Keys?.Select(k => k.ToLowerInvariant()).ToHashSet();
+            var touched = new HashSet<string>();
+            foreach (var u in PolicyTree.PendingUpdates(_state.Policies, _state.Clients))
+            {
+                if (req.PolicyIds != null && !req.PolicyIds.Contains(u.PolicyId)) continue;
+                if (keys != null && !keys.Contains(u.Item.Key)) continue;
+                if (u.Hold) { result.Held++; continue; }
+                result.Updates++;
+                AuditLog.Info("Updates", $"Deploying {u.Item.DisplayName} {u.Available} to policy \"{u.PolicyPath}\" ({u.PolicyCode}): {u.Computers.Count} computer(s) (by {by}).");
+                foreach (var pc in u.Computers)
+                {
+                    var c = _state.Clients.FirstOrDefault(x => x.Id == pc.ClientId);
+                    if (c == null || c.PendingActions.Any(a => a.Type == AgentActionType.Upgrade && a.Item?.Key == u.Item.Key)) continue;
+                    var item = u.Item.Clone();
+                    item.Version = null;
+                    c.PendingActions.Add(new AgentAction { Type = AgentActionType.Upgrade, Item = item, Trigger = $"Update deployed to {u.PolicyPath}" });
+                    AddHistory(c, item, PackageAction.Upgrade, $"Queued: update {pc.Installed ?? "?"} → {pc.Available} deployed to policy \"{u.PolicyPath}\" by {by}.", "Policy update");
+                    touched.Add(c.Id);
+                }
+            }
+            // Refresh inventory afterwards so the console sees the new versions.
+            foreach (var id in touched)
+            {
+                var c = _state.Clients.First(x => x.Id == id);
+                if (!c.PendingActions.Any(a => a.Type == AgentActionType.Inventory)) c.PendingActions.Add(new AgentAction { Type = AgentActionType.Inventory, Trigger = "After policy update" });
+            }
+            result.Computers = touched.Count;
+            if (result.Updates > 0) Save();
+            AuditLog.Success("Updates", $"Policy updates deployed by {by}: {result.Updates} update(s) to {result.Computers} computer(s){(result.Held > 0 ? $", {result.Held} held back" : "")}.");
+            return result;
         }
     }
 
@@ -549,7 +660,13 @@ public sealed class ServerStore
             if (!string.IsNullOrWhiteSpace(req.CreatePolicyName))
             {
                 var node = new PolicyNode { Kind = PolicyNodeKind.Policy, Name = req.CreatePolicyName.Trim(), Order = _state.Policies.Count(p => p.ParentId == null) };
-                _state.Policies.Add(node);
+                var existing = _state.Policies.FirstOrDefault(p => p.IsPolicy && p.Name.Equals(node.Name, StringComparison.OrdinalIgnoreCase));
+                if (existing != null) node = existing;   // names are unique: reuse the policy of that name
+                else
+                {
+                    node.Code = PolicyTree.NewCode(node, _state.Policies);
+                    _state.Policies.Add(node);
+                }
                 req.AddToPolicyNodeId = node.Id;
                 req.AssignClientToNodeId = node.Id;
                 AuditLog.Info("Policies", $"Policy \"{node.Name}\" created while approving {item.DisplayName} (by {by}).");
@@ -751,6 +868,8 @@ public sealed class ServerStore
                     foreach (var i in m.Items.Where(i => c.Items.All(x => x.Key != i.Key))) c.Items.Add(i);
                 }
             }
+            PolicyTree.EnsureCodes(_state.Policies);
+            UniquifyNames(_state.Policies);
             result.VerificationsQueued = QueueVerification(null);
             Save();
             WritePolicyFiles();

@@ -43,6 +43,9 @@ public partial class MainWindow : Window
         try { Icon = System.Windows.Media.Imaging.BitmapFrame.Create(new Uri("pack://application:,,,/SoftwareCentre;component/Assets/app.ico")); } catch { }
 
         BuildNavigation();
+        RenderThemeToggle();
+        Ui.ThemeChanged += RenderThemeToggle;
+        Closed += (_, _) => Ui.ThemeChanged -= RenderThemeToggle;
         AuditLog.EntryAdded += e => Dispatcher.BeginInvoke(() => OnAudit(e));
         JobRunner.BusyChanged += busy => Dispatcher.BeginInvoke(() => SetBusy(busy));
 
@@ -276,12 +279,17 @@ public partial class MainWindow : Window
 
     // ------------------------------------------------------------------ sidebar policy tree
 
-    StackPanel? _policyNavPanel;
+    TreeView? _policyNavTree;
     TextBlock? _policyChevron;
     string _policyNavSignature = "";
     bool _policyNavOpen = true;
+    bool _policyNavSyncing;
+    readonly HashSet<string> _policyNavCollapsed = new();
 
-    /// <summary>Expandable list under "Policies" in the sidebar, mirroring the policy tree (folders and policies).</summary>
+    /// <summary>
+    /// Expandable tree under "Policies" in the sidebar. It mirrors the tree in the Policies page (including changes
+    /// that haven't been applied yet) and opens the folder or policy you click.
+    /// </summary>
     void AddPolicyTreeNav()
     {
         if (!_nav.TryGetValue("policies", out var rb) || rb.Content is not DockPanel label) return;
@@ -291,52 +299,99 @@ public partial class MainWindow : Window
         DockPanel.SetDock(toggle, Dock.Right);
         label.Children.Insert(0, toggle);
 
-        _policyNavPanel = new StackPanel { Margin = new Thickness(18, 0, 0, 4) };
-        NavPanel.Children.Add(_policyNavPanel);
-        ServerContext.Changed += () => Dispatcher.BeginInvoke(RebuildPolicyNav);
-        RebuildPolicyNav();
+        _policyNavTree = new TreeView { Background = Brushes.Transparent, BorderThickness = new Thickness(0), Margin = new Thickness(30, 0, 0, 4), Focusable = false };
+        ScrollViewer.SetHorizontalScrollBarVisibility(_policyNavTree, ScrollBarVisibility.Disabled);
+        _policyNavTree.PreviewMouseWheel += (_, e) =>
+        {
+            // Let the sidebar scroll instead of the (non-scrolling) tree swallowing the wheel.
+            e.Handled = true;
+            var args = new System.Windows.Input.MouseWheelEventArgs(e.MouseDevice, e.Timestamp, e.Delta) { RoutedEvent = UIElement.MouseWheelEvent, Source = _policyNavTree };
+            (_policyNavTree.Parent as UIElement)?.RaiseEvent(args);
+        };
+        NavPanel.Children.Add(_policyNavTree);
+        ServerContext.Changed += () => Dispatcher.BeginInvoke(() => { if (PoliciesPage.StagedNodes == null) RebuildPolicyNav(ServerContext.Snapshot?.Policies, null); });
+        PoliciesPage.TreeShown += (nodes, selected) => Dispatcher.BeginInvoke(() => RebuildPolicyNav(nodes, selected));
+        RebuildPolicyNav(ServerContext.Snapshot?.Policies, null);
         UpdatePolicyNavVisibility();
     }
 
     void UpdatePolicyNavVisibility()
     {
-        if (_policyNavPanel == null || _policyChevron == null) return;
-        _policyNavPanel.Visibility = _policyNavOpen && _policyNavPanel.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (_policyNavTree == null || _policyChevron == null) return;
+        _policyNavTree.Visibility = _policyNavOpen && _policyNavTree.Items.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         _policyChevron.Text = _policyNavOpen ? "\uE70D" : "\uE76C";
     }
 
-    void RebuildPolicyNav()
+    void RebuildPolicyNav(IReadOnlyList<PolicyNode>? source, string? selectedId)
     {
-        if (_policyNavPanel == null) return;
-        var nodes = ServerContext.Snapshot?.Policies ?? new List<PolicyNode>();
+        if (_policyNavTree == null) return;
+        var nodes = source?.ToList() ?? new List<PolicyNode>();
         var sig = Json.Serialize(nodes.Select(n => new { n.Id, n.ParentId, n.Name, n.Kind, n.Order, n.InheritParent, n.InheritFromPolicyId }));
-        if (sig == _policyNavSignature) return;
-        _policyNavSignature = sig;
-        _policyNavPanel.Children.Clear();
-
-        void Add(string? parentId, int depth)
+        if (sig != _policyNavSignature)
         {
-            foreach (var n in nodes.Where(x => x.ParentId == parentId).OrderBy(x => x.IsPolicy ? 1 : 0).ThenBy(x => x.Order).ThenBy(x => x.Name, StringComparer.OrdinalIgnoreCase))
+            _policyNavSignature = sig;
+            _policyNavTree.Items.Clear();
+            var style = (Style)FindResource("NavTreeItem");
+
+            void Add(ItemsControl parent, string? parentId)
             {
-                var glyph = n.IsPolicy ? "\uEA18" : PolicyTree.Inherits(nodes, n) ? "\uE8F7" : "\uE8B7";
-                var row = new StackPanel { Orientation = Orientation.Horizontal };
-                var icon = new TextBlock { Text = glyph, FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 12, Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
-                if (n.IsPolicy) icon.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
-                row.Children.Add(icon);
-                row.Children.Add(new TextBlock { Text = n.Name, FontSize = 12.5, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 150, VerticalAlignment = VerticalAlignment.Center });
-                var btn = new Button
+                foreach (var n in nodes.Where(x => x.ParentId == parentId).OrderBy(x => x.IsPolicy ? 1 : 0).ThenBy(x => x.Order).ThenBy(x => x.Name, StringComparer.OrdinalIgnoreCase))
                 {
-                    Content = row, Style = (Style)FindResource("NavTreeButton"), Padding = new Thickness(10 + depth * 14, 4, 8, 4),
-                    Cursor = System.Windows.Input.Cursors.Hand, ToolTip = ServerStore.PolicyPathOf(nodes, n.Id) + (n.IsPolicy ? "  (policy)" : "  (folder)"),
-                };
-                var id = n.Id;
-                btn.Click += (_, _) => { PoliciesPage.RequestSelect(id); Navigate("policies"); };
-                _policyNavPanel!.Children.Add(btn);
-                Add(n.Id, depth + 1);
+                    var glyph = n.IsPolicy ? "\uEA18" : PolicyTree.Inherits(nodes, n) ? "\uE8F7" : "\uE8B7";
+                    var row = new StackPanel { Orientation = Orientation.Horizontal, Background = Brushes.Transparent };
+                    var icon = new TextBlock { Text = glyph, FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 12, Margin = new Thickness(0, 0, 7, 0), VerticalAlignment = VerticalAlignment.Center };
+                    if (n.IsPolicy) icon.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
+                    row.Children.Add(icon);
+                    row.Children.Add(new TextBlock { Text = n.Name, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 128, VerticalAlignment = VerticalAlignment.Center });
+                    var id = n.Id;
+                    var item = new TreeViewItem
+                    {
+                        Header = row, Tag = id, Style = style, IsExpanded = !_policyNavCollapsed.Contains(id),
+                        ToolTip = $"{ServerStore.PolicyPathOf(nodes, n.Id)}  ({(n.IsPolicy ? "policy" : n.ParentId == null ? "folder" : "sub-folder")}{(string.IsNullOrEmpty(n.Code) ? "" : ", " + n.Code)})",
+                    };
+                    item.Expanded += (_, e) => { _policyNavCollapsed.Remove(id); e.Handled = true; };
+                    item.Collapsed += (_, e) => { _policyNavCollapsed.Add(id); e.Handled = true; };
+                    // Open on click of the name (also when it is already selected).
+                    row.MouseLeftButtonUp += (_, e) =>
+                    {
+                        e.Handled = true;
+                        PoliciesPage.RequestSelect(id);
+                        Navigate("policies");
+                    };
+                    parent.Items.Add(item);
+                    Add(item, n.Id);
+                }
             }
+            Add(_policyNavTree, null);
         }
-        Add(null, 0);
+        if (selectedId != null || source != null)
+        {
+            _policyNavSyncing = true;
+            foreach (var item in AllItems(_policyNavTree)) item.IsSelected = (string)item.Tag == selectedId;
+            _policyNavSyncing = false;
+        }
         UpdatePolicyNavVisibility();
+    }
+
+    static IEnumerable<TreeViewItem> AllItems(ItemsControl parent)
+    {
+        foreach (var i in parent.Items.OfType<TreeViewItem>())
+        {
+            yield return i;
+            foreach (var c in AllItems(i)) yield return c;
+        }
+    }
+
+    void AgentCounts_Click(object sender, System.Windows.Input.MouseButtonEventArgs e) => Navigate("clients");
+
+    void ThemeToggle_Click(object sender, RoutedEventArgs e) => Ui.SetDarkMode(!Ui.IsDark);
+
+    void RenderThemeToggle()
+    {
+        // Re-render the open page so colours chosen in code (status tones, charts) follow the theme too.
+        if (_current != null && IsLoaded) _ = ShowPageAsync(_current);
+        ThemeGlyph.Text = Ui.IsDark ? "\uE706" : "\uE708";
+        ThemeText.Text = Ui.IsDark ? "Light mode" : "Dark mode";
     }
 
     public void Navigate(string key)
@@ -572,10 +627,15 @@ public partial class MainWindow : Window
         SetBadge("clients", pendingClients);
         SetBadge("review", pendingReviews);
 
-        if (unreachable.Count > 0)
-            ShowBanner("danger", $"{unreachable.Count} managed agent(s) are not reachable: {string.Join(", ", unreachable.Take(6).Select(c => c.Hostname))}{(unreachable.Count > 6 ? "…" : "")}.",
-                "View clients", () => Navigate("clients"));
-        else if (pendingClients > 0)
+        var agents = snap.Clients.Where(c => c.Record.Status == ClientStatus.Approved && !c.IsServer).ToList();
+        AgentCounts.Visibility = Visibility.Visible;
+        OnlineCount.Text = $"{agents.Count(c => c.Online)} connected";
+        OfflineCount.Text = $"{unreachable.Count(c => !c.IsServer)} disconnected";
+        AgentCounts.ToolTip = unreachable.Count > 0
+            ? "Disconnected:\n" + string.Join("\n", unreachable.Take(15).Select(c => $"{c.Hostname} (last seen {Ui.Relative(c.Record.LastSeen)})")) + (unreachable.Count > 15 ? "\n…" : "") + "\n\nClick to open Computers."
+            : "All agents are connected. Click to open Computers.";
+
+        if (pendingClients > 0)
             ShowBanner("warning", $"{pendingClients} new agent(s) are waiting for approval.", "Review clients", () => Navigate("clients"));
         else if (pendingReviews > 0)
             ShowBanner("info", $"{pendingReviews} software request(s) from clients are waiting for review.", "Open review", () => Navigate("review"));

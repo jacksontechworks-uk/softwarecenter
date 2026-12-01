@@ -18,6 +18,8 @@ public sealed class AppSettings
     /// <summary>Client/server is the default. Standalone must be chosen explicitly in first-run setup.</summary>
     public bool StandaloneMode { get; set; }
     public bool CheckForAppUpdates { get; set; } = true;
+    /// <summary>Dark colour scheme for the console and self-service windows.</summary>
+    public bool DarkMode { get; set; }
     public bool IncludePreReleases { get; set; }
     public string UpdateRepository { get; set; } = "jacksontechworks-uk/softwarecenter";
     public string? SkippedVersion { get; set; }

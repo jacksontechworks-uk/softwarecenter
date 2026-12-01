@@ -44,8 +44,8 @@
                     <StackPanel VerticalAlignment="Center">
                         <TextBlock Text="Join computers to this server" Style="{StaticResource H3}" />
                         <TextBlock Style="{StaticResource Muted}" Margin="0,4,0,0">
-                            <Run Text="Server address " /><Run x:Name="UrlRun" FontFamily="Consolas" Foreground="{StaticResource TextBrush}" />
-                            <Run Text="   ·   Fingerprint " /><Run x:Name="ThumbRun" FontFamily="Consolas" Foreground="{StaticResource TextBrush}" />
+                            <Run Text="Server address " /><Run x:Name="UrlRun" FontFamily="Consolas" Foreground="{DynamicResource TextBrush}" />
+                            <Run Text="   ·   Fingerprint " /><Run x:Name="ThumbRun" FontFamily="Consolas" Foreground="{DynamicResource TextBrush}" />
                         </TextBlock>
                         <TextBlock Style="{StaticResource Caption}" Margin="0,6,0,0" TextWrapping="Wrap" MaxWidth="620" HorizontalAlignment="Left"
                                    Text="On a workstation: run Software Centre, choose Managed client and enter this server's address and join key. Or push agents from Detection &amp; deploy, or use the agent MSI with SERVERURL, THUMBPRINT and JOINKEY." />
@@ -82,10 +82,10 @@
             <DockPanel Grid.Column="2">
                 <TextBlock DockPanel.Dock="Top" Text="Needs attention" Style="{StaticResource H3}" Margin="0,0,0,8" />
                 <Border Style="{StaticResource Card}" Padding="0">
-                    <ListBox x:Name="Attention" BorderThickness="0" ItemContainerStyle="{StaticResource PlainListItem}" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                    <ListBox x:Name="Attention" SelectionChanged="Attention_SelectionChanged" BorderThickness="0" ItemContainerStyle="{StaticResource PlainListItem}" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                         <ListBox.ItemTemplate>
                             <DataTemplate>
-                                <Border BorderBrush="#EEF1F5" BorderThickness="0,0,0,1" Padding="14,10">
+                                <Border BorderBrush="{DynamicResource GridLineBrush}" BorderThickness="0,0,0,1" Padding="14,10">
                                     <DockPanel>
                                         <TextBlock DockPanel.Dock="Left" Text="{Binding Glyph}" Style="{StaticResource Icon}" Foreground="{Binding Brush}" Margin="0,0,10,0" VerticalAlignment="Top" />
                                         <StackPanel>

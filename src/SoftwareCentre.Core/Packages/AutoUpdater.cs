@@ -12,7 +12,7 @@ public static class AutoUpdater
     public const string UserTaskName = @"SoftwareCentre\Update user apps";
     public const string MachineTaskName = @"SoftwareCentre\Update machine apps";
 
-    public static async Task<List<JobResult>> UpdateManagedAsync(bool machine, string origin = "Auto-update", CancellationToken ct = default)
+    public static async Task<List<JobResult>> UpdateManagedAsync(bool machine, string origin = "Auto-update", ISet<string>? skip = null, CancellationToken ct = default)
     {
         var store = machine ? ManagedPackageStore.Machine : ManagedPackageStore.User;
         var managed = store.Load();
@@ -26,7 +26,7 @@ public static class AutoUpdater
         AuditLog.Info("Auto-update", $"Checking {managed.Count} managed {(machine ? "machine" : "user")} package(s) for updates…");
         var upgrades = await PackageManager.ListUpgradesAsync(ct);
         var keys = managed.ToDictionary(m => m.Key, m => m);
-        var due = upgrades.Where(u => keys.ContainsKey(u.Key)).ToList();
+        var due = upgrades.Where(u => keys.ContainsKey(u.Key) && (skip == null || !skip.Contains(u.Key))).ToList();
         if (due.Count == 0)
         {
             AuditLog.Success("Auto-update", "All managed packages are up to date.");
