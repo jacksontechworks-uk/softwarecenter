@@ -42,9 +42,7 @@
                           ErrorControl="normal"
                           Account="LocalSystem"
                           Arguments="--agent-service"
-                          Vital="yes">
-            <ServiceConfig DelayedAutoStart="yes" OnInstall="yes" OnReinstall="yes" />
-          </ServiceInstall>
+                          Vital="yes" />
           <ServiceControl Id="AgentServiceControl" Name="SoftwareCentreAgent" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
         </Component>
 
