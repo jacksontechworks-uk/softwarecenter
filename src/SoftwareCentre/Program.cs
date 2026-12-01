@@ -18,7 +18,8 @@ namespace SoftwareCentre;
 ///   --agent-service           Agent Windows service (LocalSystem)
 ///   --server-service          Management server Windows service (LocalSystem)
 ///   --setup-service           Temporary service used by remote agent deployment
-///   --install-agent --server URL --thumbprint HEX [--token T]   Scripted agent install (elevated)
+///   --install-agent --server URL --thumbprint HEX [--token T] [--replace SC-XXXX-XXXX]   Scripted agent install (elevated)
+///   --agent-replace           Internal: agent self-update (started by the agent service)
 ///   --uninstall-agent         Remove the agent (elevated)
 ///   --update-managed [--machine]   Update software installed by Software Centre (scheduled task)
 ///   --elevated-job / --elevated-action   Internal: elevated helper processes
@@ -46,6 +47,12 @@ public static class Program
                 Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
                 new AgentService().RunAsync(cts.Token).GetAwaiter().GetResult();
                 return 0;
+            }
+
+            if (a.Has("--agent-replace"))
+            {
+                AuditLog.Initialise(AppPaths.MachineLogs, "agent");
+                return Core.Updates.AppUpdater.RunAgentReplaceAsync().GetAwaiter().GetResult();
             }
 
             if (a.Has("--elevated-job"))
@@ -78,7 +85,7 @@ public static class Program
                 var server = a.Value("--server");
                 var thumb = a.Value("--thumbprint");
                 if (string.IsNullOrWhiteSpace(server) || string.IsNullOrWhiteSpace(thumb)) { Console.WriteLine("Usage: SoftwareCentre.exe --install-agent --server https://SERVER:8531 --thumbprint <SHA256> [--token <enrolment token>]"); return 87; }
-                var r = AgentInstaller.InstallAsync(ServerCertificate.NormaliseServerUrl(server), thumb, a.Value("--token")).GetAwaiter().GetResult();
+                var r = AgentInstaller.InstallAsync(ServerCertificate.NormaliseServerUrl(server), thumb, a.Value("--token"), a.Value("--replace")).GetAwaiter().GetResult();
                 return r.Success ? 0 : 1;
             }
 

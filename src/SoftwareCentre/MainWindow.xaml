@@ -22,18 +22,42 @@
                     </Border>
                     <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
                         <TextBlock x:Name="BrandName" Foreground="White" FontWeight="SemiBold" FontSize="15" TextTrimming="CharacterEllipsis" MaxWidth="165" />
-                        <TextBlock x:Name="BrandCompany" Foreground="{StaticResource SidebarMutedBrush}" FontSize="11.5" TextTrimming="CharacterEllipsis" MaxWidth="165" />
+                        <TextBlock x:Name="BrandCompany" Foreground="{StaticResource SidebarMutedBrush}" FontSize="11.5" TextTrimming="CharacterEllipsis" MaxWidth="165" ToolTip="Set under Settings → Branding" />
                     </StackPanel>
                 </StackPanel>
 
-                <Border DockPanel.Dock="Bottom" Margin="14,8,14,16" Padding="12,10" CornerRadius="8" Background="#1F2937">
+                <!-- This PC: identity, agent status and live disk activity -->
+                <Border DockPanel.Dock="Bottom" Margin="12,8,12,14" Padding="12,10" CornerRadius="8" Background="#1F2937">
                     <StackPanel>
                         <StackPanel Orientation="Horizontal">
                             <Ellipse x:Name="ModeDot" Width="8" Height="8" Fill="#22C55E" Margin="0,0,8,0" VerticalAlignment="Center" />
                             <TextBlock x:Name="ModeText" Foreground="White" FontWeight="SemiBold" FontSize="12.5" />
                         </StackPanel>
-                        <TextBlock x:Name="ModeDetail" Foreground="{StaticResource SidebarMutedBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="16,3,0,0" />
-                        <TextBlock x:Name="DepsText" Foreground="{StaticResource SidebarMutedBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="16,6,0,0" />
+                        <TextBlock x:Name="ModeDetail" Foreground="{StaticResource SidebarMutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="16,2,0,0" />
+
+                        <Border Height="1" Background="#374151" Margin="0,9,0,8" />
+                        <TextBlock x:Name="PcHost" Foreground="White" FontWeight="SemiBold" FontSize="12" TextTrimming="CharacterEllipsis" />
+                        <TextBlock x:Name="PcOs" Foreground="{StaticResource SidebarTextBrush}" FontSize="11" TextTrimming="CharacterEllipsis" Margin="0,1,0,0" />
+                        <TextBlock x:Name="PcNet" Foreground="{StaticResource SidebarMutedBrush}" FontSize="11" FontFamily="Consolas" Margin="0,3,0,0" />
+                        <TextBlock x:Name="PcMac" Foreground="{StaticResource SidebarMutedBrush}" FontSize="11" FontFamily="Consolas" />
+                        <StackPanel Orientation="Horizontal" Margin="0,5,0,0">
+                            <Ellipse x:Name="AgentDot" Width="7" Height="7" Fill="#6B7280" Margin="0,0,6,0" VerticalAlignment="Center" />
+                            <TextBlock x:Name="AgentText" Foreground="{StaticResource SidebarTextBrush}" FontSize="11" TextTrimming="CharacterEllipsis" MaxWidth="190" />
+                        </StackPanel>
+
+                        <DockPanel Margin="0,9,0,2">
+                            <TextBlock x:Name="DiskActText" DockPanel.Dock="Right" Foreground="{StaticResource SidebarTextBrush}" FontSize="11" />
+                            <TextBlock Text="Disk activity" Foreground="{StaticResource SidebarMutedBrush}" FontSize="11" />
+                        </DockPanel>
+                        <Border Height="26" Background="#111827" CornerRadius="4" ClipToBounds="True">
+                            <Polyline x:Name="DiskSpark" Stroke="{DynamicResource AccentBrush}" StrokeThickness="1.5" StrokeLineJoin="Round" />
+                        </Border>
+                        <DockPanel Margin="0,7,0,2">
+                            <TextBlock x:Name="DiskSpaceText" DockPanel.Dock="Right" Foreground="{StaticResource SidebarTextBrush}" FontSize="11" />
+                            <TextBlock Text="System drive" Foreground="{StaticResource SidebarMutedBrush}" FontSize="11" />
+                        </DockPanel>
+                        <ProgressBar x:Name="DiskSpaceBar" Height="4" Maximum="100" Background="#374151" />
+                        <TextBlock x:Name="DepsText" Foreground="{StaticResource SidebarMutedBrush}" FontSize="10.5" TextWrapping="Wrap" Margin="0,7,0,0" />
                     </StackPanel>
                 </Border>
 
@@ -60,13 +84,25 @@
                 </StackPanel>
             </DockPanel>
 
-            <Border x:Name="Banner" Grid.Row="1" Margin="32,14,32,0" CornerRadius="8" Padding="14,10" Visibility="Collapsed" BorderThickness="1">
-                <DockPanel>
-                    <Button x:Name="BannerButton" DockPanel.Dock="Right" Visibility="Collapsed" Margin="12,0,0,0" Padding="12,5" />
-                    <TextBlock x:Name="BannerIcon" Style="{StaticResource Icon}" Margin="0,0,10,0" />
-                    <TextBlock x:Name="BannerText" TextWrapping="Wrap" VerticalAlignment="Center" />
-                </DockPanel>
-            </Border>
+            <StackPanel Grid.Row="1" Margin="32,0,32,0">
+                <Border x:Name="UpdateBanner" Margin="0,14,0,0" CornerRadius="8" Padding="14,10" Visibility="Collapsed" Background="{DynamicResource AccentSoftBrush}">
+                    <DockPanel>
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                            <Button x:Name="UpdateLater" Content="Skip this version" Style="{StaticResource GhostButton}" Margin="8,0,0,0" />
+                            <Button x:Name="UpdateNow" Content="Update now" Style="{StaticResource PrimaryButton}" Margin="8,0,0,0" Padding="12,5" />
+                        </StackPanel>
+                        <TextBlock Text="&#xE896;" Style="{StaticResource Icon}" Foreground="{DynamicResource AccentBrush}" Margin="0,0,10,0" />
+                        <TextBlock x:Name="UpdateText" TextWrapping="Wrap" VerticalAlignment="Center" />
+                    </DockPanel>
+                </Border>
+                <Border x:Name="Banner" Margin="0,14,0,0" CornerRadius="8" Padding="14,10" Visibility="Collapsed" BorderThickness="1">
+                    <DockPanel>
+                        <Button x:Name="BannerButton" DockPanel.Dock="Right" Visibility="Collapsed" Margin="12,0,0,0" Padding="12,5" />
+                        <TextBlock x:Name="BannerIcon" Style="{StaticResource Icon}" Margin="0,0,10,0" />
+                        <TextBlock x:Name="BannerText" TextWrapping="Wrap" VerticalAlignment="Center" />
+                    </DockPanel>
+                </Border>
+            </StackPanel>
 
             <ProgressBar x:Name="BusyBar" Grid.Row="2" IsIndeterminate="True" VerticalAlignment="Top" Margin="32,6,32,0" Visibility="Collapsed" />
             <ContentControl x:Name="PageHost" Grid.Row="2" Margin="32,16,32,16" Focusable="False" />

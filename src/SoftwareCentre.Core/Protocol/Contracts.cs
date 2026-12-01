@@ -8,7 +8,8 @@ namespace SoftwareCentre.Core.Protocol;
 public enum ClientStatus { PreStaged, Pending, Approved, Rejected }
 public enum SelfServiceMode { RequireApproval, InstallThenReview }
 public enum ReviewStatus { Pending, Approved, Rejected }
-public enum AgentActionType { Install, Upgrade, Uninstall, Inventory, UpdateAll, CheckIn }
+public enum AgentActionType { Install, Upgrade, Uninstall, Inventory, UpdateAll, CheckIn, UpdateAgent }
+public enum AgentUpdateMode { Manual, Scheduled, Automatic }
 public enum SelfServiceDecision { PendingReview, InstallNow, AlreadyAssigned, Rejected, NotApproved }
 
 /// <summary>A piece of software as assigned by the server.</summary>
@@ -44,17 +45,23 @@ public sealed class AgentIdentity
     public string? OsVersion { get; set; }
     public string? LoggedOnUser { get; set; }
     public string? AgentVersion { get; set; }
+    public double DiskTotalGb { get; set; }
+    public double DiskFreeGb { get; set; }
 }
 
 public sealed class RegisterRequest
 {
     public AgentIdentity Identity { get; set; } = new();
     public string? EnrolmentToken { get; set; }
+    /// <summary>Identifier of an existing computer this one replaces (new hardware).</summary>
+    public string? ReplaceCode { get; set; }
 }
 
 public sealed class RegisterResponse
 {
     public string AgentId { get; set; } = "";
+    /// <summary>Short human identifier (e.g. SC-7F3K-92QD), stable across Windows reinstalls.</summary>
+    public string Code { get; set; } = "";
     public string Token { get; set; } = "";
     public ClientStatus Status { get; set; }
     public string? Message { get; set; }
@@ -70,6 +77,15 @@ public sealed class AgentPolicy
     public string? ChocolateySource { get; set; }
     public bool InstallChocolateyIfMissing { get; set; } = true;
     public bool InstallWingetIfMissing { get; set; } = true;
+    public AgentUpdateMode AgentUpdateMode { get; set; } = AgentUpdateMode.Automatic;
+    /// <summary>Hour of day (0–23, agent local time) for scheduled agent updates.</summary>
+    public int AgentUpdateHour { get; set; } = 2;
+}
+
+public sealed class AgentUpdateInfo
+{
+    public string Version { get; set; } = "";
+    public string Sha256 { get; set; } = "";
 }
 
 public sealed class AgentAction
@@ -97,6 +113,10 @@ public sealed class CheckInResponse
     public List<AgentAction> Actions { get; set; } = new();
     public AgentPolicy Policy { get; set; } = new();
     public BrandingInfo? Branding { get; set; }
+    public string? Code { get; set; }
+    public string? PolicyPath { get; set; }
+    /// <summary>The server's agent build; agents update to it according to the update mode.</summary>
+    public AgentUpdateInfo? AgentUpdate { get; set; }
 }
 
 public sealed class BrandingInfo
@@ -172,6 +192,8 @@ public sealed class AgentStatus
     public bool Running { get; set; } = true;
     public string? ServerUrl { get; set; }
     public string? AgentId { get; set; }
+    public string? AgentCode { get; set; }
+    public string? PolicyPath { get; set; }
     public ClientStatus? Status { get; set; }
     public DateTimeOffset? LastCheckIn { get; set; }
     public DateTimeOffset? LastAttempt { get; set; }

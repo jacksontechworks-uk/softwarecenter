@@ -1,9 +1,9 @@
 <Project>
   <PropertyGroup>
     <Version Condition="'$(Version)' == ''">1.0.0</Version>
-    <Company>Sterling Tech</Company>
-    <Product>Sterling Software Centre</Product>
-    <Copyright>© Sterling Tech</Copyright>
+    <Company>Software Centre</Company>
+    <Product>Software Centre</Product>
+    <Copyright>Software Centre contributors</Copyright>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>

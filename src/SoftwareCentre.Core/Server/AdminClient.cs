@@ -70,10 +70,11 @@ public sealed class AdminClient : IDisposable
     public Task<ClientRecord?> PreStageAsync(PreStageRequest r) => Send<ClientRecord>(HttpMethod.Post, "api/admin/clients", r);
     public Task SetAssignmentsAsync(string id, AssignmentUpdate u) => Send<object>(HttpMethod.Put, $"api/admin/clients/{id}/assignments", u);
     public Task QueueActionAsync(string id, AgentAction a) => Post($"api/admin/clients/{id}/actions", a);
-    public Task<SoftwareList?> SaveListAsync(SoftwareList l) => Send<SoftwareList>(HttpMethod.Put, "api/admin/lists", l);
-    public Task DeleteListAsync(string id) => Send<object>(HttpMethod.Delete, $"api/admin/lists/{id}", null);
-    public Task<AssignmentRule?> SaveRuleAsync(AssignmentRule r) => Send<AssignmentRule>(HttpMethod.Put, "api/admin/rules", r);
-    public Task DeleteRuleAsync(string id) => Send<object>(HttpMethod.Delete, $"api/admin/rules/{id}", null);
+    public Task ApplyPoliciesAsync(PolicyTreeUpdate u) => Send<object>(HttpMethod.Put, "api/admin/policies", u);
+    public Task ReplaceClientAsync(string newId, string oldCodeOrId) => Post($"api/admin/clients/{newId}/replace", new ReplaceClientRequest { Old = oldCodeOrId });
+    public Task<Security.VulnerabilityReport> VulnerabilitiesAsync() => Get<Security.VulnerabilityReport>("api/admin/vulnerabilities");
+    public Task StartVulnerabilityScanAsync() => Post("api/admin/vulnerabilities/scan");
+    public Task SetNvdKeyAsync(string? key) => Send<object>(HttpMethod.Put, "api/admin/nvd-key", new NvdKeyRequest { ApiKey = key });
     public Task ApproveReviewAsync(string id, ApproveReviewRequest r) => Post($"api/admin/reviews/{id}/approve", r);
     public Task RejectReviewAsync(string id, RejectRequest r, bool uninstall) => Post($"api/admin/reviews/{id}/reject?uninstall={(uninstall ? "true" : "false")}", r);
     public Task SetPolicyAsync(AgentPolicy p) => Send<object>(HttpMethod.Put, "api/admin/policy", p);

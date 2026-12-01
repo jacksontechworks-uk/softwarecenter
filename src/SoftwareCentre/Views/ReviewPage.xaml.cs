@@ -71,9 +71,9 @@ public partial class ReviewPage : UserControl, IPage
 
         var form = new FormDialog(Window.GetWindow(this), "Approve software",
                 $"Approve {string.Join(", ", sel.Select(r => r.Item.DisplayName).Distinct())} for {string.Join(", ", sel.Select(r => r.Hostname).Distinct())}.", "Approve and deploy")
-            .Note("The requesting computer(s) always receive the software. You can also deploy it to other computers now, or add it to a software list so every computer that uses that list gets it.")
+            .Note("The requesting computer(s) always receive the software. You can also deploy it to other computers now, or add it to a policy or folder so every computer in it gets it.")
             .MultiCheck("clients", "Also deploy to", others.Select(c => ($"{c.Hostname}{(c.Online ? "" : "  (offline)")}", c.Id, false)))
-            .Choice("list", "Add to software list", new[] { ("Don't add to a list", "") }.Concat(s.Lists.Select(l => (l.Name, l.Id))), "")
+            .Choice("list", "Add to policy / folder", new[] { ("Don't add to a policy", "") }.Concat(s.Policies.Select(l => (ServerStore.PolicyPathOf(s.Policies, l.Id), l.Id)).OrderBy(x => x.Item1)), "")
             .Text("note", "Note (optional)");
         if (!form.ShowForm()) return;
 
@@ -82,7 +82,7 @@ public partial class ReviewPage : UserControl, IPage
         await ServerContext.RunAsync(async c =>
         {
             foreach (var r in sel)
-                await c.ApproveReviewAsync(r.Id, new ApproveReviewRequest { ClientIds = extra, AddToListId = string.IsNullOrEmpty(listId) ? null : listId, Note = form.S("note") });
+                await c.ApproveReviewAsync(r.Id, new ApproveReviewRequest { ClientIds = extra, AddToPolicyNodeId = string.IsNullOrEmpty(listId) ? null : listId, Note = form.S("note") });
         });
     }
 

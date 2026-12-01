@@ -37,6 +37,9 @@ public partial class SettingsPage : UserControl, IPage
     public async Task OnShownAsync()
     {
         RenderRole();
+        UpdateInfo.Text = $"You are running {SystemInfo.AppVersion}. Updates come from github.com/{AppSettings.Current.UpdateRepository}. Installing an update stops the Software Centre services, replaces the program, restarts the services and relaunches the app. Agents follow the server's agent update setting.";
+        AutoCheck.IsChecked = AppSettings.Current.CheckForAppUpdates;
+        PreReleases.IsChecked = AppSettings.Current.IncludePreReleases;
         var s = await DependencyBootstrapper.CheckAsync();
         WingetStatus.Text = s.WingetAvailable ? $"Installed ({s.WingetVersion})" : "Not installed";
         WingetStatus.Foreground = (Brush)FindResource(s.WingetAvailable ? "SuccessBrush" : "DangerBrush");
@@ -52,7 +55,11 @@ public partial class SettingsPage : UserControl, IPage
         var serverInstalled = ServerRoleInstaller.IsInstalled;
         var agentInstalled = AgentInstaller.IsInstalled;
 
+        var standalone = AppSettings.Current.StandaloneMode;
         EnableServerButton.Visibility = !serverInstalled && !agentInstalled ? Visibility.Visible : Visibility.Collapsed;
+        LocalAgentButton.Visibility = serverInstalled && !agentInstalled ? Visibility.Visible : Visibility.Collapsed;
+        StandaloneButton.Visibility = !serverInstalled && !agentInstalled ? Visibility.Visible : Visibility.Collapsed;
+        StandaloneButton.Content = standalone ? "Leave standalone mode" : "Use standalone mode";
         ConnectButton.Visibility = !serverInstalled ? Visibility.Visible : Visibility.Collapsed;
         ConnectButton.Content = agentInstalled ? "Connect to a different server…" : "Connect this PC to a server…";
         DisableServerButton.Visibility = serverInstalled ? Visibility.Visible : Visibility.Collapsed;
@@ -65,7 +72,8 @@ public partial class SettingsPage : UserControl, IPage
         {
             RoleBadgeText.Text = "MANAGEMENT SERVER";
             RoleBadge.SetResourceReference(Border.BackgroundProperty, "AccentSoftBrush");
-            RoleText.Text = "This PC runs the Software Centre server as a Windows service. Agents check in here, receive their software lists and send self-service requests for review.";
+            RoleText.Text = "This PC runs the Software Centre server as a Windows service. Agents check in here, receive the software of their policy and send self-service requests for review."
+                            + (agentInstalled ? " The agent is also installed here, so this server is managed too." : " You can also install the agent here so the server manages its own software.");
             var port = ServerHost.LoadConfig().Port;
             var url = $"https://{Environment.MachineName}:{port}";
             string thumb = "";
@@ -82,13 +90,16 @@ public partial class SettingsPage : UserControl, IPage
             var (url, _, _) = AgentConfig.ReadRegistry();
             RoleText.Text = "The Software Centre agent runs on this PC as a Windows service and receives software from your management server.";
             var st = ServiceControl.Query(AppPaths.AgentServiceName);
-            AgentDetailText.Text = $"Server: {url ?? "(not set)"}\nAgent service: {st}";
+            var status = ClientContext.Status;
+            AgentDetailText.Text = $"Server: {url ?? "(not set)"}\nAgent service: {st}\nIdentifier: {status?.AgentCode ?? "(waiting for the agent)"}\nPolicy: {status?.PolicyPath ?? "Unassigned"}";
         }
         else
         {
-            RoleBadgeText.Text = "STANDALONE";
+            RoleBadgeText.Text = standalone ? "STANDALONE" : "NOT SET UP";
             RoleBadge.SetResourceReference(Border.BackgroundProperty, "NeutralSoftBrush");
-            RoleText.Text = "Software Centre manages software on this PC only. Enable the server role on your management machine first, then connect clients to it.";
+            RoleText.Text = standalone
+                ? "Standalone mode: Software Centre manages software on this PC only. Client/server is the normal way to run it: set up the server on your management machine first, then connect this PC to it."
+                : "Client/server is the default. Set up the server on your management machine first, then connect this PC to it.";
         }
     }
 
@@ -97,22 +108,23 @@ public partial class SettingsPage : UserControl, IPage
     void CopyMsi_Click(object sender, RoutedEventArgs e) => Ui.CopyToClipboard(MsiCommand.Text);
     void CopyExe_Click(object sender, RoutedEventArgs e) => Ui.CopyToClipboard(ExeCommand.Text);
 
-    async void EnableServer_Click(object sender, RoutedEventArgs e)
-    {
-        var form = new FormDialog(Window.GetWindow(this), "Enable server role",
-                "Installs the Software Centre server as a Windows service on this PC, generates its HTTPS certificate and opens the firewall port for domain/private networks.", "Enable")
-            .Text("port", "Port", AppPaths.DefaultServerPort.ToString(), "Agents connect to https://" + Environment.MachineName + ":<port>", required: true)
-            .Validate(f => int.TryParse(f.S("port"), out var p) && p is > 0 and < 65536 ? null : "Enter a valid TCP port.");
-        if (!form.ShowForm()) return;
+    async void EnableServer_Click(object sender, RoutedEventArgs e) => await RoleSetup.EnableServerAsync(Window.GetWindow(this));
 
-        var ok = await MainWindow.Current!.Busy(() => ElevatedActions.InvokeAsync("enable-server", "--port", form.S("port")));
-        if (!ok)
+    async void LocalAgent_Click(object sender, RoutedEventArgs e)
+    {
+        if (!Ui.Confirm("Install agent on this server", "Install the agent on this computer so the server manages its own software too? It is approved automatically and appears under Computers.", "Install agent")) return;
+        if (await MainWindow.Current!.Busy(() => ElevatedActions.InvokeAsync("install-local-agent")))
         {
-            Ui.Error("Server role not enabled", "See the Activity log for details.");
-            return;
+            try { Process.Start(new ProcessStartInfo(AppPaths.InstalledExe, "--tray") { UseShellExecute = false }); } catch { }
+            Ui.Info("Agent installed", "This server is now also a managed computer. Place it in a policy on the Policies page.");
         }
-        Ui.Info("Server role enabled", "The management server is running. Software Centre will now restart as administrator in server mode.");
-        Restart(elevated: true);
+        RenderRole();
+    }
+
+    void Standalone_Click(object sender, RoutedEventArgs e)
+    {
+        if (AppSettings.Current.StandaloneMode) RoleSetup.LeaveStandalone();
+        else RoleSetup.UseStandalone();
     }
 
     async void DisableServer_Click(object sender, RoutedEventArgs e)
@@ -121,48 +133,7 @@ public partial class SettingsPage : UserControl, IPage
         if (await MainWindow.Current!.Busy(() => ElevatedActions.InvokeAsync("disable-server"))) Restart(false);
     }
 
-    async void Connect_Click(object sender, RoutedEventArgs e)
-    {
-        var form = new FormDialog(Window.GetWindow(this), "Connect this PC to a server",
-                "Installs the Software Centre agent as a Windows service on this PC. The server must already be running (Enable server role on your management machine first).", "Next")
-            .Text("server", "Server address", AppSettings.Current.LastServerUrl ?? "", "Host name or https://host:port of the management server.", required: true);
-        if (!form.ShowForm()) return;
-
-        string url;
-        try { url = ServerCertificate.NormaliseServerUrl(form.S("server")); }
-        catch { Ui.Error("Invalid address", "Enter a host name such as MGMT-SRV01 or https://mgmt-srv01:8531."); return; }
-
-        string? observed = null;
-        ServerInfo? info = null;
-        try
-        {
-            using var http = ServerCertificate.CreatePinnedClient(url, null, tp => observed = tp, TimeSpan.FromSeconds(15));
-            info = await MainWindow.Current!.Busy(() => http.GetFromJsonAsync<ServerInfo>("api/info", Json.Options));
-        }
-        catch (Exception ex)
-        {
-            Ui.Error("Server not reachable", $"Could not contact {url}.\n\n{ex.Message}\n\nCheck the server role is enabled, the service is running and TCP {new Uri(url).Port} is allowed through the server's firewall.");
-            return;
-        }
-        if (info == null || observed == null) { Ui.Error("Unexpected response", "That address did not respond like a Software Centre server."); return; }
-
-        if (!Ui.Confirm("Confirm server identity",
-                $"Server: {info.ServerName} ({info.ProductName} {info.Version})\n\nCertificate fingerprint:\n{ServerCertificate.Format(observed)}\n\n" +
-                "Check this matches the fingerprint shown on the server under Settings → This computer's role. The agent will only ever trust this certificate.",
-                "Trust and install agent")) return;
-
-        AppSettings.Current.LastServerUrl = url;
-        AppSettings.Current.Save();
-        var ok = await MainWindow.Current!.Busy(() => ElevatedActions.InvokeAsync("install-agent", "--server", url, "--thumbprint", observed));
-        if (!ok)
-        {
-            Ui.Error("Agent not installed", "See the Activity log for details.");
-            return;
-        }
-        Ui.Info("Agent installed", "The agent is running and has reported to the server. An administrator must approve this PC under Clients on the server.\n\nSoftware Centre will now restart in managed-client mode, and the agent icon will appear in the system tray.");
-        try { Process.Start(new ProcessStartInfo(AppPaths.InstalledExe, "--tray") { UseShellExecute = false }); } catch { }
-        Restart(false);
-    }
+    async void Connect_Click(object sender, RoutedEventArgs e) => await RoleSetup.ConnectToServerAsync(Window.GetWindow(this));
 
     async void RemoveAgent_Click(object sender, RoutedEventArgs e)
     {
@@ -277,15 +248,29 @@ public partial class SettingsPage : UserControl, IPage
         var ok = await MainWindow.Current!.Busy(() => ElevatedActions.InvokeAsync("save-branding", args.ToArray()));
         try { File.Delete(tmp); } catch { }
         if (!ok) return;
-        Branding.Reload();
-        Ui.Info("Branding saved", "Restart Software Centre to see the new branding everywhere." + (_mode == AppMode.Server ? " Managed clients pick it up at their next check-in." : ""));
+        MainWindow.Current?.RefreshBranding();
         LoadBranding();
+        Ui.Info("Branding saved", "The new name, company, colour and logo are applied." + (_mode == AppMode.Server ? " Managed computers pick them up at their next check-in." : ""));
     }
 
     async void ResetBranding_Click(object sender, RoutedEventArgs e)
     {
         if (!Ui.Confirm("Reset branding", "Remove custom branding saved on this PC?", "Reset")) return;
-        if (await ElevatedActions.InvokeAsync("reset-branding")) { Branding.Reload(); LoadBranding(); }
+        if (await ElevatedActions.InvokeAsync("reset-branding")) { MainWindow.Current?.RefreshBranding(); LoadBranding(); }
+    }
+
+    async void CheckUpdates_Click(object sender, RoutedEventArgs e)
+    {
+        SaveUpdates_Click(sender, e);
+        var found = await MainWindow.Current!.Busy(() => MainWindow.Current!.CheckForUpdateNowAsync());
+        if (!found) Ui.Info("Up to date", $"You are running the latest version ({SystemInfo.AppVersion}).");
+    }
+
+    void SaveUpdates_Click(object sender, RoutedEventArgs e)
+    {
+        AppSettings.Current.CheckForAppUpdates = AutoCheck.IsChecked == true;
+        AppSettings.Current.IncludePreReleases = PreReleases.IsChecked == true;
+        AppSettings.Current.Save();
     }
 
     static string Fallback(string s, string d) => string.IsNullOrWhiteSpace(s) ? d : s.Trim();

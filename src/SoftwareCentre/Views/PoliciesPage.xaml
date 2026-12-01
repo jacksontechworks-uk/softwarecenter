@@ -1,0 +1,155 @@
+<UserControl x:Class="SoftwareCentre.Views.PoliciesPage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:SoftwareCentre"
+             xmlns:v="clr-namespace:SoftwareCentre.Views">
+    <UserControl.Resources>
+        <local:ToneBrushConverter x:Key="Tone" />
+    </UserControl.Resources>
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="430" />
+            <ColumnDefinition Width="16" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+
+        <!-- Toolbar -->
+        <DockPanel Grid.ColumnSpan="3" Margin="0,0,0,12">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <Border x:Name="PendingBadge" Style="{StaticResource Badge}" Background="{StaticResource WarningSoftBrush}" Margin="0,0,10,0" Visibility="Collapsed">
+                    <TextBlock x:Name="PendingText" FontSize="12" Foreground="{StaticResource WarningBrush}" FontWeight="SemiBold" />
+                </Border>
+                <Button x:Name="DiscardButton" Content="Discard" Click="Discard_Click" IsEnabled="False" />
+                <Button x:Name="ApplyButton" Content="Apply changes" Style="{StaticResource PrimaryButton}" Click="Apply_Click" Margin="8,0,0,0" IsEnabled="False" />
+            </StackPanel>
+            <StackPanel Orientation="Horizontal">
+                <Button Content="+  New policy" Style="{StaticResource PrimaryButton}" Click="NewPolicy_Click" />
+                <Button x:Name="NewFolderButton" Content="+  New folder" Click="NewFolder_Click" Margin="8,0,0,0" />
+                <Button x:Name="DeleteButton" Content="Delete" Style="{StaticResource DangerButton}" Click="Delete_Click" Margin="8,0,0,0" />
+            </StackPanel>
+        </DockPanel>
+
+        <!-- Tree -->
+        <Border Grid.Row="1" Style="{StaticResource Card}" Padding="0">
+            <DockPanel>
+                <TextBlock DockPanel.Dock="Bottom" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="14,8,14,10"
+                           Text="Drag computers onto any policy or folder (or back to Unassigned). Drag folders to move them. Changes are staged until you click Apply changes." />
+                <TreeView x:Name="Tree" BorderThickness="0" Padding="6" AllowDrop="True"
+                          PreviewMouseLeftButtonDown="Tree_PreviewMouseLeftButtonDown" PreviewMouseMove="Tree_PreviewMouseMove"
+                          DragOver="Tree_DragOver" Drop="Tree_Drop" DragLeave="Tree_DragLeave"
+                          SelectedItemChanged="Tree_SelectedItemChanged">
+                    <TreeView.ItemContainerStyle>
+                        <Style TargetType="TreeViewItem">
+                            <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}" />
+                            <Setter Property="IsSelected" Value="{Binding IsSelected, Mode=TwoWay}" />
+                            <Setter Property="Padding" Value="2,3" />
+                        </Style>
+                    </TreeView.ItemContainerStyle>
+                    <TreeView.Resources>
+                        <HierarchicalDataTemplate DataType="{x:Type v:TreeNodeVm}" ItemsSource="{Binding Children}">
+                            <Border x:Name="row" CornerRadius="5" Padding="6,3" Background="Transparent">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="{Binding Glyph}" Style="{StaticResource Icon}" FontSize="14" Foreground="{Binding GlyphTone, Converter={StaticResource Tone}}" Margin="0,0,8,0" />
+                                    <Ellipse Width="7" Height="7" Margin="0,0,7,0" VerticalAlignment="Center" Fill="{Binding StatusTone, Converter={StaticResource Tone}}"
+                                             Visibility="{Binding IsComputer, Converter={StaticResource BoolToVis}}" />
+                                    <TextBlock Text="{Binding Name}" VerticalAlignment="Center" FontWeight="{Binding Weight}" />
+                                    <TextBlock Text="{Binding Detail}" Style="{StaticResource Caption}" VerticalAlignment="Center" Margin="8,0,0,0" />
+                                </StackPanel>
+                            </Border>
+                            <HierarchicalDataTemplate.Triggers>
+                                <DataTrigger Binding="{Binding IsDropTarget}" Value="True">
+                                    <Setter TargetName="row" Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+                                </DataTrigger>
+                            </HierarchicalDataTemplate.Triggers>
+                        </HierarchicalDataTemplate>
+                    </TreeView.Resources>
+                </TreeView>
+            </DockPanel>
+        </Border>
+
+        <!-- Editor -->
+        <Border Grid.Row="1" Grid.Column="2" Style="{StaticResource Card}">
+            <Grid>
+                <StackPanel x:Name="EmptyPanel" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="440">
+                    <TextBlock Text="&#xE8B7;" Style="{StaticResource Icon}" FontSize="40" Foreground="{DynamicResource AccentBrush}" HorizontalAlignment="Center" />
+                    <TextBlock Text="Policies" Style="{StaticResource H2}" HorizontalAlignment="Center" Margin="0,12,0,6" />
+                    <TextBlock Style="{StaticResource Muted}" TextAlignment="Center"
+                               Text="A policy (for example &quot;Classroom 4&quot;) holds the software for every computer in it. Add folders (for example &quot;Student PCs&quot; and &quot;Teacher&quot;) with their own software, inheriting the policy's software or not. Select an item to edit it." />
+                </StackPanel>
+
+                <!-- Policy / folder editor -->
+                <DockPanel x:Name="NodePanel" Visibility="Collapsed">
+                    <StackPanel DockPanel.Dock="Top">
+                        <DockPanel>
+                            <Border x:Name="KindBadge" DockPanel.Dock="Right" Style="{StaticResource Badge}" Background="{DynamicResource AccentSoftBrush}">
+                                <TextBlock x:Name="KindText" FontSize="11" FontWeight="SemiBold" />
+                            </Border>
+                            <TextBlock x:Name="PathText" Style="{StaticResource Caption}" VerticalAlignment="Center" />
+                        </DockPanel>
+                        <TextBlock Text="Name" FontWeight="SemiBold" Margin="0,10,0,5" />
+                        <TextBox x:Name="NameBox" TextChanged="NameBox_TextChanged" />
+                        <TextBlock Text="Description" FontWeight="SemiBold" Margin="0,10,0,5" />
+                        <TextBox x:Name="DescBox" TextChanged="DescBox_TextChanged" />
+                        <CheckBox x:Name="InheritBox" Margin="0,12,0,0" Click="InheritBox_Click" />
+                        <DockPanel Margin="0,16,0,8">
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                <Button Content="Add software…" Click="AddSoftware_Click" />
+                                <Button Content="Remove" Click="RemoveSoftware_Click" Margin="8,0,0,0" />
+                            </StackPanel>
+                            <TextBlock x:Name="OwnHeader" Style="{StaticResource H3}" VerticalAlignment="Center" />
+                        </DockPanel>
+                    </StackPanel>
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="2*" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+                        <DataGrid x:Name="OwnItems" IsReadOnly="False" CellEditEnding="OwnItems_CellEditEnding">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Software" Binding="{Binding Name}" Width="2*" />
+                                <DataGridTextColumn Header="Package Id" Binding="{Binding Id}" Width="2*" IsReadOnly="True" />
+                                <DataGridTextColumn Header="Source" Binding="{Binding SourceLabel, Mode=OneWay}" Width="70" IsReadOnly="True" />
+                                <DataGridTextColumn Header="Pinned version" Binding="{Binding Version}" Width="*" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+                        <TextBlock x:Name="InheritedHeader" Grid.Row="1" Text="Inherited software" Style="{StaticResource H3}" Margin="0,14,0,6" />
+                        <DataGrid x:Name="InheritedItems" Grid.Row="2" RowHeight="30">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Software" Binding="{Binding Name}" Width="2*" Foreground="{StaticResource TextSecondaryBrush}" />
+                                <DataGridTextColumn Header="Source" Binding="{Binding Source}" Width="70" Foreground="{StaticResource TextSecondaryBrush}" />
+                                <DataGridTextColumn Header="From" Binding="{Binding From}" Width="1.5*" Foreground="{StaticResource TextSecondaryBrush}" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+                        <DockPanel Grid.Row="3" Margin="0,14,0,6">
+                            <Button DockPanel.Dock="Right" Content="Move selected to…" Click="MoveComputers_Click" />
+                            <TextBlock x:Name="ComputersHeader" Style="{StaticResource H3}" VerticalAlignment="Center" />
+                        </DockPanel>
+                        <ListBox x:Name="ComputersHere" Grid.Row="4" SelectionMode="Extended" BorderBrush="{StaticResource LineBrush}" DisplayMemberPath="Label" />
+                    </Grid>
+                </DockPanel>
+
+                <!-- Computer details -->
+                <StackPanel x:Name="ComputerPanel" Visibility="Collapsed">
+                    <TextBlock x:Name="CompName" Style="{StaticResource H2}" />
+                    <TextBlock x:Name="CompInfo" Style="{StaticResource Muted}" LineHeight="20" />
+                    <Button Content="Move to…" HorizontalAlignment="Left" Margin="0,12,0,0" Click="MoveThisComputer_Click" />
+                    <TextBlock Text="Software this computer receives" Style="{StaticResource H3}" Margin="0,18,0,6" />
+                    <DataGrid x:Name="CompSoftware" MaxHeight="420" RowHeight="30">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="Software" Binding="{Binding Name}" Width="2*" />
+                            <DataGridTextColumn Header="Source" Binding="{Binding Source}" Width="70" />
+                            <DataGridTextColumn Header="From" Binding="{Binding From}" Width="1.5*" />
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </StackPanel>
+            </Grid>
+        </Border>
+    </Grid>
+</UserControl>

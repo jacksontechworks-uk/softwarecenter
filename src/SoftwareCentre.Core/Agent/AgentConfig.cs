@@ -16,6 +16,8 @@ public sealed class AgentConfig
     public string? EnrolmentToken { get; set; }
     public string? AgentId { get; set; }
     public string? Token { get; set; }
+    public string? Code { get; set; }
+    public string? ReplaceCode { get; set; }
 
     static string FilePath => Path.Combine(AppPaths.AgentData, "agent.json");
 
@@ -26,6 +28,8 @@ public sealed class AgentConfig
     {
         var cfg = Json.ReadFile<AgentConfig>(FilePath) ?? new AgentConfig();
         var (url, thumb, enrol) = ReadRegistry();
+        var replace = ReadRegistryValue("ReplaceCode");
+        if (!string.IsNullOrWhiteSpace(replace) && !cfg.IsRegistered) cfg.ReplaceCode = replace;
         if (!string.IsNullOrWhiteSpace(url))
         {
             var normalised = ServerCertificate.NormaliseServerUrl(url);
@@ -59,9 +63,21 @@ public sealed class AgentConfig
         catch { return (null, null, null); }
     }
 
-    public static void WriteRegistry(string serverUrl, string thumbprint, string? enrolmentToken)
+    static string? ReadRegistryValue(string name)
+    {
+        try
+        {
+            using var k = Registry.LocalMachine.OpenSubKey(AppPaths.AgentRegistryKey);
+            return k?.GetValue(name) as string;
+        }
+        catch { return null; }
+    }
+
+    public static void WriteRegistry(string serverUrl, string thumbprint, string? enrolmentToken, string? replaceCode = null)
     {
         using var k = Registry.LocalMachine.CreateSubKey(AppPaths.AgentRegistryKey);
+        if (string.IsNullOrWhiteSpace(replaceCode)) k.DeleteValue("ReplaceCode", false);
+        else k.SetValue("ReplaceCode", replaceCode.Trim().ToUpperInvariant());
         k.SetValue("ServerUrl", serverUrl);
         k.SetValue("Thumbprint", ServerCertificate.Normalise(thumbprint));
         if (string.IsNullOrWhiteSpace(enrolmentToken)) k.DeleteValue("EnrolmentToken", false);
@@ -75,6 +91,7 @@ public sealed class AgentConfig
         {
             using var k = Registry.LocalMachine.OpenSubKey(AppPaths.AgentRegistryKey, true);
             k?.DeleteValue("EnrolmentToken", false);
+            k?.DeleteValue("ReplaceCode", false);
         }
         catch { }
     }

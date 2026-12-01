@@ -11,13 +11,15 @@ One self-contained <code>SoftwareCentre.exe</code>, with no installer and no .NE
 ---
 
 > [!IMPORTANT]
-> **Client/server setup order: server first, then clients.**
-> 1. On your management machine, run `SoftwareCentre.exe`, then go to **Settings → Enable server role**. The server is installed as the *SoftwareCentreServer* Windows service.
+> **Client/server is the default. Set up the server first, then the clients.**
+> 1. On your management machine, run `SoftwareCentre.exe`. The first-run screen asks how the computer will be used. Choose **Management server**: the server is installed as the *SoftwareCentreServer* Windows service. Optionally, the agent is installed on the same machine so the server manages itself too.
 > 2. On each client, do one of the following:
->    * run `SoftwareCentre.exe` and choose **Settings → Connect this PC to a server**. This installs the *SoftwareCentreAgent* service from the app.
->    * push the agent from the server's **Detection & deploy** page. You'll be asked for admin credentials.
->    * deploy `SoftwareCentre-Agent.msi` with your own tooling (GPO, Intune, RMM).
-> 3. The agent reports in to the server and waits on the server's **Clients** page for approval. Once you approve it, the PC is managed.
+>    * run `SoftwareCentre.exe` and choose **Managed client** (or **Settings → Connect this PC to a server**)
+>    * push the agent from the server's **Detection & deploy** page
+>    * deploy `SoftwareCentre-Agent.msi` with your own tooling
+> 3. New agents appear on the server under **Computers** and in **Policies → Unassigned**. Approve them and drag them into a policy.
+>
+> **Standalone** (a single PC with no server) must be chosen explicitly on the first-run screen.
 
 ## Download
 
@@ -25,37 +27,54 @@ Get the latest release from **[Releases](https://github.com/jacksontechworks-uk/
 
 | File | Use |
 |---|---|
-| `SoftwareCentre.exe` | The application. Standalone UI, server console, client UI, agent, tray and services are all in this one exe. |
-| `SoftwareCentre-Agent.msi` | Agent only, for single-machine or third-party installs (`SERVERURL`, `THUMBPRINT` properties). |
+| `SoftwareCentre.exe` | The application. UI, server, agent, tray and services are all in this one exe. |
+| `SoftwareCentre-Agent.msi` | Agent only, for single-machine or third-party installs (`SERVERURL`, `THUMBPRINT`, optional `ENROLMENTTOKEN`, `REPLACEID`). |
 | `SoftwareCentre-x.y.z-win-x64.zip` | Both of the above plus `branding.sample.json` and this README. |
 
 Requires Windows 10 1809+, Windows 11, or Windows Server 2019+ (x64).
 
 ## Features
 
-**Standalone**
-- Search **winget** (primary) and **Chocolatey** (secondary) together. Install **for the current user** or **for all users as a system administrator** (UAC, one prompt per batch).
-- If winget or Chocolatey is missing, Software Centre detects it and installs it.
-- Software installed by Software Centre is tracked and **kept up to date by Software Centre**, either on demand or with daily scheduled tasks (user and/or SYSTEM). You can also adopt existing software ("Keep up to date").
-- **Live audit log** of every search, install, update, elevation and role change. It's persisted for 60 days and exportable to CSV. Installer output streams in as it happens.
+**Policies (server)**
+- Policies work like Syncro policies. A **policy** is a top-level group with any name (e.g. *Classroom 4*, *Finance*, *Head Office*) and its own software list.
+- **Folders** sit inside a policy or another folder (e.g. *Student PCs*, *Teacher*). Each has its own software and can **inherit** its parent's software or not.
+- **Drag and drop** computers anywhere in the tree (policy, folder or Unassigned), and drag folders between policies.
+- Changes are staged until you click **Apply changes**. Agents then install their new software at their next check-in.
+- Approved self-service requests can be added to a policy or folder, or to individual computers.
 
-**Client / server**
-- **Server role** runs as a Windows service with an HTTPS API and an auto-generated certificate. Agents pin its SHA-256 fingerprint, so no PKI is needed.
-- **Agent** runs as a Windows service (LocalSystem) and adds a **system-tray icon** for each logged-in user.
-- New agents **register and wait for approval**, then become managed clients.
-- **Software lists** are assigned by **rules** matching **hostname** (wildcards), **MAC address**, **domain** or all clients, or assigned directly to a client. You can **pre-stage** clients by hostname/MAC before the agent is installed.
-- Agents check in on an interval, install anything assigned that's missing, keep managed software updated and report results and inventory.
-- **Reachability**: agents that stop checking in are flagged as *Unreachable* on the dashboard, in a banner and on the Clients page.
-- **Self-service + Review**: users open Software Centre from the tray and request software, and requests appear on the server's **Review** page. Approve one to deploy it to that PC, to other PCs, or to a software list. A policy setting decides whether installs wait for approval (default) or go ahead immediately and are reviewed afterwards.
-- **Detection & deploy**: scan subnets/ranges (ping + SMB + ARP for MAC) or query **Active Directory**, then push the agent with administrator credentials (domain or local). Credentials are used once and never stored. You can optionally auto-approve with a one-day enrolment token.
-- **Branding** (name, company, accent colour, logo) is set in Settings or shipped as `branding.json` + `logo.png` next to the exe. A server pushes its branding to every managed client.
+**Agents & identifiers**
+- The agent runs as a Windows service (LocalSystem), with a **tray icon** for each logged-in user.
+- Every agent gets its own **identifier** (e.g. `SC-7F3K-92QD`), shown on the server, in the client app and in the tray.
+- Agents report their **hostname and MAC addresses**. When Windows is **re-installed**, the agent is recognised by MAC, keeps its identifier and approval, and its policy's software is installed again automatically.
+- **Replacement hardware**: if the old MAC is no longer on the network, enter the old computer's identifier, either when connecting the new PC (or with the MSI's `REPLACEID`) or on the server via **Computers → Actions → This computer replaces an old one**. The new PC takes over the old one's policy and software.
+- **Pre-stage** computers by hostname/MAC before their agent is installed.
+- Agents that stop checking in are flagged as *Unreachable*.
+
+**Software**
+- Search **winget** (primary) and **Chocolatey** (secondary). Install **for the current user** or **for all users as administrator**. Missing package managers are installed automatically.
+- Software installed by Software Centre is **kept up to date by Software Centre**: by the agent on managed PCs, or by scheduled tasks in standalone mode.
+- **Self-service + Review**: users request software from the tray app, and the server reviews it before it's deployed (or a policy setting lets it install immediately and be reviewed afterwards).
+
+**Vulnerabilities (CVE detection)**
+- Installed software versions are matched against the **NIST National Vulnerability Database**. The scan runs on the server for every managed computer, daily and on demand. In standalone mode it scans the local computer.
+- Results show CVSS severity, CVE details, and whether a CVE is **actively exploited** (CISA KEV catalogue). You can queue updates for the affected computers in one click.
+- Matching is best-effort: common software uses a curated product map, and anything else is derived from the winget Id (flagged as such). An optional free NVD API key speeds up scanning.
+
+**Interface**
+- A **This PC** panel shows the OS, hostname, IP, MAC, agent status/identifier, a live **disk activity** graph and system-drive usage.
+- A **live audit log** records every action. It's persisted for 60 days, includes the server, agent and update logs, and is exportable to CSV.
+- **Branding**: the product name, company name (shown under the product name, top left), accent colour and logo all apply immediately. The server pushes them to every managed computer.
+
+**Updates**
+- **Application**: on start, Software Centre checks this repository's GitHub releases. When an update is available it downloads it, verifies its SHA-256, stops the Software Centre services, replaces the program, restarts the services and relaunches.
+- **Agents** update to the server's version **automatically**, **on a schedule** (a chosen hour) or **manually** (Computers → Actions → Update agent now), set under **Agent settings**.
 
 ## Command line
 
 ```text
 SoftwareCentre.exe                         UI (mode detected: standalone / server console / managed client)
 SoftwareCentre.exe --client                UI in managed-client mode (what the tray opens)
-SoftwareCentre.exe --install-agent --server https://SRV:8531 --thumbprint <SHA256> [--token <enrolment token>]
+SoftwareCentre.exe --install-agent --server https://SRV:8531 --thumbprint <SHA256> [--token <enrolment token>] [--replace SC-XXXX-XXXX]
 SoftwareCentre.exe --uninstall-agent
 SoftwareCentre.exe --update-managed [--machine]     update everything Software Centre installed
 SoftwareCentre.exe --agent-console         run the agent in a console window for troubleshooting
@@ -77,6 +96,8 @@ The server's URL and fingerprint, and ready-to-copy commands, are on the server 
 | Agent → server | HTTPS. Agents only trust the pinned certificate fingerprint. Each agent gets its own token, which the server stores as a SHA-256 hash. |
 | Console → server | Local HTTPS with an admin key in `%ProgramData%\SoftwareCentre\Server` (SYSTEM + Administrators only). |
 | UI ↔ agent | Local named pipe, accessible to authenticated local users and denied over the network. |
+| Updates | App updates are downloaded from GitHub releases and checked against `SHA256SUMS.txt`. Agents download the server's own binary over the pinned HTTPS connection and check its SHA-256. |
+| CVE lookups | The server (or a standalone PC) queries `services.nvd.nist.gov` and the CISA KEV feed. Results are cached for 24 h. |
 | Remote deploy | Needs `ADMIN$` (File & Printer Sharing) and remote Service Control Manager access. For local accounts on workgroup PCs, UAC remote restrictions apply (use the built-in Administrator or `LocalAccountTokenFilterPolicy`). |
 
 Data locations: `%ProgramData%\SoftwareCentre` (machine: server state, agent config, logs, managed list) and `%LocalAppData%\SoftwareCentre` (per-user settings, audit log, managed list). Services run from `%ProgramFiles%\SoftwareCentre\SoftwareCentre.exe`, which the app copies there itself.

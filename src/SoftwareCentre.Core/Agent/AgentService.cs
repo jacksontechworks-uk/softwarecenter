@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using SoftwareCentre.Core.Packages;
 using SoftwareCentre.Core.Protocol;
 using SoftwareCentre.Core.Server;
+using SoftwareCentre.Core.Updates;
 using SoftwareCentre.Core.Util;
 
 namespace SoftwareCentre.Core.Agent;
@@ -90,16 +91,25 @@ public sealed class AgentService
         return _http;
     }
 
-    static AgentIdentity Identity() => new()
+    bool _updateRequested;
+    bool _updating;
+
+    static AgentIdentity Identity()
     {
+        var (total, free) = SystemInfo.SystemDrive();
+        return new AgentIdentity
+        {
+            DiskTotalGb = total,
+            DiskFreeGb = free,
         Hostname = SystemInfo.Hostname,
         Domain = SystemInfo.Domain,
         Macs = SystemInfo.MacAddresses(),
         IpAddresses = SystemInfo.IPv4Addresses(),
         OsVersion = SystemInfo.OsDescription,
         LoggedOnUser = SystemInfo.ConsoleUser(),
-        AgentVersion = SystemInfo.AppVersion,
-    };
+            AgentVersion = SystemInfo.AppVersion,
+        };
+    }
 
     async Task CheckInAsync(CancellationToken ct)
     {
@@ -114,15 +124,17 @@ public sealed class AgentService
 
         if (!_cfg.IsRegistered)
         {
-            var reg = await Http().PostAsJsonAsync("api/agent/register", new RegisterRequest { Identity = Identity(), EnrolmentToken = _cfg.EnrolmentToken }, Json.Options, ct);
+            var reg = await Http().PostAsJsonAsync("api/agent/register", new RegisterRequest { Identity = Identity(), EnrolmentToken = _cfg.EnrolmentToken, ReplaceCode = _cfg.ReplaceCode }, Json.Options, ct);
             reg.EnsureSuccessStatusCode();
             var rr = (await reg.Content.ReadFromJsonAsync<RegisterResponse>(Json.Options, ct))!;
             _cfg.AgentId = rr.AgentId;
             _cfg.Token = rr.Token;
+            _cfg.Code = rr.Code;
             _cfg.EnrolmentToken = null;
+            _cfg.ReplaceCode = null;
             _cfg.Save();
             AgentConfig.ClearRegistryEnrolmentToken();
-            AuditLog.Success("Agent", $"Registered with {_cfg.ServerUrl}. Status: {rr.Status}.");
+            AuditLog.Success("Agent", $"Registered with {_cfg.ServerUrl} as {rr.Code}. Status: {rr.Status}.");
         }
 
         var managed = ManagedPackageStore.Machine.Load().Select(m => new SoftwareItem { Source = m.Source, Id = m.Id, Name = m.Name, Scope = m.Scope, Version = m.Version }).ToList();
@@ -158,6 +170,9 @@ public sealed class AgentService
         _last = ci;
         _status.Status = ci.Status;
         _status.AgentId = _cfg.AgentId;
+        _status.AgentCode = ci.Code ?? _cfg.Code;
+        _status.PolicyPath = ci.PolicyPath;
+        if (ci.Code != null && ci.Code != _cfg.Code) { _cfg.Code = ci.Code; _cfg.Save(); }
         _status.LastCheckIn = DateTimeOffset.Now;
         _status.ServerReachable = true;
         _status.LastError = null;
@@ -170,9 +185,57 @@ public sealed class AgentService
 
         if (ci.Status == ClientStatus.Approved)
         {
-            foreach (var a in ci.Actions) _queue.Enqueue(a);
+            foreach (var a in ci.Actions)
+            {
+                if (a.Type == AgentActionType.UpdateAgent) _updateRequested = true;
+                else _queue.Enqueue(a);
+            }
             await FlushResultsAsync(ct);
             _workSignal.Release();
+            await MaybeSelfUpdateAsync(ci, ct);
+        }
+    }
+
+    /// <summary>Updates the agent to the server's build according to the update mode (manual / scheduled / automatic).</summary>
+    async Task MaybeSelfUpdateAsync(CheckInResponse ci, CancellationToken ct)
+    {
+        var upd = ci.AgentUpdate;
+        if (upd == null || _updating || _status.Busy || !SemVer.IsNewer(upd.Version, SystemInfo.AppVersion)) return;
+        if (!AppPaths.IsRunningFromInstallDirectory) return;
+        var due = ci.Policy.AgentUpdateMode switch
+        {
+            AgentUpdateMode.Automatic => true,
+            AgentUpdateMode.Scheduled => DateTime.Now.Hour == ci.Policy.AgentUpdateHour || _updateRequested,
+            _ => _updateRequested,
+        };
+        if (!due) return;
+
+        _updating = true;
+        try
+        {
+            AuditLog.Info("Agent update", $"Downloading agent {upd.Version} from the server…");
+            var dir = Path.Combine(AppPaths.AgentData, "update");
+            Directory.CreateDirectory(dir);
+            var file = Path.Combine(dir, AppPaths.ExeName);
+            var bytes = await Http().GetByteArrayAsync("api/agent/binary", ct);
+            await File.WriteAllBytesAsync(file, bytes, ct);
+            if (!string.Equals(AppUpdater.Sha256(file), upd.Sha256, StringComparison.OrdinalIgnoreCase))
+            {
+                File.Delete(file);
+                AuditLog.Error("Agent update", "The downloaded agent failed its checksum and was discarded.");
+                return;
+            }
+            AuditLog.Info("Agent update", $"Installing agent {upd.Version}; the service will restart.");
+            AppUpdater.StartDetached(file, "--agent-replace");
+            _updateRequested = false;
+        }
+        catch (Exception ex)
+        {
+            AuditLog.Error("Agent update", $"Agent update failed: {ex.Message}");
+        }
+        finally
+        {
+            _updating = false;
         }
     }
 

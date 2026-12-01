@@ -16,6 +16,9 @@ public sealed class ClientRow
     public ClientRecord R => View.Record;
     public string Id => R.Id;
     public string Hostname => R.Hostname;
+    public string Code => R.Code;
+    public string PolicyPath => View.PolicyPath;
+    public string Disk => R.DiskTotalGb > 0 ? $"{R.DiskFreeGb:0} GB" : "—";
     public string StatusText => View.StatusText;
     public string Tone => R.Status switch
     {
@@ -36,8 +39,8 @@ public partial class ClientsPage : UserControl, IPage
     readonly ObservableCollection<ClientRow> _rows = new();
     readonly ICollectionView _view;
 
-    public string Title => "Clients";
-    public string Subtitle => "Approve new agents, see who is online, and assign software by list or individually.";
+    public string Title => "Computers";
+    public string Subtitle => "Every agent has its own identifier. Approve new agents, see who is online, and place computers into policies.";
 
     public ClientsPage()
     {
@@ -113,19 +116,18 @@ public partial class ClientsPage : UserControl, IPage
         NoSelection.Visibility = Visibility.Collapsed;
         DHost.Text = r.Hostname;
         DSummary.Text =
-            $"{c.StatusText}{(r.Busy ? " · installing" : "")}\n" +
+            $"Identifier {r.Code} · {c.StatusText}{(r.Busy ? " · installing" : "")}\n" +
             $"{r.OsVersion}\n" +
             $"Domain: {(string.IsNullOrEmpty(r.Domain) ? "workgroup" : r.Domain)}\n" +
             $"IP: {string.Join(", ", r.IpAddresses)}\n" +
             $"MAC: {string.Join(", ", r.Macs)}\n" +
             $"User: {r.LoggedOnUser ?? "—"}\n" +
+            (r.DiskTotalGb > 0 ? $"System drive: {r.DiskFreeGb:0} GB free of {r.DiskTotalGb:0} GB\n" : "") +
             $"Agent {r.AgentVersion ?? "—"} · last seen {Ui.Relative(r.LastSeen)}\n" +
             $"winget {(r.WingetAvailable ? "✓" : "✗")} · Chocolatey {(r.ChocolateyAvailable ? "✓" : "✗")}" +
             (string.IsNullOrWhiteSpace(r.Notes) ? "" : $"\nNotes: {r.Notes}");
 
-        var lists = ServerContext.Snapshot?.Lists ?? new List<SoftwareList>();
-        var direct = string.Join(", ", r.ListIds.Select(id => lists.FirstOrDefault(l => l.Id == id)?.Name).Where(n => n != null));
-        DRules.Text = $"Rules: {(c.View.MatchedRuleNames.Count == 0 ? "none" : string.Join(", ", c.View.MatchedRuleNames))}\nLists: {(direct.Length == 0 ? "none" : direct)} · Direct items: {r.Items.Count}";
+        DRules.Text = $"Policy: {c.View.PolicyPath} · Computer-specific items: {r.Items.Count}";
         var managed = r.Managed.Select(m => m.Key).ToHashSet();
         DDesired.ItemsSource = c.View.Desired.Select(d => new DesiredLine($"{d.DisplayName} ({d.SourceLabel})", managed.Contains(d.Key) ? "installed ✓" : "pending")).ToList();
         DHistory.ItemsSource = r.History.Take(15).Select(h => new HistoryLine(
@@ -155,25 +157,27 @@ public partial class ClientsPage : UserControl, IPage
         await ServerContext.RunAsync(async c => { foreach (var r in sel) await c.DeleteClientAsync(r.Id); });
     }
 
-    async void AssignLists_Click(object sender, RoutedEventArgs e)
+    static List<(string, string)> NodeOptions()
+    {
+        var nodes = ServerContext.Snapshot?.Policies ?? new List<PolicyNode>();
+        var list = new List<(string, string)> { ("Unassigned", "") };
+        list.AddRange(nodes.Select(n => (ServerStore.PolicyPathOf(nodes, n.Id), n.Id)).OrderBy(o => o.Item1));
+        return list;
+    }
+
+    async void MoveToPolicy_Click(object sender, RoutedEventArgs e)
     {
         var sel = RequireSelection();
         if (sel.Count == 0) return;
-        var lists = ServerContext.Snapshot?.Lists ?? new List<SoftwareList>();
-        var first = sel[0].R;
-        var form = new FormDialog(Window.GetWindow(this), sel.Count == 1 ? $"Software for {first.Hostname}" : $"Software for {sel.Count} clients",
-                "Lists assigned here apply in addition to any lists matched by assignment rules (hostname / MAC / domain).")
-            .MultiCheck("lists", "Software lists", lists.Select(l => (l.Name + $"  ({l.Items.Count})", l.Id, sel.All(s => s.R.ListIds.Contains(l.Id)))))
-            .MultiCheck("items", "Individually assigned software (untick to remove)", first.Items.Select(i => ($"{i.DisplayName} ({i.SourceLabel})", i.Key, true)),
-                sel.Count > 1 ? "Showing the first selected client's items; changes apply to all selected." : null);
+        var form = new FormDialog(Window.GetWindow(this), sel.Count == 1 ? $"Move {sel[0].Hostname}" : $"Move {sel.Count} computers",
+                "Computers receive the software of the policy or folder they are in. You can also drag computers on the Policies page.", "Move")
+            .Choice("node", "Policy or folder", NodeOptions(), sel[0].R.PolicyNodeId ?? "");
         if (!form.ShowForm()) return;
-        var listIds = form.L("lists");
-        var keep = form.L("items").ToHashSet();
-        await ServerContext.RunAsync(async c =>
-        {
-            foreach (var r in sel)
-                await c.SetAssignmentsAsync(r.Id, new AssignmentUpdate { ListIds = listIds, Items = r.R.Items.Where(i => keep.Contains(i.Key) || sel.Count > 1 && !first.Items.Any(f => f.Key == i.Key)).ToList() });
-        });
+        var target = form.V<string>("node");
+        var snap = ServerContext.Snapshot!;
+        var placements = snap.Clients.ToDictionary(c => c.Id, c => c.Record.PolicyNodeId);
+        foreach (var r in sel) placements[r.Id] = string.IsNullOrEmpty(target) ? null : target;
+        await ServerContext.RunAsync(c => c.ApplyPoliciesAsync(new PolicyTreeUpdate { Nodes = snap.Policies, Placements = placements }));
     }
 
     async void AddSoftware_Click(object sender, RoutedEventArgs e)
@@ -187,10 +191,10 @@ public partial class ClientsPage : UserControl, IPage
             foreach (var r in sel)
             {
                 var items = r.R.Items.Concat(picker.Selected).GroupBy(i => i.Key).Select(g => g.First()).ToList();
-                await c.SetAssignmentsAsync(r.Id, new AssignmentUpdate { ListIds = r.R.ListIds, Items = items });
+                await c.SetAssignmentsAsync(r.Id, new AssignmentUpdate { Items = items });
             }
         });
-        Ui.Info("Software assigned", $"{picker.Selected.Count} item(s) assigned. Agents install them at their next check-in and keep them up to date.");
+        Ui.Info("Software assigned", $"{picker.Selected.Count} item(s) assigned to the selected computer(s) only, in addition to their policy. Agents install them at their next check-in and keep them up to date.");
     }
 
     void Actions_Click(object sender, RoutedEventArgs e)
@@ -235,22 +239,41 @@ public partial class ClientsPage : UserControl, IPage
     async void UpdateAll_Click(object sender, RoutedEventArgs e) => await QueueAsync(AgentActionType.UpdateAll);
     async void Inventory_Click(object sender, RoutedEventArgs e) => await QueueAsync(AgentActionType.Inventory);
 
+    async void UpdateAgent_Click(object sender, RoutedEventArgs e) => await QueueAsync(AgentActionType.UpdateAgent);
+
+    async void Replace_Click(object sender, RoutedEventArgs e)
+    {
+        var sel = RequireSelection();
+        if (sel.Count != 1) { if (sel.Count > 1) Ui.Info("Select one computer", "Select the single new computer that replaces an old one."); return; }
+        var nu = sel[0];
+        var others = ServerContext.Snapshot?.Clients.Where(c => c.Id != nu.Id).OrderBy(c => c.Hostname).ToList() ?? new();
+        var form = new FormDialog(Window.GetWindow(this), $"{nu.Hostname} replaces an old computer",
+                "Use this when hardware is replaced and the old computer's MAC address is no longer on the network. The new computer takes over the old one's identifier, policy, computer-specific software and history, is approved, and installs that software. The old record is removed.", "Replace")
+            .Text("code", "Old computer's identifier", "", "e.g. SC-7F3K-92QD. Shown on the old computer's agent and in this list.")
+            .Choice("pick", "…or choose it", new[] { ("(type the identifier above)", "") }.Concat(others.Select(o => ($"{o.Hostname} — {o.Record.Code} — {o.PolicyPath}", o.Id))), "")
+            .Validate(f => f.S("code").Length == 0 && string.IsNullOrEmpty(f.V<string>("pick")) ? "Enter or choose the old computer." : null);
+        if (!form.ShowForm()) return;
+        var old = form.S("code").Length > 0 ? form.S("code") : form.V<string>("pick")!;
+        if (!await ServerContext.RunAsync(c => c.ReplaceClientAsync(nu.Id, old)))
+            Ui.Error("Not replaced", "No computer with that identifier was found.");
+    }
+
     async void PreStage_Click(object sender, RoutedEventArgs e)
     {
-        var lists = ServerContext.Snapshot?.Lists ?? new List<SoftwareList>();
-        var form = new FormDialog(Window.GetWindow(this), "Pre-stage a client",
-                "Record a computer's hostname and/or MAC address before its agent is installed. When the agent registers, it is matched to this record (MAC first, then hostname) and receives the software below once approved.", "Pre-stage")
+        var form = new FormDialog(Window.GetWindow(this), "Pre-stage a computer",
+                "Record a computer's hostname and/or MAC address before its agent is installed. When the agent registers it is matched to this record (MAC first, then hostname) and receives its policy's software once approved.", "Pre-stage")
             .Text("host", "Hostname", required: true)
             .Text("macs", "MAC address(es)", help: "Optional. Comma separated, any format (AA-BB-CC-DD-EE-FF, aa:bb:…).")
             .Text("notes", "Notes")
-            .MultiCheck("lists", "Software lists", lists.Select(l => (l.Name, l.Id, false)));
+            .Choice("node", "Policy or folder", NodeOptions(), "");
         if (!form.ShowForm()) return;
+        var node = form.V<string>("node");
         await ServerContext.RunAsync(c => c.PreStageAsync(new PreStageRequest
         {
             Hostname = form.S("host").ToUpperInvariant(),
             Macs = form.S("macs").Split(',', ';', ' ').Where(m => m.Trim().Length > 0).ToList(),
             Notes = form.S("notes"),
-            ListIds = form.L("lists"),
+            PolicyNodeId = string.IsNullOrEmpty(node) ? null : node,
         }));
     }
 

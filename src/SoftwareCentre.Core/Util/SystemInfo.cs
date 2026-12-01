@@ -10,8 +10,31 @@ namespace SoftwareCentre.Core.Util;
 
 public static class SystemInfo
 {
-    public static string AppVersion =>
-        typeof(SystemInfo).Assembly.GetName().Version is { } v ? $"{v.Major}.{v.Minor}.{v.Build}" : "1.0.0";
+    /// <summary>Full release version including any pre-release label (e.g. 1.0.0-beta.2).</summary>
+    public static string AppVersion
+    {
+        get
+        {
+            var asm = typeof(SystemInfo).Assembly;
+            var info = (Attribute.GetCustomAttribute(asm, typeof(System.Reflection.AssemblyInformationalVersionAttribute)) as System.Reflection.AssemblyInformationalVersionAttribute)?.InformationalVersion;
+            if (!string.IsNullOrWhiteSpace(info)) return info.Split('+')[0];
+            return asm.GetName().Version is { } v ? $"{v.Major}.{v.Minor}.{v.Build}" : "1.0.0";
+        }
+    }
+
+    public static string PrimaryIPv4 => IPv4Addresses().FirstOrDefault(a => !a.StartsWith("169.254.")) ?? "—";
+
+    /// <summary>Total and free GB on the system drive.</summary>
+    public static (double totalGb, double freeGb) SystemDrive()
+    {
+        try
+        {
+            var root = Path.GetPathRoot(Environment.SystemDirectory) ?? "C:\\";
+            var d = new DriveInfo(root);
+            return (Math.Round(d.TotalSize / 1073741824.0, 1), Math.Round(d.AvailableFreeSpace / 1073741824.0, 1));
+        }
+        catch { return (0, 0); }
+    }
 
     public static bool IsElevated
     {
@@ -155,9 +178,9 @@ public static class SystemInfo
     [DllImport("wtsapi32.dll")] static extern void WTSFreeMemory(IntPtr memory);
 
     /// <summary>Starts this exe elevated (UAC). Returns null if the user cancelled the prompt.</summary>
-    public static Process? StartElevated(string arguments, bool hidden = true)
+    public static Process? StartElevated(string arguments, bool hidden = true, string? exe = null)
     {
-        var psi = new ProcessStartInfo(AppPaths.ExePath, arguments)
+        var psi = new ProcessStartInfo(exe ?? AppPaths.ExePath, arguments)
         {
             UseShellExecute = true,
             Verb = "runas",

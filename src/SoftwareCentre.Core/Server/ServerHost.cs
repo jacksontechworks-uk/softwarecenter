@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using SoftwareCentre.Core.Protocol;
+using SoftwareCentre.Core.Security;
 using SoftwareCentre.Core.Util;
 
 namespace SoftwareCentre.Core.Server;
@@ -23,6 +24,9 @@ public sealed class ServerHost : IAsyncDisposable
     public ServerStore Store { get; } = new();
     public X509Certificate2? Certificate { get; private set; }
     public string Thumbprint { get; private set; } = "";
+    public VulnerabilityScanner? Scanner { get; private set; }
+    string _selfSha = "";
+    readonly CancellationTokenSource _stop = new();
 
     public static string AdminKeyPath => Path.Combine(AppPaths.ServerData, "admin.key");
     public static string ConfigPath => Path.Combine(AppPaths.ServerData, "server.json");
@@ -59,11 +63,34 @@ public sealed class ServerHost : IAsyncDisposable
             });
         });
 
+        try { _selfSha = Updates.AppUpdater.Sha256(AppPaths.ExePath); } catch { }
+        Scanner = new VulnerabilityScanner(AppPaths.ServerData, () => Store.NvdApiKey);
+        _ = Task.Run(() => DailyScanLoopAsync(_stop.Token));
+
         var app = builder.Build();
         Map(app, adminKey);
         _app = app;
         await app.StartAsync(ct);
         AuditLog.Success("Server", $"Management server listening on https://{Environment.MachineName}:{config.Port} (thumbprint {ServerCertificate.Format(Thumbprint)}).");
+    }
+
+    async Task DailyScanLoopAsync(CancellationToken ct)
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromMinutes(10), ct);
+            while (!ct.IsCancellationRequested)
+            {
+                var last = Scanner!.Report.ScannedAt;
+                if (last == null || DateTimeOffset.Now - last.Value > TimeSpan.FromHours(24))
+                {
+                    var inv = Store.AllInventory();
+                    if (inv.Count > 0) await Scanner.ScanAsync(inv, ct);
+                }
+                await Task.Delay(TimeSpan.FromHours(1), ct);
+            }
+        }
+        catch (OperationCanceledException) { }
     }
 
     ServerInfo Info() => new()
@@ -104,7 +131,15 @@ public sealed class ServerHost : IAsyncDisposable
         app.MapPost("/api/agent/register", (RegisterRequest req) => Results.Ok(s.Register(req)));
 
         app.MapPost("/api/agent/checkin", (HttpRequest http, CheckInRequest req) =>
-            Agent(http, c => Results.Ok(s.CheckIn(c, req, BrandingInfo())), allowPending: true));
+            Agent(http, c =>
+            {
+                var resp = s.CheckIn(c, req, BrandingInfo());
+                if (_selfSha.Length > 0) resp.AgentUpdate = new AgentUpdateInfo { Version = SystemInfo.AppVersion, Sha256 = _selfSha };
+                return Results.Ok(resp);
+            }, allowPending: true));
+
+        app.MapGet("/api/agent/binary", (HttpRequest http) =>
+            Agent(http, _ => Results.File(AppPaths.ExePath, "application/octet-stream", AppPaths.ExeName)));
 
         app.MapPost("/api/agent/results", (HttpRequest http, ResultReport req) =>
             Agent(http, c => { s.ReportResults(c, req); return Results.Ok(); }));
@@ -141,10 +176,23 @@ public sealed class ServerHost : IAsyncDisposable
         app.MapPost("/api/admin/clients", (HttpRequest h, PreStageRequest r) => Admin(h, () => Results.Ok(s.PreStage(r, By(h)))));
         app.MapPut("/api/admin/clients/{id}/assignments", (HttpRequest h, string id, AssignmentUpdate u) => Admin(h, () => OkOr404(s.SetAssignments(id, u, By(h)))));
         app.MapPost("/api/admin/clients/{id}/actions", (HttpRequest h, string id, AgentAction a) => Admin(h, () => OkOr404(s.QueueAction(id, a, By(h)))));
-        app.MapPut("/api/admin/lists", (HttpRequest h, SoftwareList l) => Admin(h, () => Results.Ok(s.UpsertList(l, By(h)))));
-        app.MapDelete("/api/admin/lists/{id}", (HttpRequest h, string id) => Admin(h, () => OkOr404(s.DeleteList(id, By(h)))));
-        app.MapPut("/api/admin/rules", (HttpRequest h, AssignmentRule r) => Admin(h, () => Results.Ok(s.UpsertRule(r, By(h)))));
-        app.MapDelete("/api/admin/rules/{id}", (HttpRequest h, string id) => Admin(h, () => OkOr404(s.DeleteRule(id, By(h)))));
+        app.MapPut("/api/admin/policies", (HttpRequest h, PolicyTreeUpdate u) => Admin(h, () =>
+        {
+            var error = s.ApplyPolicyTree(u, By(h));
+            return error == null ? Results.Ok() : Results.BadRequest(error);
+        }));
+        app.MapPost("/api/admin/clients/{id}/replace", (HttpRequest h, string id, ReplaceClientRequest r) => Admin(h, () => OkOr404(s.ReplaceClient(id, r, By(h)))));
+        app.MapGet("/api/admin/vulnerabilities", (HttpRequest h) => Admin(h, () => Results.Ok(Scanner!.Report)));
+        app.MapPost("/api/admin/vulnerabilities/scan", (HttpRequest h) => Admin(h, () =>
+        {
+            if (!Scanner!.Report.Running)
+            {
+                AuditLog.Info("Vulnerabilities", $"Vulnerability scan started by {By(h)}.");
+                _ = Task.Run(() => Scanner.ScanAsync(s.AllInventory(), _stop.Token));
+            }
+            return Results.Ok();
+        }));
+        app.MapPut("/api/admin/nvd-key", (HttpRequest h, NvdKeyRequest r) => Admin(h, () => { s.SetNvdApiKey(r.ApiKey, By(h)); return Results.Ok(); }));
         app.MapPost("/api/admin/reviews/{id}/approve", (HttpRequest h, string id, ApproveReviewRequest r) => Admin(h, () => OkOr404(s.ApproveReview(id, r, By(h)))));
         app.MapPost("/api/admin/reviews/{id}/reject", (HttpRequest h, string id, bool? uninstall, RejectRequest r) => Admin(h, () => OkOr404(s.RejectReview(id, r, uninstall == true, By(h)))));
         app.MapPut("/api/admin/policy", (HttpRequest h, AgentPolicy p) => Admin(h, () => { s.SetPolicy(p, By(h)); return Results.Ok(); }));
@@ -154,6 +202,7 @@ public sealed class ServerHost : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        _stop.Cancel();
         if (_app != null)
         {
             try { await _app.StopAsync(); } catch { }

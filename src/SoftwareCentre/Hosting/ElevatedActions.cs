@@ -17,14 +17,25 @@ public static class ElevatedActions
         switch (action)
         {
             case "enable-server":
-                return await ServerRoleInstaller.InstallAsync(int.TryParse(a.Value("--port"), out var p) ? p : AppPaths.DefaultServerPort) ? 0 : 1;
+            {
+                var port = int.TryParse(a.Value("--port"), out var p) ? p : AppPaths.DefaultServerPort;
+                if (!await ServerRoleInstaller.InstallAsync(port)) return 1;
+                if (!a.Has("--with-agent")) return 0;
+                return await InstallLocalAgentAsync(port) ? 0 : 1;
+            }
+
+            case "install-local-agent":
+                return await InstallLocalAgentAsync(ServerHost.LoadConfig().Port) ? 0 : 1;
+
+            case "apply-update":
+                return await Core.Updates.AppUpdater.ApplyAsync(a.Value("--target")) ? 0 : 1;
 
             case "disable-server":
                 await ServerRoleInstaller.UninstallAsync();
                 return 0;
 
             case "install-agent":
-                var r = await AgentInstaller.InstallAsync(a.Value("--server")!, a.Value("--thumbprint")!, a.Value("--token"));
+                var r = await AgentInstaller.InstallAsync(a.Value("--server")!, a.Value("--thumbprint")!, a.Value("--token"), a.Value("--replace"));
                 return r.Success ? 0 : 1;
 
             case "uninstall-agent":
@@ -62,13 +73,39 @@ public static class ElevatedActions
         return 87;
     }
 
+    /// <summary>Installs the agent on the server machine itself, pointing at the local server and auto-approved.</summary>
+    static async Task<bool> InstallLocalAgentAsync(int port)
+    {
+        string thumb = "";
+        for (int i = 0; i < 40 && thumb.Length == 0; i++)
+        {
+            try { thumb = File.ReadAllText(ServerCertificate.ThumbprintPath).Trim(); } catch { }
+            if (thumb.Length == 0) await Task.Delay(500);
+        }
+        if (thumb.Length == 0) { AuditLog.Error("Agent setup", "The server certificate was not found; is the server service running?"); return false; }
+        string? token = null;
+        using (var admin = AdminClient.TryCreate())
+        {
+            for (int i = 0; admin != null && i < 10 && token == null; i++)
+            {
+                try { token = (await admin.CreateEnrolmentTokenAsync(new EnrolmentTokenRequest { AutoApprove = true, ValidHours = 1 }))?.Token; }
+                catch { await Task.Delay(1000); }
+            }
+        }
+        var r = await AgentInstaller.InstallAsync($"https://{Environment.MachineName}:{port}", thumb, token);
+        return r.Success;
+    }
+
     /// <summary>Runs an action with administrator rights from the UI. Returns true on success.</summary>
-    public static async Task<bool> InvokeAsync(string action, params string[] extra)
+    public static Task<bool> InvokeAsync(string action, params string[] extra) => InvokeWithAsync(null, action, extra);
+
+    /// <summary>Runs an action elevated using a specific exe (used to apply an update from the downloaded build).</summary>
+    public static async Task<bool> InvokeWithAsync(string? exe, string action, params string[] extra)
     {
         var parts = new List<string> { "--elevated-action", action };
         parts.AddRange(extra);
 
-        if (SystemInfo.IsElevated)
+        if (SystemInfo.IsElevated && exe == null)
             return await RunAsync(action, new Args(parts.ToArray())) == 0;
 
         var work = AppPaths.Ensure(Path.Combine(Path.GetTempPath(), "SoftwareCentre", Guid.NewGuid().ToString("N")));
@@ -77,7 +114,7 @@ public static class ElevatedActions
         var args = string.Join(" ", parts.Select(ProcessRunner.Quote)) + " --log " + ProcessRunner.Quote(log);
 
         AuditLog.Info("Elevation", "Requesting administrator approval…");
-        var p = SystemInfo.StartElevated(args);
+        var p = SystemInfo.StartElevated(args, exe: exe);
         if (p == null)
         {
             AuditLog.Warn("Elevation", "Administrator approval was declined.");

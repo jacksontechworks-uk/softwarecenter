@@ -5,12 +5,13 @@
 
     msiexec /i SoftwareCentre-Agent.msi SERVERURL=https://MGMT-SRV01:8531 THUMBPRINT=<SHA-256> /qn
     optional: ENROLMENTTOKEN=<token from the server> to auto-approve on registration
+    optional: REPLACEID=SC-XXXX-XXXX when this computer replaces an old one (new hardware)
 
   Build: wix build Agent.wxs -arch x64 -d Version=1.0.0 -d ExePath=..\out\app\SoftwareCentre.exe -d IconPath=..\assets\app.ico -o SoftwareCentre-Agent.msi
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="Software Centre Agent"
-           Manufacturer="Sterling Tech"
+           Manufacturer="Software Centre"
            Version="$(var.Version)"
            UpgradeCode="6C2F0B9E-5E7A-4C6B-9C61-3B6A5D0E7A41"
            Scope="perMachine"
@@ -27,6 +28,7 @@
     <Property Id="SERVERURL" Secure="yes" />
     <Property Id="THUMBPRINT" Secure="yes" />
     <Property Id="ENROLMENTTOKEN" Secure="yes" Hidden="yes" />
+    <Property Id="REPLACEID" Secure="yes" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="SoftwareCentre">
@@ -62,6 +64,10 @@
           <RegistryValue Root="HKLM" Key="SOFTWARE\SoftwareCentre\Agent" Name="EnrolmentToken" Type="string" Value="[ENROLMENTTOKEN]" KeyPath="yes" />
         </Component>
 
+        <Component Id="AgentReplace" Guid="4CAD5E6F-7A8B-4C3D-9E4F-5A6B7C8D9E0F" Condition="REPLACEID">
+          <RegistryValue Root="HKLM" Key="SOFTWARE\SoftwareCentre\Agent" Name="ReplaceCode" Type="string" Value="[REPLACEID]" KeyPath="yes" />
+        </Component>
+
       </Directory>
     </StandardDirectory>
 
@@ -70,6 +76,7 @@
       <ComponentRef Id="AgentTray" />
       <ComponentRef Id="AgentServerConfig" />
       <ComponentRef Id="AgentEnrolment" />
+      <ComponentRef Id="AgentReplace" />
     </Feature>
   </Package>
 </Wix>

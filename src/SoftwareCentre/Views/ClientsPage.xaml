@@ -21,8 +21,8 @@
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                 <Button Content="Approve" Style="{StaticResource PrimaryButton}" Click="Approve_Click" Margin="8,0,0,0" />
                 <Button Content="Reject" Click="Reject_Click" Margin="8,0,0,0" />
-                <Button Content="Assign lists…" Click="AssignLists_Click" Margin="8,0,0,0" />
-                <Button Content="Add software…" Click="AddSoftware_Click" Margin="8,0,0,0" />
+                <Button Content="Move to policy…" Click="MoveToPolicy_Click" Margin="8,0,0,0" />
+                <Button Content="Computer-specific software…" Click="AddSoftware_Click" Margin="8,0,0,0" />
                 <Button x:Name="ActionsButton" Content="Actions ▾" Click="Actions_Click" Margin="8,0,0,0">
                     <Button.ContextMenu>
                         <ContextMenu>
@@ -30,8 +30,10 @@
                             <MenuItem Header="Uninstall software…" Click="Uninstall_Click" />
                             <MenuItem Header="Update all managed software now" Click="UpdateAll_Click" />
                             <MenuItem Header="Collect inventory now" Click="Inventory_Click" />
+                            <MenuItem Header="Update agent now" Click="UpdateAgent_Click" />
                             <Separator />
-                            <MenuItem Header="Pre-stage a client by hostname / MAC…" Click="PreStage_Click" />
+                            <MenuItem Header="This computer replaces an old one (by identifier)…" Click="Replace_Click" />
+                            <MenuItem Header="Pre-stage a computer by hostname / MAC…" Click="PreStage_Click" />
                             <MenuItem Header="Remove client from server" Click="Remove_Click" />
                         </ContextMenu>
                     </Button.ContextMenu>
@@ -63,12 +65,14 @@
                         </DataTemplate>
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
-                <DataGridTextColumn Header="Hostname" Binding="{Binding Hostname}" Width="1.2*" FontWeight="SemiBold" />
-                <DataGridTextColumn Header="IP address" Binding="{Binding Ip}" Width="110" />
-                <DataGridTextColumn Header="MAC" Binding="{Binding Mac}" Width="140" />
-                <DataGridTextColumn Header="User" Binding="{Binding User}" Width="*" />
-                <DataGridTextColumn Header="Last seen" Binding="{Binding LastSeen}" Width="95" />
-                <DataGridTextColumn Header="Software" Binding="{Binding SoftwareText}" Width="90" />
+                <DataGridTextColumn Header="Hostname" Binding="{Binding Hostname}" Width="1.1*" FontWeight="SemiBold" />
+                <DataGridTextColumn Header="Identifier" Binding="{Binding Code}" Width="115" FontFamily="Consolas" />
+                <DataGridTextColumn Header="Policy" Binding="{Binding PolicyPath}" Width="1.4*" />
+                <DataGridTextColumn Header="IP address" Binding="{Binding Ip}" Width="105" />
+                <DataGridTextColumn Header="MAC" Binding="{Binding Mac}" Width="135" />
+                <DataGridTextColumn Header="Disk free" Binding="{Binding Disk}" Width="80" />
+                <DataGridTextColumn Header="Last seen" Binding="{Binding LastSeen}" Width="90" />
+                <DataGridTextColumn Header="Software" Binding="{Binding SoftwareText}" Width="75" />
             </DataGrid.Columns>
         </DataGrid>
 

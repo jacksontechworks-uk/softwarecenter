@@ -40,7 +40,7 @@ public partial class RequestsPage : UserControl, IPage
             _ => "Starting",
         };
         AgentState.SetResourceReference(TextBlock.ForegroundProperty, s.Status == ClientStatus.Approved && s.ServerReachable ? "SuccessBrush" : "WarningBrush");
-        ServerText.Text = s.ServerUrl ?? "—";
+        ServerText.Text = $"{s.ServerUrl ?? "—"}\n{s.AgentCode} · {s.PolicyPath ?? "Unassigned"}";
         LastCheckIn.Text = Ui.Relative(s.LastCheckIn);
         ModeText.Text = s.SelfServiceMode == SelfServiceMode.RequireApproval ? "Approval before install" : "Install now, review after";
         Table.ItemsSource = s.Requests;

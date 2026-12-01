@@ -57,7 +57,22 @@
                 </StackPanel>
             </Border>
 
-            <Button Content="Save policy" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left" Click="Save_Click" />
+            <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+                <StackPanel>
+                    <TextBlock Text="Agent updates" Style="{StaticResource H2}" />
+                    <TextBlock x:Name="AgentVersionText" Style="{StaticResource Muted}" Margin="0,0,0,12"
+                               Text="Agents update themselves to this server's Software Centre version (update the server from the banner when a new release is available)." />
+                    <RadioButton x:Name="UpdAuto" GroupName="upd" Content="Automatic: update agents as soon as the server has a newer version" Margin="0,4" />
+                    <StackPanel Orientation="Horizontal" Margin="0,4">
+                        <RadioButton x:Name="UpdScheduled" GroupName="upd" Content="Scheduled: update during the hour starting at" VerticalAlignment="Center" />
+                        <ComboBox x:Name="UpdHour" Width="90" Margin="8,0,0,0" />
+                        <TextBlock Text="(agent's local time)" Style="{StaticResource Caption}" VerticalAlignment="Center" Margin="8,0,0,0" />
+                    </StackPanel>
+                    <RadioButton x:Name="UpdManual" GroupName="upd" Content="Manual: only when I choose Computers → Actions → Update agent now" Margin="0,4" />
+                </StackPanel>
+            </Border>
+
+            <Button Content="Save agent settings" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left" Click="Save_Click" />
         </StackPanel>
     </ScrollViewer>
 </UserControl>

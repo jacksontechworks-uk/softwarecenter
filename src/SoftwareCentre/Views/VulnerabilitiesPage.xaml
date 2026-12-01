@@ -1,0 +1,75 @@
+<UserControl x:Class="SoftwareCentre.Views.VulnerabilitiesPage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:SoftwareCentre">
+    <UserControl.Resources>
+        <local:ToneBrushConverter x:Key="Tone" />
+        <local:ToneBrushConverter x:Key="ToneSoft" Soft="True" />
+    </UserControl.Resources>
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="220" />
+        </Grid.RowDefinitions>
+
+        <DockPanel Margin="0,0,0,12">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <Button Content="NVD API key…" Click="ApiKey_Click" />
+                <Button x:Name="UpdateButton" Content="Update affected software" Click="Update_Click" Margin="8,0,0,0" />
+                <Button x:Name="ScanButton" Content="Scan now" Style="{StaticResource PrimaryButton}" Click="Scan_Click" Margin="8,0,0,0" />
+            </StackPanel>
+            <TextBlock x:Name="StatusText" Style="{StaticResource Muted}" VerticalAlignment="Center" />
+        </DockPanel>
+
+        <UniformGrid Grid.Row="1" Rows="1" Margin="0,0,-12,14">
+            <Border Style="{StaticResource Card}" Margin="0,0,12,0" Padding="16,12">
+                <StackPanel><TextBlock Text="Vulnerable packages" Style="{StaticResource Caption}" /><TextBlock x:Name="StatPackages" FontSize="26" FontWeight="SemiBold" /></StackPanel>
+            </Border>
+            <Border Style="{StaticResource Card}" Margin="0,0,12,0" Padding="16,12">
+                <StackPanel><TextBlock Text="CVEs found" Style="{StaticResource Caption}" /><TextBlock x:Name="StatCves" FontSize="26" FontWeight="SemiBold" /></StackPanel>
+            </Border>
+            <Border Style="{StaticResource Card}" Margin="0,0,12,0" Padding="16,12">
+                <StackPanel><TextBlock Text="Critical / high" Style="{StaticResource Caption}" /><TextBlock x:Name="StatHigh" FontSize="26" FontWeight="SemiBold" Foreground="{StaticResource DangerBrush}" /></StackPanel>
+            </Border>
+            <Border Style="{StaticResource Card}" Margin="0,0,12,0" Padding="16,12">
+                <StackPanel><TextBlock Text="Actively exploited (CISA KEV)" Style="{StaticResource Caption}" /><TextBlock x:Name="StatKev" FontSize="26" FontWeight="SemiBold" Foreground="{StaticResource DangerBrush}" /></StackPanel>
+            </Border>
+        </UniformGrid>
+
+        <DataGrid x:Name="Findings" Grid.Row="2" SelectionChanged="Findings_SelectionChanged">
+            <DataGrid.Columns>
+                <DataGridTemplateColumn Header="Severity" Width="110" SortMemberPath="Score">
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <Border Style="{StaticResource Badge}" Background="{Binding Tone, Converter={StaticResource ToneSoft}}">
+                                <TextBlock Text="{Binding SeverityText}" FontSize="11" FontWeight="SemiBold" Foreground="{Binding Tone, Converter={StaticResource Tone}}" />
+                            </Border>
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+                <DataGridTextColumn Header="Software" Binding="{Binding Name}" Width="1.6*" FontWeight="SemiBold" />
+                <DataGridTextColumn Header="Version" Binding="{Binding Version}" Width="*" />
+                <DataGridTextColumn Header="CVEs" Binding="{Binding CveCount}" Width="60" />
+                <DataGridTextColumn Header="Exploited" Binding="{Binding KevText}" Width="80" />
+                <DataGridTextColumn Header="Update available" Binding="{Binding FixedIn}" Width="*" />
+                <DataGridTextColumn Header="Computers" Binding="{Binding ComputersText}" Width="1.6*" />
+                <DataGridTextColumn Header="Match" Binding="{Binding MatchText}" Width="90" />
+            </DataGrid.Columns>
+        </DataGrid>
+
+        <TextBlock Grid.Row="3" x:Name="DetailHeader" Text="Select a package to see its CVEs" Style="{StaticResource H3}" Margin="0,14,0,6" />
+        <DataGrid x:Name="Cves" Grid.Row="4" RowHeight="30" MouseDoubleClick="Cves_MouseDoubleClick" ToolTip="Double-click to open the CVE on nvd.nist.gov">
+            <DataGrid.Columns>
+                <DataGridTextColumn Header="CVE" Binding="{Binding Id}" Width="140" FontWeight="SemiBold" />
+                <DataGridTextColumn Header="Score" Binding="{Binding Score}" Width="60" />
+                <DataGridTextColumn Header="Severity" Binding="{Binding Severity}" Width="90" />
+                <DataGridCheckBoxColumn Header="KEV" Binding="{Binding KnownExploited, Mode=OneWay}" Width="50" />
+                <DataGridTextColumn Header="Published" Binding="{Binding Published, StringFormat='dd MMM yyyy'}" Width="100" />
+                <DataGridTextColumn Header="Summary" Binding="{Binding Summary}" Width="*" />
+            </DataGrid.Columns>
+        </DataGrid>
+    </Grid>
+</UserControl>

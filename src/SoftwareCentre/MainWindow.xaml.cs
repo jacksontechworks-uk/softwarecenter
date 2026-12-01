@@ -39,11 +39,7 @@ public partial class MainWindow : Window
         Current = this;
         InitializeComponent();
 
-        var b = Branding.Current;
-        Title = mode == AppMode.Server ? $"{b.ProductName} — Management Server" : b.ProductName;
-        BrandName.Text = b.ShortName;
-        BrandCompany.Text = b.CompanyName;
-        LogoImage.Source = Ui.Logo();
+        RefreshBranding(reload: false);
         try { Icon = System.Windows.Media.Imaging.BitmapFrame.Create(new Uri("pack://application:,,,/SoftwareCentre;component/Assets/app.ico")); } catch { }
 
         BuildNavigation();
@@ -51,14 +47,176 @@ public partial class MainWindow : Window
         JobRunner.BusyChanged += busy => Dispatcher.BeginInvoke(() => SetBusy(busy));
 
         Loaded += async (_, _) => await StartAsync();
-        Closed += (_, _) => _poll.Stop();
+        Closed += (_, _) => { _poll.Stop(); _diskTimer.Stop(); _disk.Dispose(); };
+    }
+
+    /// <summary>Re-reads branding and updates the window immediately (title, sidebar name/company, logo, accent colour).</summary>
+    public void RefreshBranding(bool reload = true)
+    {
+        if (reload)
+        {
+            Branding.Reload();
+            Ui.ApplyBranding(Application.Current);
+        }
+        var b = Branding.Current;
+        Title = Mode == AppMode.Server ? $"{b.ProductName} — Management Server" : b.ProductName;
+        BrandName.Text = b.ShortName;
+        BrandCompany.Text = b.CompanyName;
+        BrandCompany.Visibility = string.IsNullOrWhiteSpace(b.CompanyName) ? Visibility.Collapsed : Visibility.Visible;
+        LogoImage.Source = Ui.Logo();
+    }
+
+    // ------------------------------------------------------------------ This PC panel
+
+    readonly DiskMonitor _disk = new();
+    readonly DispatcherTimer _diskTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+    readonly Queue<double> _diskSamples = new();
+    int _tick;
+
+    void StartThisPcPanel()
+    {
+        PcHost.Text = SystemInfo.Hostname + (SystemInfo.IsDomainJoined ? $"  ·  {SystemInfo.Domain}" : "");
+        PcOs.Text = SystemInfo.OsDescription;
+        PcOs.ToolTip = SystemInfo.OsDescription;
+        PcNet.Text = $"IP  {SystemInfo.PrimaryIPv4}";
+        PcMac.Text = $"MAC {SystemInfo.MacAddresses().FirstOrDefault() ?? "—"}";
+        PcMac.ToolTip = string.Join("\n", SystemInfo.MacAddresses());
+        _diskTimer.Tick += (_, _) => SampleDisk();
+        _diskTimer.Start();
+        SampleDisk();
+        _ = UpdateAgentLineAsync();
+    }
+
+    void SampleDisk()
+    {
+        var v = _disk.Sample() ?? 0;
+        _diskSamples.Enqueue(v);
+        while (_diskSamples.Count > 60) _diskSamples.Dequeue();
+        DiskActText.Text = $"{v:0}%";
+        var pts = new PointCollection();
+        double w = 200, h = 24;
+        var arr = _diskSamples.ToArray();
+        for (int i = 0; i < arr.Length; i++)
+            pts.Add(new Point(w - (arr.Length - 1 - i) * (w / 59.0), h - arr[i] / 100.0 * (h - 2) + 1));
+        DiskSpark.Points = pts;
+        DiskSpark.SetResourceReference(Shape.StrokeProperty, v > 80 ? "WarningBrush" : "AccentBrush");
+
+        if (_tick++ % 30 == 0)
+        {
+            var (total, free) = SystemInfo.SystemDrive();
+            if (total > 0)
+            {
+                DiskSpaceText.Text = $"{free:0} GB free of {total:0} GB";
+                DiskSpaceBar.Value = (total - free) / total * 100;
+                DiskSpaceBar.SetResourceReference(ProgressBar.ForegroundProperty, free / total < 0.1 ? "DangerBrush" : "AccentBrush");
+            }
+        }
+    }
+
+    async Task UpdateAgentLineAsync()
+    {
+        var state = ServiceControl.Query(AppPaths.AgentServiceName);
+        string text;
+        string tone;
+        if (state == ServiceState.NotInstalled) { text = "Agent: not installed"; tone = "SidebarMutedBrush"; }
+        else if (state != ServiceState.Running) { text = $"Agent: service {state.ToString().ToLowerInvariant()}"; tone = "DangerBrush"; }
+        else
+        {
+            var st = (await Core.Agent.AgentPipe.StatusAsync())?.Status;
+            if (st == null) { text = "Agent: not responding"; tone = "DangerBrush"; }
+            else
+            {
+                var conn = st.Status switch
+                {
+                    ClientStatus.Approved => st.ServerReachable ? "connected" : "server unreachable",
+                    ClientStatus.Pending => "awaiting approval",
+                    ClientStatus.Rejected => "rejected",
+                    _ => "starting",
+                };
+                text = string.IsNullOrEmpty(st.AgentCode) ? $"Agent: {conn}" : $"Agent {st.AgentCode}: {conn}";
+                tone = st.Status == ClientStatus.Approved && st.ServerReachable ? "SuccessBrush" : "WarningBrush";
+                AgentText.ToolTip = $"Identifier: {st.AgentCode}\nPolicy: {st.PolicyPath ?? "Unassigned"}\nServer: {st.ServerUrl}\nLast check-in: {Ui.Relative(st.LastCheckIn)}";
+            }
+        }
+        AgentText.Text = text;
+        AgentDot.SetResourceReference(Shape.FillProperty, tone);
+    }
+
+    // ------------------------------------------------------------------ application updates
+
+    Core.Updates.AvailableUpdate? _update;
+
+    async Task CheckForAppUpdateAsync()
+    {
+        var s = AppSettings.Current;
+        if (!s.CheckForAppUpdates) return;
+        try
+        {
+            _update = await Core.Updates.AppUpdater.CheckAsync(s.UpdateRepository, s.IncludePreReleases || SystemInfo.AppVersion.Contains('-'));
+        }
+        catch (Exception ex)
+        {
+            AuditLog.Debug("Update", $"Update check failed: {ex.Message}");
+            return;
+        }
+        if (_update == null || _update.Version == s.SkippedVersion) return;
+        AuditLog.Info("Update", $"Software Centre {_update.Version} is available (this is {SystemInfo.AppVersion}).");
+        UpdateText.Text = $"{Branding.Current.ShortName} {_update.Version} is available (you have {SystemInfo.AppVersion}). Updating stops the Software Centre services, installs the new version, restarts them and relaunches the app."
+                          + (Mode == AppMode.Server ? " Agents then update according to Agent settings." : "");
+        UpdateNow.IsEnabled = true;
+        UpdateBanner.Visibility = Visibility.Visible;
+    }
+
+    public async Task InstallUpdateAsync()
+    {
+        if (_update == null) return;
+        UpdateNow.IsEnabled = false;
+        try
+        {
+            var progress = new Progress<double>(p => UpdateText.Text = $"Downloading {_update.Version}… {p:0}%");
+            var file = await Busy(() => Core.Updates.AppUpdater.DownloadAsync(_update, progress));
+            UpdateText.Text = $"Installing {_update.Version}…";
+            var ok = await Busy(() => ElevatedActions.InvokeWithAsync(file, "apply-update", "--target", AppPaths.ExePath));
+            if (!ok)
+            {
+                UpdateText.Text = "The update could not be installed. See the Activity log.";
+                UpdateNow.IsEnabled = true;
+                return;
+            }
+            AuditLog.Success("Update", $"Updated to {_update.Version}. Relaunching…");
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(AppPaths.ExePath, $"--after {Environment.ProcessId}") { UseShellExecute = true });
+            Application.Current.Shutdown();
+        }
+        catch (Exception ex)
+        {
+            UpdateText.Text = $"Update failed: {ex.Message}";
+            UpdateNow.IsEnabled = true;
+        }
+    }
+
+    /// <summary>Settings → "Check for updates now".</summary>
+    public async Task<bool> CheckForUpdateNowAsync()
+    {
+        AppSettings.Current.SkippedVersion = null;
+        AppSettings.Current.Save();
+        await CheckForAppUpdateAsync();
+        return _update != null;
     }
 
     // ------------------------------------------------------------------ navigation
 
     void BuildNavigation()
     {
-        Section("SOFTWARE");
+        if (Mode == AppMode.Setup)
+        {
+            Section("GET STARTED");
+            Nav("setup", "\uE768", "Set up Software Centre", () => new SetupPage());
+            Section("SYSTEM");
+            Nav("activity", "\uE81C", "Activity log", () => new ActivityPage());
+            return;
+        }
+
+        Section(Mode == AppMode.Server ? "THIS COMPUTER" : "SOFTWARE");
         Nav("discover", "", Mode == AppMode.Client ? "Get software" : "Discover", () => new DiscoverPage());
         Nav("installed", "", "Installed", () => new InstalledPage());
         Nav("updates", "", "Updates", () => new UpdatesPage());
@@ -67,13 +225,17 @@ public partial class MainWindow : Window
         if (Mode == AppMode.Server)
         {
             Section("MANAGEMENT");
-            Nav("dashboard", "", "Dashboard", () => new DashboardPage());
-            Nav("clients", "", "Clients", () => new ClientsPage());
-            Nav("lists", "", "Software lists", () => new ListsPage());
-            Nav("rules", "", "Assignment rules", () => new RulesPage());
-            Nav("review", "", "Review", () => new ReviewPage());
-            Nav("detect", "", "Detection & deploy", () => new DetectionPage());
-            Nav("policy", "", "Agent policy", () => new PolicyPage());
+            Nav("dashboard", "\uE80F", "Dashboard", () => new DashboardPage());
+            Nav("policies", "\uE8B7", "Policies", () => new PoliciesPage());
+            Nav("clients", "\uE7F4", "Computers", () => new ClientsPage());
+            Nav("review", "\uE73E", "Review", () => new ReviewPage());
+            Nav("vulns", "\uE72E", "Vulnerabilities", () => new VulnerabilitiesPage());
+            Nav("detect", "\uE968", "Detection & deploy", () => new DetectionPage());
+            Nav("policy", "\uE713", "Agent settings", () => new PolicyPage());
+        }
+        else if (Mode == AppMode.Standalone)
+        {
+            Nav("vulns", "\uE72E", "Vulnerabilities", () => new VulnerabilitiesPage());
         }
 
         Section("SYSTEM");
@@ -213,11 +375,25 @@ public partial class MainWindow : Window
         if (!_bannerWired)
         {
             BannerButton.Click += (_, _) => _bannerAction?.Invoke();
+            UpdateNow.Click += async (_, _) => await InstallUpdateAsync();
+            UpdateLater.Click += (_, _) =>
+            {
+                AppSettings.Current.SkippedVersion = _update?.Version;
+                AppSettings.Current.Save();
+                UpdateBanner.Visibility = Visibility.Collapsed;
+            };
             _bannerWired = true;
         }
+        StartThisPcPanel();
 
         switch (Mode)
         {
+            case AppMode.Setup:
+                ModeText.Text = "Not set up yet";
+                ModeDetail.Text = "Choose server, client or standalone.";
+                ModeDot.Fill = Brushes.Orange;
+                Navigate("setup");
+                break;
             case AppMode.Standalone:
                 ModeText.Text = "Standalone";
                 ModeDetail.Text = "Installs and updates software on this PC.";
@@ -238,17 +414,18 @@ public partial class MainWindow : Window
         AuditLog.Info("Software Centre", $"{Branding.Current.ProductName} {SystemInfo.AppVersion} started ({Mode} mode) as {SystemInfo.CurrentUser}{(SystemInfo.IsElevated ? " [administrator]" : "")}.");
         StatusRight.Text = $"v{SystemInfo.AppVersion}  ·  {SystemInfo.CurrentUser}{(SystemInfo.IsElevated ? "  ·  Administrator" : "")}";
 
-        _poll.Tick += async (_, _) => await PollAsync();
+        _poll.Tick += async (_, _) => { await PollAsync(); await UpdateAgentLineAsync(); };
         _poll.Start();
         await CheckDependenciesAsync();
         await PollAsync();
+        await CheckForAppUpdateAsync();
     }
 
     async Task CheckDependenciesAsync()
     {
         var s = await DependencyBootstrapper.CheckAsync();
         DepsText.Text = $"winget {(s.WingetAvailable ? s.WingetVersion ?? "✓" : "not installed")}\nChocolatey {(s.ChocolateyAvailable ? s.ChocolateyVersion ?? "✓" : "not installed")}";
-        if (Mode == AppMode.Client || !AppSettings.Current.CheckDependenciesOnStart) return;
+        if (Mode is AppMode.Client or AppMode.Setup || !AppSettings.Current.CheckDependenciesOnStart) return;
 
         if (!s.WingetAvailable)
         {
@@ -341,7 +518,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        ModeDetail.Text = status.ServerUrl ?? "No server configured";
+        ModeDetail.Text = $"{status.AgentCode} · {status.PolicyPath ?? "Unassigned"}";
         SetBadge("requests", status.Requests.Count(r => r.Decision == SelfServiceDecision.PendingReview));
         if (status.Status == ClientStatus.Rejected)
         {

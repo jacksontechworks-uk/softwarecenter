@@ -137,12 +137,14 @@ public partial class DetectionPage : UserControl, IPage
             .Text("user", "Administrator account", defaultUser, "DOMAIN\\user, user@domain, or .\\LocalAdmin for workgroup computers.", required: true)
             .Password("password", "Password")
             .Check("approve", "Approve these computers automatically when their agents register", true,
-                "Uses a one-day enrolment token. Untick to approve each computer manually under Clients.")
+                "Uses a one-day enrolment token. Untick to approve each computer manually under Computers.")
+            .Choice("node", "Place new computers in", new[] { ("Unassigned", "") }.Concat(snap.Policies.Select(p => (ServerStore.PolicyPathOf(snap.Policies, p.Id), p.Id)).OrderBy(x => x.Item1)), "",
+                "Re-installed computers recognised by MAC address keep their existing policy.")
             .Validate(f => f.S("password").Length == 0 ? "Enter the password." : null);
         if (!form.ShowForm()) return;
 
         var cred = new RemoteCredential(form.S("user"), form.S("password"));
-        var token = await ServerContext.GetAsync(c => c.CreateEnrolmentTokenAsync(new Core.Server.EnrolmentTokenRequest { AutoApprove = form.B("approve"), ValidHours = 24 }));
+        var token = await ServerContext.GetAsync(c => c.CreateEnrolmentTokenAsync(new Core.Server.EnrolmentTokenRequest { AutoApprove = form.B("approve"), ValidHours = 24, PolicyNodeId = string.IsNullOrEmpty(form.V<string>("node")) ? null : form.V<string>("node") }));
         var bootstrap = new SetupBootstrap
         {
             ServerUrl = $"https://{ServerFqdn()}:{ServerHost.LoadConfig().Port}",

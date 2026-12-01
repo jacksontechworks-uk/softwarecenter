@@ -8,6 +8,7 @@ public sealed class SetupBootstrap
     public string ServerUrl { get; set; } = "";
     public string Thumbprint { get; set; } = "";
     public string? EnrolmentToken { get; set; }
+    public string? ReplaceCode { get; set; }
 }
 
 public sealed class SetupResult
@@ -24,12 +25,12 @@ public static class AgentInstaller
 
     public static bool IsInstalled => ServiceControl.IsInstalled(AppPaths.AgentServiceName);
 
-    public static async Task<SetupResult> InstallAsync(string serverUrl, string thumbprint, string? enrolmentToken)
+    public static async Task<SetupResult> InstallAsync(string serverUrl, string thumbprint, string? enrolmentToken, string? replaceCode = null)
     {
         try
         {
             AuditLog.Info("Agent setup", $"Installing the agent and connecting it to {serverUrl}…");
-            AgentConfig.WriteRegistry(serverUrl, thumbprint, enrolmentToken);
+            AgentConfig.WriteRegistry(serverUrl, thumbprint, enrolmentToken, replaceCode);
 
             await ServiceControl.StopAsync(AppPaths.AgentServiceName);
             var exe = SelfDeploy.EnsureInstalledCopy();
@@ -80,7 +81,7 @@ public static class AgentInstaller
         {
             var b = Json.ReadFile<SetupBootstrap>(Path.Combine(dir, "bootstrap.json"))
                     ?? throw new InvalidOperationException("bootstrap.json is missing.");
-            result = await InstallAsync(b.ServerUrl, b.Thumbprint, b.EnrolmentToken);
+            result = await InstallAsync(b.ServerUrl, b.Thumbprint, b.EnrolmentToken, b.ReplaceCode);
         }
         catch (Exception ex)
         {

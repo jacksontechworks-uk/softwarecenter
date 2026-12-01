@@ -1,0 +1,71 @@
+<UserControl x:Class="SoftwareCentre.Views.SetupPage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel MaxWidth="1100" HorizontalAlignment="Left">
+            <TextBlock Style="{StaticResource Muted}" Margin="0,0,0,18" FontSize="13.5"
+                       Text="Software Centre normally runs as client/server: one management server holds the policies, and an agent on each computer installs and updates software. Set up the server first, then connect each client. Standalone mode is for a single computer with no server." />
+            <UniformGrid Columns="3">
+                <!-- Server -->
+                <Border Style="{StaticResource Card}" Margin="0,0,12,0" Padding="22" BorderBrush="{DynamicResource AccentBrush}" BorderThickness="2">
+                    <DockPanel>
+                        <Button DockPanel.Dock="Bottom" Content="Set up server…" Style="{StaticResource PrimaryButton}" Click="Server_Click" Margin="0,18,0,0" />
+                        <StackPanel>
+                            <DockPanel>
+                                <Border DockPanel.Dock="Right" Style="{StaticResource Badge}" Background="{DynamicResource AccentSoftBrush}">
+                                    <TextBlock Text="Step 1" FontSize="11" FontWeight="SemiBold" />
+                                </Border>
+                                <TextBlock Text="&#xE968;" Style="{StaticResource Icon}" FontSize="30" Foreground="{DynamicResource AccentBrush}" HorizontalAlignment="Left" />
+                            </DockPanel>
+                            <TextBlock Text="Management server" Style="{StaticResource H2}" Margin="0,14,0,6" />
+                            <TextBlock Style="{StaticResource Muted}" Text="Use this computer to manage others. You create policies, approve computers, review software requests and push agents from here." />
+                            <TextBlock Style="{StaticResource Caption}" Margin="0,10,0,0" TextWrapping="Wrap"
+                                       Text="Installs the server as a Windows service. Optionally installs the agent too, so this computer is managed as well." />
+                        </StackPanel>
+                    </DockPanel>
+                </Border>
+
+                <!-- Client -->
+                <Border Style="{StaticResource Card}" Margin="6,0,6,0" Padding="22">
+                    <DockPanel>
+                        <Button DockPanel.Dock="Bottom" Content="Connect to a server…" Style="{StaticResource PrimaryButton}" Click="Client_Click" Margin="0,18,0,0" />
+                        <StackPanel>
+                            <DockPanel>
+                                <Border DockPanel.Dock="Right" Style="{StaticResource Badge}">
+                                    <TextBlock Text="Step 2" FontSize="11" FontWeight="SemiBold" />
+                                </Border>
+                                <TextBlock Text="&#xE7F4;" Style="{StaticResource Icon}" FontSize="30" Foreground="{DynamicResource AccentBrush}" HorizontalAlignment="Left" />
+                            </DockPanel>
+                            <TextBlock Text="Managed client" Style="{StaticResource H2}" Margin="0,14,0,6" />
+                            <TextBlock Style="{StaticResource Muted}" Text="Install the agent on this computer and connect it to your management server. It receives software from its policy and keeps it up to date." />
+                            <TextBlock Style="{StaticResource Caption}" Margin="0,10,0,0" TextWrapping="Wrap"
+                                       Text="Replacing a computer? You'll be able to enter the old computer's identifier so the new one takes over its policy." />
+                        </StackPanel>
+                    </DockPanel>
+                </Border>
+
+                <!-- Standalone -->
+                <Border Style="{StaticResource Card}" Margin="12,0,0,0" Padding="22">
+                    <DockPanel>
+                        <Button DockPanel.Dock="Bottom" Content="Use standalone" Click="Standalone_Click" Margin="0,18,0,0" />
+                        <StackPanel>
+                            <TextBlock Text="&#xE770;" Style="{StaticResource Icon}" FontSize="30" Foreground="{StaticResource TextSecondaryBrush}" HorizontalAlignment="Left" />
+                            <TextBlock Text="Standalone (single computer)" Style="{StaticResource H2}" Margin="0,14,0,6" />
+                            <TextBlock Style="{StaticResource Muted}" Text="Search, install and update software on this computer only. No server or agent." />
+                            <TextBlock Style="{StaticResource Caption}" Margin="0,10,0,0" TextWrapping="Wrap"
+                                       Text="You can switch to client/server later from Settings." />
+                        </StackPanel>
+                    </DockPanel>
+                </Border>
+            </UniformGrid>
+
+            <Border Style="{StaticResource Card}" Margin="0,18,0,0">
+                <StackPanel>
+                    <TextBlock Text="Other ways to deploy agents" Style="{StaticResource H3}" />
+                    <TextBlock Style="{StaticResource Muted}" Margin="0,6,0,0" TextWrapping="Wrap"
+                               Text="Once the server is running you can push agents from its Detection &amp; deploy page (with administrator credentials, including on a domain). You can also install SoftwareCentre-Agent.msi with SERVERURL and THUMBPRINT using Group Policy, Intune or another deployment tool." />
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

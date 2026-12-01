@@ -17,6 +17,30 @@ public sealed class ServerStore
     {
         _path = path ?? Path.Combine(AppPaths.ServerData, "state.json");
         _state = Json.ReadFile<ServerState>(_path) ?? new ServerState();
+        var changed = false;
+        foreach (var c in _state.Clients.Where(c => string.IsNullOrWhiteSpace(c.Code))) { c.Code = NewCode(); changed = true; }
+        if (changed) Save();
+    }
+
+    const string CodeAlphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+
+    string NewCode()
+    {
+        while (true)
+        {
+            var b = RandomNumberGenerator.GetBytes(8);
+            var chars = b.Select(x => CodeAlphabet[x % CodeAlphabet.Length]).ToArray();
+            var code = $"SC-{new string(chars, 0, 4)}-{new string(chars, 4, 4)}";
+            if (_state.Clients.All(c => c.Code != code)) return code;
+        }
+    }
+
+    ClientRecord? FindByCodeOrId(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        var v = value.Trim();
+        return _state.Clients.FirstOrDefault(c => string.Equals(c.Code, v, StringComparison.OrdinalIgnoreCase) || c.Id == v
+                                                  || string.Equals(c.Code.Replace("-", ""), v.Replace("-", ""), StringComparison.OrdinalIgnoreCase));
     }
 
     void Save() => Json.WriteFile(_path, _state);
@@ -42,44 +66,72 @@ public sealed class ServerStore
             var id = req.Identity;
             var macs = id.Macs.Select(SystemInfo.NormaliseMac).Where(m => m.Length == 12).ToHashSet();
 
-            // Re-use a pre-staged or previous record for the same machine (MAC first, then hostname).
-            var existing = _state.Clients.FirstOrDefault(c => c.Macs.Any(m => macs.Contains(SystemInfo.NormaliseMac(m))))
-                           ?? _state.Clients.FirstOrDefault(c => c.Hostname.Equals(id.Hostname, StringComparison.OrdinalIgnoreCase));
+            ClientRecord? existing = null;
+            var how = "new";
+            if (!string.IsNullOrWhiteSpace(req.ReplaceCode))
+            {
+                existing = FindByCodeOrId(req.ReplaceCode);
+                if (existing != null) how = "replacement";
+            }
+            if (existing == null)
+            {
+                existing = _state.Clients.FirstOrDefault(c => c.Macs.Any(m => macs.Contains(SystemInfo.NormaliseMac(m))));
+                if (existing != null) how = "mac";
+            }
+            if (existing == null)
+            {
+                existing = _state.Clients.FirstOrDefault(c => c.Hostname.Equals(id.Hostname, StringComparison.OrdinalIgnoreCase));
+                if (existing != null) how = "hostname";
+            }
 
-            var client = existing ?? new ClientRecord();
+            var client = existing ?? new ClientRecord { Code = NewCode() };
             if (existing == null) _state.Clients.Add(client);
+            var wasApproved = client.Status == ClientStatus.Approved;
+            var previousHost = client.Hostname;
 
             ApplyIdentity(client, id);
             var token = NewSecret();
             client.TokenHash = Hash(token);
             client.RegisteredAt = DateTimeOffset.Now;
 
-            var autoApprove = false;
+            EnrolmentToken? et = null;
             if (!string.IsNullOrWhiteSpace(req.EnrolmentToken))
             {
                 _state.EnrolmentTokens.RemoveAll(t => t.ExpiresAt < DateTimeOffset.Now);
-                var et = _state.EnrolmentTokens.FirstOrDefault(t => HashEquals(t.TokenHash, req.EnrolmentToken!));
-                autoApprove = et?.AutoApprove == true;
+                et = _state.EnrolmentTokens.FirstOrDefault(t => HashEquals(t.TokenHash, req.EnrolmentToken!));
+                if (et?.PolicyNodeId != null && client.PolicyNodeId == null && _state.Policies.Any(p => p.Id == et.PolicyNodeId))
+                    client.PolicyNodeId = et.PolicyNodeId;
             }
+            var autoApprove = et?.AutoApprove == true;
 
             if (client.Status == ClientStatus.Rejected && !autoApprove)
             {
                 Save();
-                return new RegisterResponse { AgentId = client.Id, Token = token, Status = ClientStatus.Rejected, Message = "This client has been rejected by the administrator." };
+                return new RegisterResponse { AgentId = client.Id, Code = client.Code, Token = token, Status = ClientStatus.Rejected, Message = "This client has been rejected by the administrator." };
             }
 
-            if (autoApprove)
+            // A re-install on the same hardware (matched by MAC) keeps its approval, so its policy fires straight away.
+            if (autoApprove || (how == "mac" && wasApproved))
             {
                 client.Status = ClientStatus.Approved;
-                client.ApprovedAt = DateTimeOffset.Now;
+                client.ApprovedAt ??= DateTimeOffset.Now;
             }
             else
             {
                 client.Status = ClientStatus.Pending;
             }
+            if (how == "replacement") client.Notes = $"Replaces previous hardware ({previousHost}) since {DateTimeOffset.Now:dd MMM yyyy}.";
             Save();
-            AuditLog.Info("Server", $"Agent registered: {client.Hostname} ({client.MacSummary}) — {(autoApprove ? "auto-approved by enrolment token" : "awaiting approval")}.");
-            return new RegisterResponse { AgentId = client.Id, Token = token, Status = client.Status };
+
+            var detail = how switch
+            {
+                "mac" => $"matched existing record {client.Code} by MAC address (re-install)",
+                "hostname" => $"matched existing record {client.Code} by hostname",
+                "replacement" => $"replaces {client.Code} ({previousHost})",
+                _ => $"new identifier {client.Code}",
+            };
+            AuditLog.Info("Server", $"Agent registered: {client.Hostname} ({client.MacSummary}) — {detail}; status {client.Status}.");
+            return new RegisterResponse { AgentId = client.Id, Code = client.Code, Token = token, Status = client.Status };
         }
     }
 
@@ -107,6 +159,7 @@ public sealed class ServerStore
         c.OsVersion = id.OsVersion;
         c.LoggedOnUser = id.LoggedOnUser;
         c.AgentVersion = id.AgentVersion;
+        if (id.DiskTotalGb > 0) { c.DiskTotalGb = id.DiskTotalGb; c.DiskFreeGb = id.DiskFreeGb; }
     }
 
     public CheckInResponse CheckIn(ClientRecord client, CheckInRequest req, BrandingInfo? branding)
@@ -120,7 +173,7 @@ public sealed class ServerStore
             client.ChocolateyAvailable = req.ChocolateyAvailable;
             client.Busy = req.Busy;
 
-            var resp = new CheckInResponse { Status = client.Status, Policy = _state.Policy, Branding = branding };
+            var resp = new CheckInResponse { Status = client.Status, Policy = _state.Policy, Branding = branding, Code = client.Code, PolicyPath = PolicyPath(client.PolicyNodeId) };
             if (client.Status == ClientStatus.Approved)
             {
                 resp.Desired = DesiredFor(client);
@@ -197,29 +250,39 @@ public sealed class ServerStore
 
     List<SoftwareItem> DesiredFor(ClientRecord client)
     {
-        var listIds = new HashSet<string>(client.ListIds);
-        foreach (var rule in MatchingRules(client)) listIds.UnionWith(rule.ListIds);
-
         var items = new List<SoftwareItem>(client.Items);
-        foreach (var list in _state.Lists.Where(l => listIds.Contains(l.Id))) items.AddRange(list.Items);
+        items.AddRange(NodeItems(client.PolicyNodeId, 0));
         return items.GroupBy(i => i.Key).Select(g => g.First()).ToList();
     }
 
-    IEnumerable<AssignmentRule> MatchingRules(ClientRecord client)
+    /// <summary>A node's software plus its parent's when the node inherits (recursively).</summary>
+    IEnumerable<SoftwareItem> NodeItems(string? nodeId, int depth)
     {
-        foreach (var rule in _state.Rules.Where(r => r.Enabled))
+        if (nodeId == null || depth > 32) yield break;
+        var node = _state.Policies.FirstOrDefault(p => p.Id == nodeId);
+        if (node == null) yield break;
+        foreach (var i in node.Items) yield return i;
+        if (node.ParentId != null && node.InheritParent)
+            foreach (var i in NodeItems(node.ParentId, depth + 1)) yield return i;
+    }
+
+    public string PolicyPath(string? nodeId)
+    {
+        lock (_gate) return PolicyPathOf(_state.Policies, nodeId);
+    }
+
+    public static string PolicyPathOf(IReadOnlyList<PolicyNode> nodes, string? nodeId)
+    {
+        var parts = new List<string>();
+        var guard = 0;
+        while (nodeId != null && guard++ < 32)
         {
-            var patterns = rule.Pattern.Split(new[] { ',', ';', '\n' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            bool match = rule.Match switch
-            {
-                RuleMatch.AllClients => true,
-                RuleMatch.Hostname => patterns.Any(p => SystemInfo.MatchesWildcard(client.Hostname, p)),
-                RuleMatch.Domain => patterns.Any(p => SystemInfo.MatchesWildcard(client.Domain ?? "", p)),
-                RuleMatch.MacAddress => patterns.Select(SystemInfo.NormaliseMac).Any(p => client.Macs.Any(m => SystemInfo.NormaliseMac(m) == p)),
-                _ => false,
-            };
-            if (match) yield return rule;
+            var n = nodes.FirstOrDefault(p => p.Id == nodeId);
+            if (n == null) break;
+            parts.Insert(0, n.Name);
+            nodeId = n.ParentId;
         }
+        return parts.Count == 0 ? "Unassigned" : string.Join(" › ", parts);
     }
 
     public bool IsOnline(ClientRecord c)
@@ -238,9 +301,9 @@ public sealed class ServerStore
             {
                 Info = info,
                 Policy = _state.Policy,
-                Lists = Clone(_state.Lists),
-                Rules = Clone(_state.Rules),
+                Policies = Clone(_state.Policies.OrderBy(p => p.Order).ThenBy(p => p.Name).ToList()),
                 Reviews = Clone(_state.Reviews.Take(500).ToList()),
+                HasNvdApiKey = !string.IsNullOrWhiteSpace(_state.NvdApiKey),
                 Clients = _state.Clients.Select(c =>
                 {
                     var desired = DesiredFor(c);
@@ -252,12 +315,28 @@ public sealed class ServerStore
                         Record = copy,
                         Online = IsOnline(c),
                         Desired = desired,
-                        MatchedRuleNames = MatchingRules(c).Select(r => r.Name).ToList(),
+                        PolicyPath = PolicyPathOf(_state.Policies, c.PolicyNodeId),
                         OutstandingCount = desired.Count(d => !managed.Contains(d.Key)),
                     };
                 }).OrderBy(v => v.Record.Status).ThenBy(v => v.Hostname, StringComparer.OrdinalIgnoreCase).ToList(),
             };
         }
+    }
+
+    /// <summary>Inventory of every approved client (for vulnerability scanning).</summary>
+    public List<(string hostname, InstalledPackage pkg)> AllInventory()
+    {
+        lock (_gate)
+            return _state.Clients.Where(c => c.Status == ClientStatus.Approved)
+                .SelectMany(c => c.Inventory.Select(p => (c.Hostname, p))).ToList();
+    }
+
+    public string? NvdApiKey => Locked(() => _state.NvdApiKey);
+
+    public void SetNvdApiKey(string? key, string by)
+    {
+        Mutate(() => _state.NvdApiKey = string.IsNullOrWhiteSpace(key) ? null : key.Trim());
+        AuditLog.Info("Server", $"NVD API key {(string.IsNullOrWhiteSpace(key) ? "removed" : "updated")} by {by}.");
     }
 
     static T Clone<T>(T value) => Json.Deserialize<T>(Json.Serialize(value))!;
@@ -294,25 +373,85 @@ public sealed class ServerStore
         {
             var c = new ClientRecord
             {
+                Code = NewCode(),
                 Hostname = req.Hostname.Trim(),
                 Macs = req.Macs.Select(SystemInfo.PrettyMac).Where(m => m.Length > 0).ToList(),
                 Notes = req.Notes,
-                ListIds = req.ListIds,
+                PolicyNodeId = _state.Policies.Any(p => p.Id == req.PolicyNodeId) ? req.PolicyNodeId : null,
                 Status = ClientStatus.PreStaged,
             };
             _state.Clients.Add(c);
             Save();
-            AuditLog.Info("Server", $"Pre-staged client {c.Hostname} ({c.MacSummary}) by {by}.");
+            AuditLog.Info("Server", $"Pre-staged client {c.Hostname} ({c.MacSummary}) as {c.Code} in {PolicyPathOf(_state.Policies, c.PolicyNodeId)} by {by}.");
             return c;
         }
     }
 
     public bool SetAssignments(string id, AssignmentUpdate update, string by) => ClientOp(id, c =>
     {
-        c.ListIds = update.ListIds.Distinct().ToList();
         c.Items = update.Items.GroupBy(i => i.Key).Select(g => g.First()).ToList();
-        AuditLog.Info("Server", $"Assignments updated for {c.Hostname}: {c.ListIds.Count} list(s), {c.Items.Count} item(s) (by {by}).");
+        AuditLog.Info("Server", $"Computer-specific software for {c.Hostname}: {c.Items.Count} item(s) (by {by}).");
     });
+
+    public bool ReplaceClient(string newId, ReplaceClientRequest req, string by)
+    {
+        lock (_gate)
+        {
+            var target = _state.Clients.FirstOrDefault(c => c.Id == newId);
+            var old = FindByCodeOrId(req.Old);
+            if (target == null || old == null || old == target) return false;
+            target.Code = old.Code;
+            target.PolicyNodeId = old.PolicyNodeId;
+            target.Items = old.Items.Concat(target.Items).GroupBy(i => i.Key).Select(g => g.First()).ToList();
+            target.History = target.History.Concat(old.History).OrderByDescending(h => h.Timestamp).Take(300).ToList();
+            target.Notes = $"Replaces {old.Hostname} ({string.Join(", ", old.Macs)}) since {DateTimeOffset.Now:dd MMM yyyy}.";
+            target.Status = ClientStatus.Approved;
+            target.ApprovedAt = DateTimeOffset.Now;
+            _state.Clients.Remove(old);
+            Save();
+            AuditLog.Success("Server", $"{target.Hostname} now replaces {old.Hostname} as {target.Code} in {PolicyPathOf(_state.Policies, target.PolicyNodeId)} (by {by}). Its software will be installed.");
+            return true;
+        }
+    }
+
+    /// <summary>"Apply" from the policy editor: replaces the tree and computer placements atomically.</summary>
+    public string? ApplyPolicyTree(PolicyTreeUpdate update, string by)
+    {
+        lock (_gate)
+        {
+            var nodes = update.Nodes;
+            foreach (var n in nodes.Where(n => string.IsNullOrWhiteSpace(n.Id))) n.Id = Guid.NewGuid().ToString("N");
+            var ids = nodes.Select(n => n.Id).ToList();
+            if (ids.Distinct().Count() != ids.Count) return "Duplicate policy ids.";
+            var byId = nodes.ToDictionary(n => n.Id);
+            foreach (var n in nodes)
+            {
+                if (string.IsNullOrWhiteSpace(n.Name)) return "Every policy and folder needs a name.";
+                if (n.ParentId != null && !byId.ContainsKey(n.ParentId)) n.ParentId = null;
+                var seen = new HashSet<string>();
+                var cur = n;
+                while (cur?.ParentId != null)
+                {
+                    if (!seen.Add(cur.Id)) return $"\"{n.Name}\" is inside itself.";
+                    cur = byId.GetValueOrDefault(cur.ParentId);
+                }
+                n.Items = n.Items.GroupBy(i => i.Key).Select(g => g.First()).ToList();
+            }
+
+            int moved = 0;
+            foreach (var c in _state.Clients)
+            {
+                string? target = c.PolicyNodeId;
+                if (update.Placements.TryGetValue(c.Id, out var placed)) target = string.IsNullOrWhiteSpace(placed) ? null : placed;
+                if (target != null && !byId.ContainsKey(target)) target = null;
+                if (target != c.PolicyNodeId) { moved++; c.PolicyNodeId = target; }
+            }
+            _state.Policies = nodes;
+            Save();
+            AuditLog.Success("Policies", $"Policy changes applied by {by}: {nodes.Count(n => n.IsPolicy)} policies, {nodes.Count(n => !n.IsPolicy)} folders, {moved} computer(s) moved. Agents update at their next check-in.");
+            return null;
+        }
+    }
 
     public bool QueueAction(string id, AgentAction action, string by) => ClientOp(id, c =>
     {
@@ -332,55 +471,6 @@ public sealed class ServerStore
         }
     }
 
-    public SoftwareList UpsertList(SoftwareList list, string by)
-    {
-        lock (_gate)
-        {
-            if (string.IsNullOrWhiteSpace(list.Id)) list.Id = Guid.NewGuid().ToString("N");
-            list.Items = list.Items.GroupBy(i => i.Key).Select(g => g.First()).ToList();
-            var i = _state.Lists.FindIndex(l => l.Id == list.Id);
-            if (i >= 0) _state.Lists[i] = list; else _state.Lists.Add(list);
-            Save();
-            AuditLog.Info("Server", $"Software list saved: {list.Name} ({list.Items.Count} item(s)) by {by}.");
-            return list;
-        }
-    }
-
-    public bool DeleteList(string id, string by)
-    {
-        lock (_gate)
-        {
-            var removed = _state.Lists.RemoveAll(l => l.Id == id) > 0;
-            foreach (var c in _state.Clients) c.ListIds.Remove(id);
-            foreach (var r in _state.Rules) r.ListIds.Remove(id);
-            if (removed) { Save(); AuditLog.Warn("Server", $"Software list deleted by {by}."); }
-            return removed;
-        }
-    }
-
-    public AssignmentRule UpsertRule(AssignmentRule rule, string by)
-    {
-        lock (_gate)
-        {
-            if (string.IsNullOrWhiteSpace(rule.Id)) rule.Id = Guid.NewGuid().ToString("N");
-            var i = _state.Rules.FindIndex(r => r.Id == rule.Id);
-            if (i >= 0) _state.Rules[i] = rule; else _state.Rules.Add(rule);
-            Save();
-            AuditLog.Info("Server", $"Assignment rule saved: {rule.Name} ({rule.Match} = {rule.Pattern}) by {by}.");
-            return rule;
-        }
-    }
-
-    public bool DeleteRule(string id, string by)
-    {
-        lock (_gate)
-        {
-            var removed = _state.Rules.RemoveAll(r => r.Id == id) > 0;
-            if (removed) { Save(); AuditLog.Warn("Server", $"Assignment rule deleted by {by}."); }
-            return removed;
-        }
-    }
-
     public bool ApproveReview(string id, ApproveReviewRequest req, string by)
     {
         lock (_gate)
@@ -391,10 +481,10 @@ public sealed class ServerStore
             var item = review.Item.Clone();
             item.Scope = InstallScope.Machine;
 
-            if (!string.IsNullOrWhiteSpace(req.AddToListId))
+            if (!string.IsNullOrWhiteSpace(req.AddToPolicyNodeId))
             {
-                var list = _state.Lists.FirstOrDefault(l => l.Id == req.AddToListId);
-                if (list != null && list.Items.All(i => i.Key != item.Key)) list.Items.Add(item);
+                var node = _state.Policies.FirstOrDefault(l => l.Id == req.AddToPolicyNodeId);
+                if (node != null && node.Items.All(i => i.Key != item.Key)) node.Items.Add(item);
             }
 
             foreach (var c in _state.Clients.Where(c => targets.Contains(c.Id)))
@@ -449,7 +539,7 @@ public sealed class ServerStore
         Mutate(() =>
         {
             _state.EnrolmentTokens.RemoveAll(t => t.ExpiresAt < DateTimeOffset.Now);
-            _state.EnrolmentTokens.Add(new EnrolmentToken { TokenHash = Hash(token), ExpiresAt = expires, AutoApprove = req.AutoApprove, CreatedBy = by });
+            _state.EnrolmentTokens.Add(new EnrolmentToken { TokenHash = Hash(token), ExpiresAt = expires, AutoApprove = req.AutoApprove, PolicyNodeId = req.PolicyNodeId, CreatedBy = by });
         });
         return new EnrolmentTokenResponse { Token = token, ExpiresAt = expires };
     }

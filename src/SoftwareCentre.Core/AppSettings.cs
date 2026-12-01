@@ -15,6 +15,15 @@ public sealed class AppSettings
     public bool CheckDependenciesOnStart { get; set; } = true;
     public string? LastServerUrl { get; set; }
 
+    /// <summary>Client/server is the default. Standalone must be chosen explicitly in first-run setup.</summary>
+    public bool StandaloneMode { get; set; }
+    public bool CheckForAppUpdates { get; set; } = true;
+    public bool IncludePreReleases { get; set; } = true;
+    public string UpdateRepository { get; set; } = "jacksontechworks-uk/softwarecenter";
+    public string? SkippedVersion { get; set; }
+    /// <summary>Optional NVD API key (raises the CVE lookup rate limit).</summary>
+    public string? NvdApiKey { get; set; }
+
     static string FilePath => Path.Combine(AppPaths.UserData, "settings.json");
 
     static AppSettings? _current;

@@ -11,7 +11,7 @@ using SoftwareCentre.Core.Server;
 
 namespace SoftwareCentre;
 
-public enum AppMode { Standalone, Server, Client }
+public enum AppMode { Setup, Standalone, Server, Client }
 
 public static class AppModeDetector
 {
@@ -20,7 +20,8 @@ public static class AppModeDetector
         if (forceClient) return AppMode.Client;
         if (ServerRoleInstaller.IsInstalled) return AppMode.Server;
         if (AgentInstaller.IsInstalled) return AppMode.Client;
-        return AppMode.Standalone;
+        // Client/server is the default way to run; standalone has to be chosen explicitly in first-run setup.
+        return Core.AppSettings.Current.StandaloneMode ? AppMode.Standalone : AppMode.Setup;
     }
 }
 

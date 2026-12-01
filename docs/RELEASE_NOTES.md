@@ -1,27 +1,26 @@
-## Software Centre — first release of the rebuild
+## Software Centre 1.0.0 beta 2
 
-A full rebuild of Software Centre as a single, self-contained Windows executable, with a standalone mode and a new client/server management mode.
+> **Client/server is now the default.** On first run Software Centre asks how the computer will be used. Set up the **management server** first (optionally with the agent on the same machine), then connect clients. **Standalone** has to be chosen explicitly.
 
-> **Set up the server first.** Run `SoftwareCentre.exe` on your management machine and choose **Settings → Enable server role**. Then connect clients from the app (**Settings → Connect this PC to a server**), push agents from **Detection & deploy**, or use the agent MSI.
+### New
+- **Policies** with folders, inheritance and drag & drop. They replace software lists and assignment rules. A policy (e.g. *Classroom 4*) holds software for every computer in it. Folders (e.g. *Student PCs*, *Teacher*) add their own software and can inherit the policy's software or not. Drag computers anywhere in the tree, then click **Apply changes** to update the agents.
+- **Agent identifiers** (`SC-XXXX-XXXX`). A Windows re-install on the same hardware is recognised by MAC address and gets its policy back automatically. Replacement hardware can take over an old computer's identifier, from the client, the MSI (`REPLACEID`) or the server.
+- **Vulnerabilities**: CVE detection against the NIST NVD with CVSS severity and CISA known-exploited flags. It runs daily on the server, and you can queue updates for the affected computers in one click.
+- **This PC panel**: OS, hostname, IP, MAC, agent status and identifier, a live disk-activity graph and system-drive usage.
+- **Application self-update** from GitHub releases. It stops the services, replaces the program, restarts the services and relaunches.
+- **Agent updates**: automatic, scheduled (a chosen hour) or manual.
+- Branding applies immediately: the company name under the product name reflects what you enter in Branding.
+
+### Changed
+- All company naming removed. Defaults are now plain "Software Centre", with an empty company name.
+- "Clients" is now "Computers", and "Agent policy" is now "Agent settings".
 
 ### Downloads
-- **SoftwareCentre.exe**: everything in one file (UI, server, agent, tray). No installer needed.
-- **SoftwareCentre-Agent.msi**: the agent only, for single-machine or third-party deployment:
-  `msiexec /i SoftwareCentre-Agent.msi SERVERURL=https://SERVER:8531 THUMBPRINT=<fingerprint> /qn`
-- **SoftwareCentre-x.y.z-win-x64.zip**: both files, plus a sample branding file and the README.
-- **SHA256SUMS.txt**: checksums.
+- **SoftwareCentre.exe**: everything in one file.
+- **SoftwareCentre-Agent.msi**: `msiexec /i SoftwareCentre-Agent.msi SERVERURL=https://SERVER:8531 THUMBPRINT=<fingerprint> [REPLACEID=SC-XXXX-XXXX] /qn`
+- **SoftwareCentre-x.y.z-win-x64.zip**, **SHA256SUMS.txt**
 
-### Highlights
-- winget (primary) + Chocolatey (secondary). Missing package managers are detected and installed.
-- Install for the current user or machine-wide as administrator. Software Centre keeps what it installs up to date.
-- Live audit log (persisted, CSV export).
-- Management server as a Windows service with HTTPS and a pinned certificate.
-- Agent as a Windows service with a tray icon. Agents register and wait for approval. Unreachable agents are flagged.
-- Software lists assigned by hostname / MAC / domain rules, directly to a client, or pre-staged.
-- Self-service requests from clients go to a **Review** queue, then deploy to the chosen systems.
-- Network / Active Directory detection, with credentialed remote agent deployment.
-- White-label branding (name, colours, logo) that the server pushes to its clients.
-
-### Known limitations in this release
-- Server deployments install software machine-wide (as SYSTEM). Per-user assignments are not yet supported.
-- winget truncates very long package Ids in its text output. Software Centre resolves these through `winget export` where possible.
+### Notes
+- Beta 1 installs don't update themselves (they have no updater). Replace `SoftwareCentre.exe` manually once. From this version on, updates are automatic.
+- CVE matching is best-effort and depends on NVD product naming. Without an NVD API key, the first scan of many packages takes a while.
+- Policy data from beta 1 (software lists and rules) isn't migrated.

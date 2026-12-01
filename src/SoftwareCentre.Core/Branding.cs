@@ -12,9 +12,9 @@ namespace SoftwareCentre.Core;
 /// </summary>
 public sealed class Branding
 {
-    public string ProductName { get; set; } = "Sterling Software Centre";
+    public string ProductName { get; set; } = "Software Centre";
     public string ShortName { get; set; } = "Software Centre";
-    public string CompanyName { get; set; } = "Sterling Tech";
+    public string CompanyName { get; set; } = "";
     public string AccentColor { get; set; } = "#0F6CBD";
     public string? SupportUrl { get; set; }
     public string? SupportEmail { get; set; }

@@ -78,7 +78,7 @@ public static class TrayApp
                 ClientStatus.Rejected => "Rejected by administrator",
                 _ => "Connecting…",
             };
-            status.Text = text;
+            status.Text = string.IsNullOrEmpty(s.AgentCode) ? text : $"{text} ({s.AgentCode})";
             tray.Text = Trim($"{brand.ShortName}: {text}");
 
             if (initialised)
