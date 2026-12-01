@@ -29,6 +29,8 @@
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="..\SoftwareCentre.Core\SoftwareCentre.Core.csproj" />
+    <!-- ServiceBase for the agent/server Windows services (Microsoft package, bundled into the single exe). -->
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="10.0.0" />
   </ItemGroup>
 
   <ItemGroup>
