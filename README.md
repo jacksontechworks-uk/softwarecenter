@@ -114,17 +114,31 @@ Office                         ← top-level policy: Microsoft 365, 7-Zip
 
 ### Updates and patching
 
-Policies handle installs **and** updates for their software.
+Policies handle installs **and** updates for their software. Open a policy to see its **Software**, its **Updates** and its **Update settings**.
 
-- **Detecting updates**: agents report the versions they have and the updates available. The **Updates** button on the Policies page (and the Dashboard) lists every update found for policy software, per policy, with the computers affected.
-- **Update mode (per policy)**:
-  - *Automatic*: agents install updates themselves, either **as soon as they find them** or **only during a maintenance window** (days of the week and a time range, in the computer's local time; the window can run past midnight, e.g. 22:00–04:00).
-  - *Manual*: updates are installed only when you deploy them. Use this for production and keep a pilot or test policy on *Automatic*, or deploy to it first.
-- **Restart after updates (per policy)**: *never*, *only if an update needs it* (the installer reports a pending restart), or *always after updates*. Signed-in users get a warning first (1 minute to 2 hours), and the restart is recorded in the computer's history. This applies to automatic and deployed updates.
-- **Deploying**: deploy one update, everything for one policy (*Deploy updates* in the policy), or everything for all policies. Agents install it at their next check-in and the console shows the new version once their inventory refreshes.
-- **Hold updates**: tick *Hold updates* next to an app in a policy (or *Hold selected* in the Updates list) to stop it being updated, for example when a recent update has a bug. Held apps are skipped by automatic and deployed updates until you untick them.
-- **Removing software uninstalls it**: when you remove an app from a policy and apply, it is uninstalled from the computers that got it from that policy, unless they also get it from another policy or individually. This also lets you back out a bad update: remove the app, then add it back with a pinned version.
-- Every update, hold and uninstall is recorded in the server's activity log and in each computer's history.
+**Finding updates**
+- Agents report the versions they have and the updates available.
+- The server can also **scan on a schedule** (Settings → *Update cache and scanning*), checking the latest version of every app in your policies (winget and Chocolatey). New versions are written to the activity log and shown on the Dashboard and the Policies page.
+
+**Approving updates** (*Updates for software in this policy*)
+- **Approve and deploy** installs the selected updates on the policy's computers now. **Deploy all** does every approved one.
+- **Exclude version** means that version is never installed (e.g. a known-bad release); later versions are offered as usual. **Allow excluded** clears the list.
+- **Auto-approve** (per app) installs that app's updates automatically even in a *Manual* policy.
+- **Hold** (per app) means the app isn't updated at all.
+- **Roll back…** puts an app back to an earlier version on every computer in the policy and pins it there, using the update cache when it has that version.
+- **Disable** a policy (tick box in the policy, or right-click) to stop it deploying anything (handy for pre-stage, dev and test policies). Nothing is uninstalled, and you can enable it again later.
+
+**Update settings** (per policy)
+- *Automatic* updates install **as soon as found**, during a **maintenance window** (days + hours, can run past midnight), or **on set days at a set time** (runs later that day if the computer was off). *Manual* updates install only when you approve them.
+- **Open apps**: *ask the user* to close the app (e.g. ask 2 times every 2 hours, then a final 5-minute warning before it's closed), *close it automatically*, or *never close it* (update once it's closed). Prompts come from the agent's icon by the clock.
+- **Restart**: never / only if an update needs it / always. Then *after a warning*, *at a set time* (e.g. 03:00), or *ask the user* (postpone N times, then a final warning).
+- Removing an app from a policy uninstalls it from the computers that got it from that policy, unless they also get it from another policy or individually.
+- Every approval, deployment, exclusion, roll-back, prompt, restart and uninstall is recorded in the server's activity log and in each computer's history.
+
+**Update cache** (optional, Settings → *Update cache and scanning*)
+- Keeps updates in `%ProgramData%\SoftwareCentre\Updates` on the server. Agents install them from there instead of each going to the internet. This also avoids Chocolatey's download limits. winget installers are checked by winget against the SHA-256 in the manifest; Chocolatey packages are checked by the agent.
+- Keeps the newest *N* versions of each app (default 3), so you can roll back to them. It removes versions older than *X* days and enforces a size limit (default 5 GB, oldest first). You can clean up or empty it at any time; these options only apply while the cache is on.
+- The sidebar card shows how much space the update cache and the local repository use.
 
 Policies from earlier versions are converted automatically: top-level policies stay policies, folders with software become policies that inherit, and empty folders stay folders.
 

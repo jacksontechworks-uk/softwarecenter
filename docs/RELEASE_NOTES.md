@@ -1,3 +1,23 @@
+## Software Centre 1.0.6
+
+### Patch management
+- **Updates for software in this policy**: each policy lists the updates found for its apps (installed and available versions, cached or not, computers affected, status). From there you can **approve and deploy**, **exclude a version** or **allow excluded** versions.
+- **Auto-approve** per app (updates install automatically even in Manual policies) and **Hold** per app.
+- **Roll back…** an app to an earlier version on every computer in the policy, pinned until you clear it. Cached versions are offered first.
+- **Scheduling**: updates as soon as found, in a maintenance window, or **on set days at a set time**. Manual mode is unchanged.
+- **Open apps**: ask the user to close the app (a set number of times at an interval, then a final countdown), close it automatically, or never close it. Prompts appear from the tray icon.
+- **Restarts**: after a warning, **at a set time**, or **ask the user** with a limited number of postpones and a final warning.
+- **Enable / disable policies**: a disabled policy deploys nothing until enabled again (useful for test/pre-stage policies). Disabled policies are dimmed in the tree and sidebar.
+
+### Update cache and scanning (server)
+- **Scheduled scan** of the latest versions of policy software (winget and Chocolatey). New versions are logged and shown in the console.
+- **Optional update cache** in `ProgramData\SoftwareCentre\Updates`: agents install cached updates from the server. Cleanup rules are configurable (versions to keep, maximum age, size limit), with manual clean-up and empty.
+- The sidebar server card shows how much space the update cache and the repository use.
+
+### Console
+- **Policies overview**: a summary at the top of the Policies page (policies enabled/disabled, folders, computers, apps managed, updates waiting, update cache).
+- Fixed drop-down lists showing internal text (e.g. “NodeLine { Id = … }”) instead of their labels.
+
 ## Software Centre 1.0.5
 
 ### Patching automation
