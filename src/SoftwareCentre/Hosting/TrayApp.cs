@@ -25,11 +25,7 @@ public static class TrayApp
         System.Windows.Forms.Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         var brand = Branding.Current;
 
-        Icon icon;
-        try { icon = Icon.ExtractAssociatedIcon(AppPaths.ExePath) ?? SystemIcons.Application; }
-        catch { icon = SystemIcons.Application; }
-
-        using var tray = new NotifyIcon { Icon = icon, Text = Trim(brand.ShortName), Visible = true };
+        using var tray = new NotifyIcon { Icon = TrayIcon(), Text = Trim(brand.ShortName), Visible = true };
         var menu = new ContextMenuStrip();
         var title = new ToolStripMenuItem(brand.ProductName) { Enabled = false, Font = new Font(SystemFonts.MenuFont ?? SystemFonts.DefaultFont, FontStyle.Bold) };
         var status = new ToolStripMenuItem("Checking agent…") { Enabled = false };
@@ -117,11 +113,55 @@ public static class TrayApp
         var timer = new System.Windows.Forms.Timer { Interval = 30000 };
         timer.Tick += async (_, _) => { try { await PollAsync(); } catch { } };
         timer.Start();
+
+        // Follow branding changes (set on the server, or received from it by the agent) without restarting.
+        var stamp = Branding.Stamp();
+        var brandingTimer = new System.Windows.Forms.Timer { Interval = 10000 };
+        brandingTimer.Tick += (_, _) =>
+        {
+            var now = Branding.Stamp();
+            if (now == stamp) return;
+            stamp = now;
+            Branding.Reload();
+            var old = tray.Icon;
+            tray.Icon = TrayIcon();
+            if (old != null && !ReferenceEquals(old, SystemIcons.Application)) old.Dispose();
+        };
+        brandingTimer.Start();
         _ = PollAsync();
 
         System.Windows.Forms.Application.Run();
         timer.Stop();
         return 0;
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool DestroyIcon(IntPtr handle);
+
+    /// <summary>The branded app icon (icon.png in ProgramData) or the built-in one.</summary>
+    static Icon TrayIcon()
+    {
+        try
+        {
+            if (Branding.Current.ResolvedIconPath is { } png)
+            {
+                using var src = new Bitmap(png);
+                var size = SystemInformation.SmallIconSize.Width <= 16 ? 32 : 64;
+                using var bmp = new Bitmap(size, size);
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                    g.DrawImage(src, 0, 0, size, size);
+                }
+                var h = bmp.GetHicon();
+                var icon = (Icon)Icon.FromHandle(h).Clone();
+                DestroyIcon(h);
+                return icon;
+            }
+        }
+        catch { }
+        try { return Icon.ExtractAssociatedIcon(AppPaths.ExePath) ?? SystemIcons.Application; }
+        catch { return SystemIcons.Application; }
     }
 
     /// <summary>Sets HKCU\Control Panel\NotifyIconSettings\*\IsPromoted=1 for our icon if the user hasn't chosen otherwise.</summary>

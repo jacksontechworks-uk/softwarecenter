@@ -25,6 +25,7 @@
         <Border DockPanel.Dock="Bottom" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Padding="22,12">
             <DockPanel>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Button Content="Server details…" Click="ServerDetails_Click" Margin="0,0,8,0" ToolTip="See which server this computer uses, or change to another server" />
                     <Button Content="Check in now" Click="CheckIn_Click" />
                     <Button x:Name="RequestButton" Content="Request software…" Style="{StaticResource PrimaryButton}" Click="Request_Click" Margin="8,0,0,0" />
                 </StackPanel>

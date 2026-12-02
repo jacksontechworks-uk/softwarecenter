@@ -36,6 +36,8 @@
   <ItemGroup>
     <Resource Include="Assets\logo.png" />
     <Resource Include="Assets\app.ico" />
+    <!-- Built-in artwork also embedded for the server's web page (served when no custom logo/icon is set). -->
+    <EmbeddedResource Include="Assets\logo.png" LogicalName="SoftwareCentre.Default.logo.png" />
   </ItemGroup>
 
 </Project>

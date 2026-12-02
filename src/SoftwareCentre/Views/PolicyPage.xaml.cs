@@ -20,6 +20,7 @@ public partial class PolicyPage : UserControl, IPage
         if (ServerContext.Snapshot == null) await ServerContext.RefreshAsync();
         var p = ServerContext.Snapshot?.Policy ?? new AgentPolicy();
         RequireJoinKey.IsChecked = p.RequireJoinKey;
+        WaitForPolicies.IsChecked = p.WaitForPoliciesOnJoin;
         AllowSelfService.IsChecked = p.AllowSelfService;
         RequireApproval.IsChecked = p.SelfServiceMode == SelfServiceMode.RequireApproval;
         InstallThenReview.IsChecked = p.SelfServiceMode == SelfServiceMode.InstallThenReview;
@@ -49,6 +50,7 @@ public partial class PolicyPage : UserControl, IPage
         var policy = new AgentPolicy
         {
             RequireJoinKey = RequireJoinKey.IsChecked == true,
+            WaitForPoliciesOnJoin = WaitForPolicies.IsChecked == true,
             AllowSelfService = AllowSelfService.IsChecked == true,
             UseServerRepository = current.UseServerRepository,
             RepositoryInternetFallback = current.RepositoryInternetFallback,

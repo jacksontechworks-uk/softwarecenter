@@ -52,14 +52,24 @@ public sealed class AgentService
             try
             {
                 await CheckInAsync(ct);
+                _status.IdentityMismatch = false;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
             catch (Exception ex)
             {
                 _status.ServerReachable = false;
+                _status.IdentityMismatch = IsIdentityFailure(ex);
                 _status.LastError = Describe(ex);
                 AuditLog.Warn("Agent", $"Check-in failed: {_status.LastError}");
                 delay = TimeSpan.FromSeconds(30);
+                // The server may have moved to another port or interface: try its other known addresses. Each one must
+                // present the same certificate, so another machine can't take over.
+                try
+                {
+                    if (await TryKnownEndpointsAsync(ct)) { _status.IdentityMismatch = false; delay = TimeSpan.FromSeconds(1); }
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
+                catch { }
             }
             try { await _checkInSignal.WaitAsync(delay, ct); } catch (OperationCanceledException) { break; }
         }
@@ -68,10 +78,14 @@ public sealed class AgentService
         AuditLog.Info("Agent", "Agent stopped.");
     }
 
+    static bool IsIdentityFailure(Exception ex) =>
+        ex is HttpRequestException { InnerException: System.Security.Authentication.AuthenticationException };
+
     static string Describe(Exception ex) => ex switch
     {
         HttpRequestException h when h.InnerException is System.Security.Authentication.AuthenticationException =>
-            "The server's certificate does not match the pinned thumbprint.",
+            "The server's identity could not be verified: it presented a different certificate from the one this computer trusts. " +
+            "The agent stays disconnected until an administrator enters the new server details on this computer (Server details → Change server).",
         HttpRequestException h => $"Cannot reach the server ({h.Message})",
         TaskCanceledException => "The server did not respond in time.",
         _ => ex.Message,
@@ -90,6 +104,54 @@ public sealed class AgentService
             ? new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", $"{_cfg.AgentId}:{_cfg.Token}")
             : null;
         return _http;
+    }
+
+    /// <summary>Does this address answer as the same server (same pinned certificate)?</summary>
+    async Task<bool> SameServerAsync(string url, CancellationToken ct)
+    {
+        try
+        {
+            using var http = ServerCertificate.CreatePinnedClient(url, _cfg.Thumbprint, timeout: TimeSpan.FromSeconds(8));
+            using var r = await http.GetAsync("api/info", ct);
+            return r.IsSuccessStatusCode;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch { return false; }
+    }
+
+    async Task<bool> TryKnownEndpointsAsync(CancellationToken ct)
+    {
+        if (!_cfg.HasServer || string.IsNullOrWhiteSpace(_cfg.Thumbprint)) return false;
+        foreach (var url in _cfg.KnownEndpoints.Where(u => !string.Equals(u, _cfg.ServerUrl, StringComparison.OrdinalIgnoreCase)).Take(8))
+        {
+            if (!await SameServerAsync(url, ct)) continue;
+            AuditLog.Warn("Agent", $"The server is not answering at {_cfg.ServerUrl}; it answered with the same identity at {url}. Using that address from now on.");
+            _cfg.SwitchServerUrl(url);
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>After a port/interface change on the server, move to the address it now prefers (same identity only).</summary>
+    async Task FollowServerAddressAsync(CheckInResponse ci, CancellationToken ct)
+    {
+        if (ci.Endpoints.Count > 0)
+        {
+            var known = ci.Endpoints.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (!known.SequenceEqual(_cfg.KnownEndpoints)) { _cfg.KnownEndpoints = known; _cfg.Save(); }
+        }
+        if (string.IsNullOrWhiteSpace(ci.PreferredUrl) || !Uri.TryCreate(ci.PreferredUrl, UriKind.Absolute, out var preferred)) return;
+        var current = new Uri(_cfg.ServerUrl!);
+        if (current.Port == preferred.Port) return;                     // nothing moved
+        // Same host name/IP we use today, on the new port, first; then the server's own suggestions.
+        var candidates = new[] { $"https://{current.Host}:{preferred.Port}", ci.PreferredUrl }.Concat(ci.Endpoints).Distinct(StringComparer.OrdinalIgnoreCase);
+        foreach (var url in candidates)
+        {
+            if (!await SameServerAsync(url, ct)) continue;
+            AuditLog.Info("Agent", $"The server moved to port {preferred.Port}. Now using {url} (identity verified).");
+            _cfg.SwitchServerUrl(url);
+            return;
+        }
     }
 
     bool _updateRequested;
@@ -129,7 +191,7 @@ public sealed class AgentService
         if (!_cfg.IsRegistered && DateTimeOffset.Now < _refusedUntil) return;
         if (!_cfg.IsRegistered)
         {
-            var reg = await Http().PostAsJsonAsync("api/agent/register", new RegisterRequest { Identity = Identity(), EnrolmentToken = _cfg.EnrolmentToken, ReplaceCode = _cfg.ReplaceCode, JoinKey = _cfg.JoinKey, PreviousCode = _cfg.Code }, Json.Options, ct);
+            var reg = await Http().PostAsJsonAsync("api/agent/register", new RegisterRequest { Identity = Identity(), EnrolmentToken = _cfg.EnrolmentToken, ReplaceCode = _cfg.ReplaceCode, JoinKey = _cfg.JoinKey, PreviousCode = _cfg.Code, LastPolicyCode = _cfg.PolicyCode }, Json.Options, ct);
             if (reg.StatusCode is System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.TooManyRequests)
             {
                 RegisterResponse? refused = null;
@@ -192,6 +254,10 @@ public sealed class AgentService
         _status.ServerName = ci.ServerName;
         _status.AllowSelfService = ci.Policy.AllowSelfService;
         if (ci.Code != null && ci.Code != _cfg.Code) { _cfg.Code = ci.Code; _cfg.Save(); }
+        // Remember the policy identifier (not cleared while the server is still waiting for it to be imported).
+        if (ci.PolicyCode != null && ci.PolicyCode != _cfg.PolicyCode) { _cfg.PolicyCode = ci.PolicyCode; _cfg.Save(); }
+        _status.PolicyCode = ci.PolicyCode;
+        _status.AwaitingPolicyCode = ci.AwaitingPolicyCode;
         _status.LastCheckIn = DateTimeOffset.Now;
         _status.ServerReachable = true;
         _status.LastError = null;
@@ -201,6 +267,7 @@ public sealed class AgentService
         if (previous != ci.Status) AuditLog.Info("Agent", $"Status: {ci.Status}.");
 
         if (ci.Branding != null) await ApplyBrandingAsync(ci.Branding, ct);
+        try { await FollowServerAddressAsync(ci, ct); } catch (Exception ex) when (ex is not OperationCanceledException) { AuditLog.Debug("Agent", $"Address check skipped: {ex.Message}"); }
 
         if (ci.Status == ClientStatus.Approved)
         {
@@ -258,40 +325,44 @@ public sealed class AgentService
         }
     }
 
+    /// <summary>
+    /// Mirrors the server's logo and app icon (the only branding). Images are checked against the SHA-256 the server sent
+    /// over the pinned connection before they are used; a server with no custom image resets this computer to the built-in one.
+    /// </summary>
     async Task ApplyBrandingAsync(BrandingInfo b, CancellationToken ct)
     {
         try
         {
+            if (!b.IconsOnly) return;   // older server: leave branding alone
             var current = Branding.Current;
-            if (current.ProductName == b.ProductName && current.CompanyName == b.CompanyName && current.AccentColor == b.AccentColor
-                && current.ShortName == b.ShortName && current.LoadedFrom != null && LogoMatches(current, b.LogoSha256)) return;
+            var logoNow = Branding.Sha256(current.ResolvedLogoPath);
+            var iconNow = Branding.Sha256(current.ResolvedIconPath);
+            if (Same(logoNow, b.LogoSha256) && Same(iconNow, b.IconSha256)) return;
 
-            string? logoTmp = null;
-            if (b.LogoSha256 != null)
+            async Task<string?> Fetch(string url, string? sha, string? now, string name)
             {
-                var bytes = await Http().GetByteArrayAsync("api/branding/logo", ct);
-                logoTmp = Path.Combine(Path.GetTempPath(), "sc-logo.png");
-                await File.WriteAllBytesAsync(logoTmp, bytes, ct);
+                if (Same(now, sha)) return null;                     // unchanged: keep
+                if (sha == null) return "";                          // server uses the built-in image
+                var bytes = await Http().GetByteArrayAsync(url, ct);
+                if (!string.Equals(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)), sha, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException($"The {name} downloaded from the server failed its checksum.");
+                var tmp = Path.Combine(AppPaths.AgentData, $"branding-{name}.png");
+                await File.WriteAllBytesAsync(tmp, bytes, ct);
+                return tmp;
             }
-            var nb = new Branding
-            {
-                ProductName = b.ProductName, ShortName = b.ShortName, CompanyName = b.CompanyName, AccentColor = b.AccentColor,
-                SupportUrl = b.SupportUrl, SupportEmail = b.SupportEmail, LogoFile = current.LogoFile,
-            };
-            nb.SaveMachine(logoTmp);
-            AuditLog.Info("Agent", $"Branding updated from server: {b.ProductName}.");
+
+            var logo = await Fetch("api/branding/logo", b.LogoSha256, logoNow, "logo");
+            var icon = await Fetch("api/branding/icon", b.IconSha256, iconNow, "icon");
+            Branding.SaveMachine(logo, icon);
+            foreach (var f in new[] { logo, icon }) if (!string.IsNullOrEmpty(f)) try { File.Delete(f); } catch { }
+            AuditLog.Info("Agent", $"Branding updated from the server ({(b.LogoSha256 == null && b.IconSha256 == null ? "built-in logo and icon" : "custom logo/icon")}).");
         }
         catch (Exception ex)
         {
             AuditLog.Debug("Agent", $"Branding sync skipped: {ex.Message}");
         }
-    }
 
-    static bool LogoMatches(Branding b, string? sha)
-    {
-        if (sha == null) return true;
-        if (b.ResolvedLogoPath == null || !File.Exists(b.ResolvedLogoPath)) return false;
-        return string.Equals(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(b.ResolvedLogoPath))), sha, StringComparison.OrdinalIgnoreCase);
+        static bool Same(string? a, string? b) => string.Equals(a ?? "", b ?? "", StringComparison.OrdinalIgnoreCase);
     }
 
     async Task FlushResultsAsync(CancellationToken ct)
@@ -367,6 +438,8 @@ public sealed class AgentService
             await DependencyBootstrapper.EnsureChocolateyAsync(null, ct);
         }
 
+        var updated = new List<(JobResult Result, UpdateSchedule? Schedule)>();
+
         // 1. Explicit actions (admin, approved reviews, self-service).
         while (_queue.TryDequeue(out var action))
         {
@@ -406,6 +479,7 @@ public sealed class AgentService
                     _status.CurrentActivity = job.Describe();
                     var r = await RunJobAsync(job, ct);
                     Record(job, r, action.Trigger, action.Id);
+                    if (job.Action == PackageAction.Upgrade && r.Success) updated.Add((r, action.Item.Schedule));
                     break;
             }
         }
@@ -427,21 +501,41 @@ public sealed class AgentService
         }
 
         // 3. Keep managed software up to date (from the server repository first, then the internet).
-        if (policy.AutoUpdateManaged && DateTimeOffset.Now - _lastUpdateCheck > TimeSpan.FromHours(Math.Max(1, policy.UpdateCheckHours)))
+        //    Each policy decides when: as soon as an update is found, or only in its maintenance window.
+        var now = DateTime.Now;
+        var windowed = desired.Where(d => !d.ManualUpdates && d.Schedule is { Timing: UpdateTiming.MaintenanceWindow }).ToList();
+        var openWindows = windowed.Where(d => d.Schedule!.IsOpen(now)).Select(d => d.Schedule!.WindowKey(now) + "|" + d.Key).ToList();
+        var windowPassDue = openWindows.Any(k => !_windowPasses.Contains(k));
+        var intervalDue = DateTimeOffset.Now - _lastUpdateCheck > TimeSpan.FromHours(Math.Max(1, policy.UpdateCheckHours));
+        if (policy.AutoUpdateManaged && (intervalDue || windowPassDue))
         {
             _status.CurrentActivity = "Updating managed software";
             _lastUpdateCheck = DateTimeOffset.Now;
-            // Apps on hold, or in policies whose updates are deployed from the console, are left alone here.
+            foreach (var k in openWindows) _windowPasses.Add(k);
+            if (_windowPasses.Count > 500) _windowPasses.Clear();
+            // Apps on hold, in policies whose updates are deployed from the console, or outside their maintenance window wait.
             var manual = desired.Where(d => d.ManualUpdates).Select(d => d.Key).ToHashSet();
+            var closed = windowed.Where(d => !d.Schedule!.IsOpen(now)).Select(d => d.Key).ToHashSet();
             if (manual.Count > 0) AuditLog.Info("Auto-update", $"{manual.Count} app(s) are updated only when the server deploys an update: {string.Join(", ", desired.Where(d => d.ManualUpdates).Select(d => d.DisplayName))}.");
-            if (policy.UseServerRepository) await UpdateFromRepositoryAsync(manual, ct);
+            if (closed.Count > 0) AuditLog.Info("Auto-update", $"{closed.Count} app(s) wait for their maintenance window: {string.Join(", ", windowed.Where(d => closed.Contains(d.Key)).Select(d => $"{d.DisplayName} ({d.Schedule!.Describe()})"))}.");
+            var skip = manual.Concat(closed).ToHashSet();
+            var schedules = desired.Where(d => d.Schedule != null).GroupBy(d => d.Key).ToDictionary(g => g.Key, g => g.First().Schedule);
+            if (policy.UseServerRepository)
+                foreach (var r in await UpdateFromRepositoryAsync(skip, ct)) if (r.Success) updated.Add((r, schedules.GetValueOrDefault(PackageInfo.MakeKey(r.Job.Source, r.Job.Id))));
             if (!policy.UseServerRepository || policy.RepositoryInternetFallback)
             {
-                var results = await AutoUpdater.UpdateManagedAsync(machine: true, origin: "Auto-update", skip: manual, ct: ct);
-                foreach (var r in results) Record(r.Job, r, "Auto-update");
+                var results = await AutoUpdater.UpdateManagedAsync(machine: true, origin: "Auto-update", skip: skip, ct: ct);
+                foreach (var r in results)
+                {
+                    Record(r.Job, r, "Auto-update");
+                    if (r.Success) updated.Add((r, schedules.GetValueOrDefault(PackageInfo.MakeKey(r.Job.Source, r.Job.Id))));
+                }
             }
             _lastInventory = DateTimeOffset.MinValue;
         }
+
+        // Restart if a policy asks for it after updates.
+        await MaybeRestartAsync(updated, ct);
 
         // 4. Inventory.
         if (DateTimeOffset.Now - _lastInventory > TimeSpan.FromHours(Math.Max(1, policy.InventoryHours)))
@@ -450,6 +544,34 @@ public sealed class AgentService
             _lastInventory = DateTimeOffset.Now;
             await SendInventoryAsync(ct);
         }
+    }
+
+    readonly HashSet<string> _windowPasses = new();
+    bool _restartScheduled;
+
+    /// <summary>
+    /// Restarts the computer after updates when the app's policy says so: always, or only if an installer reported that
+    /// a restart is needed. Signed-in users get a warning first (the longest warning any of the policies asks for).
+    /// </summary>
+    async Task MaybeRestartAsync(List<(JobResult Result, UpdateSchedule? Schedule)> updated, CancellationToken ct)
+    {
+        if (_restartScheduled || updated.Count == 0) return;
+        var why = updated.Where(u => u.Schedule != null && (u.Schedule.Reboot == RebootBehaviour.Always || (u.Schedule.Reboot == RebootBehaviour.IfRequired && u.Result.RebootRequired))).ToList();
+        if (why.Count == 0) return;
+        var minutes = Math.Clamp(why.Max(u => u.Schedule!.RebootDelayMinutes), 1, 240);
+        var apps = string.Join(", ", why.Select(u => u.Result.Job.Name).Distinct());
+        var message = $"Your IT administrator has updated software on this computer ({apps}). It will restart in {minutes} minute(s). Please save your work.";
+        var r = await ProcessRunner.RunAsync("shutdown.exe", $"/r /t {minutes * 60} /d p:2:17 /c {ProcessRunner.Quote(message.Length > 500 ? message[..500] : message)}", ct: ct);
+        _restartScheduled = r.ExitCode == 0 || r.ExitCode == 1190;      // 1190 = a shutdown is already scheduled
+        AuditLog.Warn("Agent", $"Restart scheduled in {minutes} minute(s) after updates ({apps}).");
+        lock (_unsent)
+            _unsent.Add(new DeploymentResult
+            {
+                Source = why[0].Result.Job.Source, Id = why[0].Result.Job.Id, Name = "Restart", Action = PackageAction.Upgrade, Success = _restartScheduled,
+                Message = _restartScheduled ? $"Restart scheduled in {minutes} minute(s) after updating {apps} (policy restart setting)." : $"Could not schedule a restart (exit code {r.ExitCode}).",
+                Trigger = "Policy restart",
+            });
+        await FlushResultsAsync(ct);
     }
 
     // ------------------------------------------------------------------ server repository
@@ -505,12 +627,13 @@ public sealed class AgentService
         return new JobResult { Job = job, Success = r.Success, ExitCode = r.ExitCode, Message = r.Message, RebootRequired = r.RebootRequired };
     }
 
-    async Task UpdateFromRepositoryAsync(HashSet<string> skip, CancellationToken ct)
+    async Task<List<JobResult>> UpdateFromRepositoryAsync(HashSet<string> skip, CancellationToken ct)
     {
+        var results = new List<JobResult>();
         List<RepoIndexEntry>? index;
         try { index = await Http().GetFromJsonAsync<List<RepoIndexEntry>>("api/repo/index", Json.Options, ct); }
-        catch (Exception ex) { AuditLog.Warn("Auto-update", $"Could not read the server repository: {ex.Message}"); return; }
-        if (index == null) return;
+        catch (Exception ex) { AuditLog.Warn("Auto-update", $"Could not read the server repository: {ex.Message}"); return results; }
+        if (index == null) return results;
         var latest = index.ToDictionary(i => i.Id, i => i.Version, StringComparer.OrdinalIgnoreCase);
         foreach (var m in ManagedPackageStore.Machine.Load().Where(m => m.Source == PackageSource.Winget && !skip.Contains(m.Key)))
         {
@@ -518,8 +641,9 @@ public sealed class AgentService
             if (!latest.TryGetValue(m.Id, out var v) || string.IsNullOrWhiteSpace(m.Version) || v == m.Version || !SemVer.IsNewer(v, m.Version)) continue;
             var job = new PackageJob { Action = PackageAction.Upgrade, Source = m.Source, Id = m.Id, Name = m.Name, Scope = InstallScope.Machine, Origin = "Auto-update" };
             var r = await TryRepositoryInstallAsync(job, ct);
-            if (r != null) Record(job, r, "Auto-update");
+            if (r != null) { Record(job, r, "Auto-update"); results.Add(r); }
         }
+        return results;
     }
 
     /// <summary>
@@ -622,6 +746,8 @@ public sealed class AgentService
     {
         lock (_requests) _status.Requests = _requests.OrderByDescending(r => r.RequestedAt).Take(50).ToList();
         _status.ServerUrl = _cfg.ServerUrl;
+        _status.Thumbprint = _cfg.Thumbprint;
+        _status.KnownEndpoints = _cfg.KnownEndpoints.ToList();
         return _status;
     }
 

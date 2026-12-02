@@ -24,6 +24,8 @@ public sealed class SoftwareItem
     public bool HoldUpdates { get; set; }
     /// <summary>Sent to agents: don't update this app automatically; the server deploys its updates.</summary>
     public bool ManualUpdates { get; set; }
+    /// <summary>Sent to agents: when automatic updates may run and whether to restart afterwards (from the app's policy).</summary>
+    public UpdateSchedule? Schedule { get; set; }
 
     [JsonIgnore] public string Key => PackageInfo.MakeKey(Source, Id);
     [JsonIgnore] public string SourceLabel => Source == PackageSource.Winget ? "winget" : "choco";
@@ -63,6 +65,8 @@ public sealed class RegisterRequest
     public string? ReplaceCode { get; set; }
     /// <summary>The identifier this agent had before (lets agents re-join a restored server without a key, when the MAC also matches).</summary>
     public string? PreviousCode { get; set; }
+    /// <summary>The policy (POL-/FLD- identifier) this computer was in on its previous server, so a new server can place it.</summary>
+    public string? LastPolicyCode { get; set; }
 }
 
 /// <summary>Agent's view of its policy, sent when the server asks it to verify (e.g. after a policy import).</summary>
@@ -132,6 +136,11 @@ public sealed class AgentPolicy
     public AgentUpdateMode AgentUpdateMode { get; set; } = AgentUpdateMode.Automatic;
     /// <summary>Hour of day (0–23, agent local time) for scheduled agent updates.</summary>
     public int AgentUpdateHour { get; set; } = 2;
+    /// <summary>
+    /// A computer that joins from another server (or after a server re-install) with a policy identifier this server
+    /// doesn't have waits, unchanged, until that policy is imported and is then placed in it automatically.
+    /// </summary>
+    public bool WaitForPoliciesOnJoin { get; set; } = true;
 }
 
 public sealed class AgentUpdateInfo
@@ -170,6 +179,17 @@ public sealed class CheckInResponse
     public string? ServerName { get; set; }
     /// <summary>The server's agent build; agents update to it according to the update mode.</summary>
     public AgentUpdateInfo? AgentUpdate { get; set; }
+    /// <summary>Identifier of the policy or folder this computer is placed in (remembered for moving to another server).</summary>
+    public string? PolicyCode { get; set; }
+    /// <summary>
+    /// The address agents should use. If the server's port or network interface changed, agents switch to it after
+    /// confirming it presents the same certificate.
+    /// </summary>
+    public string? PreferredUrl { get; set; }
+    /// <summary>Every address this server can be reached on (tried, with the same certificate pin, if the usual one fails).</summary>
+    public List<string> Endpoints { get; set; } = new();
+    /// <summary>Set when the server is holding this computer until its previous policy is imported.</summary>
+    public string? AwaitingPolicyCode { get; set; }
 }
 
 public sealed class BrandingInfo
@@ -181,6 +201,78 @@ public sealed class BrandingInfo
     public string? SupportUrl { get; set; }
     public string? SupportEmail { get; set; }
     public string? LogoSha256 { get; set; }
+    public string? IconSha256 { get; set; }
+    /// <summary>True when the server sends branding v2 (logo and icon only); agents then mirror it exactly, including resets.</summary>
+    public bool IconsOnly { get; set; }
+}
+
+/// <summary>When policy software is updated automatically, and whether computers restart afterwards.</summary>
+public enum UpdateTiming
+{
+    /// <summary>As soon as the agent finds an update.</summary>
+    Immediately = 0,
+    /// <summary>Only during the maintenance window (days and hours, agent local time).</summary>
+    MaintenanceWindow = 1,
+}
+
+public enum RebootBehaviour
+{
+    Never = 0,
+    /// <summary>Restart only when an installer reports that a restart is needed.</summary>
+    IfRequired = 1,
+    /// <summary>Restart after any update was installed.</summary>
+    Always = 2,
+}
+
+public sealed class UpdateSchedule
+{
+    public UpdateTiming Timing { get; set; } = UpdateTiming.Immediately;
+    public List<DayOfWeek> Days { get; set; } = Enum.GetValues<DayOfWeek>().ToList();
+    /// <summary>Window start hour (0–23). When the end is earlier than the start, the window runs past midnight.</summary>
+    public int StartHour { get; set; } = 18;
+    public int EndHour { get; set; } = 6;
+    public RebootBehaviour Reboot { get; set; } = RebootBehaviour.Never;
+    /// <summary>Warning given to signed-in users before the restart.</summary>
+    public int RebootDelayMinutes { get; set; } = 15;
+
+    public bool IsOpen(DateTime now)
+    {
+        if (Timing == UpdateTiming.Immediately) return true;
+        var h = now.Hour;
+        var today = Days.Contains(now.DayOfWeek);
+        if (StartHour == EndHour) return today;                              // whole day
+        if (StartHour < EndHour) return today && h >= StartHour && h < EndHour;
+        var yesterday = Days.Contains(now.AddDays(-1).DayOfWeek);           // window crosses midnight
+        return (today && h >= StartHour) || (yesterday && h < EndHour);
+    }
+
+    /// <summary>Identifies the current window occurrence (so an agent runs one update pass per window).</summary>
+    public string WindowKey(DateTime now) =>
+        StartHour > EndHour && now.Hour < EndHour ? now.AddDays(-1).ToString("yyyy-MM-dd") : now.ToString("yyyy-MM-dd");
+
+    public string Describe()
+    {
+        var when = Timing == UpdateTiming.Immediately ? "as soon as found" : $"{DaysText()} {StartHour:00}:00–{EndHour:00}:00";
+        var reboot = Reboot switch
+        {
+            RebootBehaviour.Always => $", restart after updates ({RebootDelayMinutes} min warning)",
+            RebootBehaviour.IfRequired => ", restart if needed",
+            _ => "",
+        };
+        return when + reboot;
+    }
+
+    public string DaysText()
+    {
+        if (Days.Count == 7) return "Every day";
+        var set = Days.ToHashSet();
+        if (set.SetEquals(new[] { DayOfWeek.Monday, DayOfWeek.Tuesday, DayOfWeek.Wednesday, DayOfWeek.Thursday, DayOfWeek.Friday })) return "Mon–Fri";
+        if (set.SetEquals(new[] { DayOfWeek.Saturday, DayOfWeek.Sunday })) return "Weekends";
+        var order = new[] { DayOfWeek.Monday, DayOfWeek.Tuesday, DayOfWeek.Wednesday, DayOfWeek.Thursday, DayOfWeek.Friday, DayOfWeek.Saturday, DayOfWeek.Sunday };
+        return string.Join(", ", order.Where(set.Contains).Select(d => d.ToString()[..3]));
+    }
+
+    public UpdateSchedule Clone() => new() { Timing = Timing, Days = Days.ToList(), StartHour = StartHour, EndHour = EndHour, Reboot = Reboot, RebootDelayMinutes = RebootDelayMinutes };
 }
 
 public sealed class InstalledPackage
@@ -253,6 +345,12 @@ public sealed class AgentStatus
     public DateTimeOffset? LastCheckIn { get; set; }
     public DateTimeOffset? LastAttempt { get; set; }
     public string? LastError { get; set; }
+    /// <summary>The server presented a different certificate than the one this agent trusts: it stays disconnected.</summary>
+    public bool IdentityMismatch { get; set; }
+    public string? Thumbprint { get; set; }
+    public string? PolicyCode { get; set; }
+    public string? AwaitingPolicyCode { get; set; }
+    public List<string> KnownEndpoints { get; set; } = new();
     public bool ServerReachable { get; set; }
     public bool Busy { get; set; }
     public string? CurrentActivity { get; set; }

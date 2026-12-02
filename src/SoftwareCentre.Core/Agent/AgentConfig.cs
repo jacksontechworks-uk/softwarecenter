@@ -19,6 +19,10 @@ public sealed class AgentConfig
     public string? Code { get; set; }
     public string? ReplaceCode { get; set; }
     public string? JoinKey { get; set; }
+    /// <summary>Identifier of the policy this computer is in (sent when joining another server).</summary>
+    public string? PolicyCode { get; set; }
+    /// <summary>Addresses the server said it can be reached on (tried, with the same certificate pin, if the usual one fails).</summary>
+    public List<string> KnownEndpoints { get; set; } = new();
 
     static string FilePath => Path.Combine(AppPaths.AgentData, "agent.json");
 
@@ -87,6 +91,19 @@ public sealed class AgentConfig
         k.SetValue("Thumbprint", ServerCertificate.Normalise(thumbprint));
         if (string.IsNullOrWhiteSpace(enrolmentToken)) k.DeleteValue("EnrolmentToken", false);
         else k.SetValue("EnrolmentToken", enrolmentToken);
+    }
+
+    /// <summary>Moves the agent to another address of the same server (same certificate), keeping its registration.</summary>
+    public void SwitchServerUrl(string url)
+    {
+        ServerUrl = ServerCertificate.NormaliseServerUrl(url);
+        Save();
+        try
+        {
+            using var k = Registry.LocalMachine.CreateSubKey(AppPaths.AgentRegistryKey);
+            k.SetValue("ServerUrl", ServerUrl);
+        }
+        catch { }
     }
 
     /// <summary>The enrolment token is single-purpose; remove it from the registry once registration succeeds.</summary>

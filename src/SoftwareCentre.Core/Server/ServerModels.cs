@@ -10,6 +10,8 @@ public sealed class ClientRecord
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     /// <summary>Short, human-friendly identifier (SC-XXXX-XXXX). Survives Windows reinstalls and hardware replacement.</summary>
     public string Code { get; set; } = "";
+    /// <summary>Policy identifier this computer had on its previous server; it waits here until that policy is imported.</summary>
+    public string? AwaitingPolicyCode { get; set; }
     public string Hostname { get; set; } = "";
     public string? Domain { get; set; }
     public List<string> Macs { get; set; } = new();
@@ -114,6 +116,8 @@ public sealed class PolicyNode
     /// <summary>Short unique identifier shown to administrators (e.g. POL-7K3M9Q, FLD-2H8D4X).</summary>
     public string Code { get; set; } = "";
     public PolicyUpdateMode UpdateMode { get; set; } = PolicyUpdateMode.Automatic;
+    /// <summary>When automatic updates run (immediately or in a maintenance window) and the restart behaviour.</summary>
+    public UpdateSchedule Schedule { get; set; } = new();
     public string? ParentId { get; set; }
     public PolicyNodeKind Kind { get; set; } = PolicyNodeKind.Policy;
     public string Name { get; set; } = "";
@@ -132,6 +136,7 @@ public sealed class PolicyNode
     {
         var c = (PolicyNode)MemberwiseClone();
         c.Items = Items.Select(i => i.Clone()).ToList();
+        c.Schedule = (Schedule ?? new UpdateSchedule()).Clone();
         return c;
     }
 }
@@ -244,7 +249,7 @@ public static class PolicyTree
         {
             foreach (var item in policy.Items)
             {
-                var u = new PolicyUpdate { PolicyId = policy.Id, PolicyCode = policy.Code, PolicyPath = PathOf(nodes, policy.Id), Item = item, Hold = item.HoldUpdates, Mode = policy.UpdateMode };
+                var u = new PolicyUpdate { PolicyId = policy.Id, PolicyCode = policy.Code, PolicyPath = PathOf(nodes, policy.Id), Item = item, Hold = item.HoldUpdates, Mode = policy.UpdateMode, ScheduleText = (policy.Schedule ?? new UpdateSchedule()).Describe() };
                 foreach (var c in approved)
                 {
                     if (!effectiveByPlacement[c.PolicyNodeId!].Any(e => e.FromNodeId == policy.Id && e.Item.Key == item.Key)) continue;
@@ -292,6 +297,7 @@ public sealed class PolicyUpdate
     public SoftwareItem Item { get; set; } = new();
     public bool Hold { get; set; }
     public PolicyUpdateMode Mode { get; set; }
+    public string ScheduleText { get; set; } = "";
     public string Available { get; set; } = "";
     public List<PolicyUpdateComputer> Computers { get; set; } = new();
 }
@@ -363,6 +369,36 @@ public sealed class ServerState
 public sealed class ServerConfig
 {
     public int Port { get; set; } = AppPaths.DefaultServerPort;
+    /// <summary>IPv4 address of the network interface to listen on; null = all interfaces.</summary>
+    public string? BindAddress { get; set; }
+    /// <summary>After a port change the old port stays open for a while so agents that haven't checked in yet can move over.</summary>
+    public int? PreviousPort { get; set; }
+    public DateTimeOffset? PreviousPortUntil { get; set; }
+
+    public bool PreviousPortActive => PreviousPort is > 0 && PreviousPort != Port && PreviousPortUntil > DateTimeOffset.Now;
+}
+
+public sealed class NetworkInterfaceInfo
+{
+    public string Name { get; set; } = "";
+    public string Address { get; set; } = "";
+    public string Description { get; set; } = "";
+}
+
+/// <summary>Server network settings shown and edited in Settings → Computer role.</summary>
+public sealed class ServerNetworkSettings
+{
+    public int Port { get; set; }
+    public string? BindAddress { get; set; }
+    public List<NetworkInterfaceInfo> Interfaces { get; set; } = new();
+    public string Thumbprint { get; set; } = "";
+    /// <summary>Address agents should use (host name of this server and the port).</summary>
+    public string PreferredUrl { get; set; } = "";
+    public List<string> Endpoints { get; set; } = new();
+    public int? PreviousPort { get; set; }
+    public DateTimeOffset? PreviousPortUntil { get; set; }
+    /// <summary>Set when the saved settings differ from what the running service is using (restart pending).</summary>
+    public bool RestartRequired { get; set; }
 }
 
 // ---------- Admin API payloads ----------
@@ -395,7 +431,7 @@ public sealed class ClientView
         ClientStatus.Pending => "Awaiting approval",
         ClientStatus.PreStaged => "Pre-staged",
         ClientStatus.Rejected => "Rejected",
-        _ => Online ? "Online" : "Unreachable",
+        _ => (Online ? "Online" : "Unreachable") + (Record.AwaitingPolicyCode != null ? $" · waiting for policy {Record.AwaitingPolicyCode} (import policies)" : ""),
     };
 }
 

@@ -78,6 +78,10 @@ public static class ServiceControl
         await ProcessRunner.RunAsync("sc.exe", $"delete {name}");
     }
 
+    /// <summary>Inbound TCP rule for one or more ports (e.g. "8531" or "8531,9443"), domain and private profiles.</summary>
+    public static Task AddFirewallRuleAsync(string ruleName, string ports) =>
+        ProcessRunner.RunAsync("netsh.exe", $"advfirewall firewall add rule name={ProcessRunner.Quote(ruleName)} dir=in action=allow protocol=TCP localport={ports} profile=domain,private");
+
     public static Task AddFirewallRuleAsync(string ruleName, int port) =>
         ProcessRunner.RunAsync("netsh.exe", $"advfirewall firewall add rule name={ProcessRunner.Quote(ruleName)} dir=in action=allow protocol=TCP localport={port} profile=domain,private");
 

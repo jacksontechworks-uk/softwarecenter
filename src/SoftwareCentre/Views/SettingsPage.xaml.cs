@@ -60,6 +60,7 @@ public partial class SettingsPage : UserControl, IPage
         RenderRole();
         RepoCard.Visibility = _mode == AppMode.Server ? Visibility.Visible : Visibility.Collapsed;
         if (_mode == AppMode.Server) await RefreshRepoAsync(loadSettings: !_repoLoaded);
+        if (_mode == AppMode.Server && ServerRoleInstaller.IsInstalled) await LoadNetworkAsync();
         UpdateInfo.Text = $"You are running {SystemInfo.AppVersion}. Updates come from github.com/{AppSettings.Current.UpdateRepository}. Installing an update stops the Software Centre services, replaces the program, restarts the services and relaunches the app. Agents follow the server's agent update setting.";
         AutoCheck.IsChecked = AppSettings.Current.CheckForAppUpdates;
         PreReleases.IsChecked = AppSettings.Current.IncludePreReleases;
@@ -125,6 +126,75 @@ public partial class SettingsPage : UserControl, IPage
                 ? "Standalone mode: Software Centre manages software on this PC only. Client/server is the normal way to run it: set up the server on your management machine first, then connect this PC to it."
                 : "Client/server is the default. Set up the server on your management machine first, then connect this PC to it.";
         }
+    }
+
+    // ------------------------------------------------------------------ server network settings
+
+    sealed record InterfaceLine(string? Address, string Label);
+    ServerNetworkSettings? _net;
+
+    async Task LoadNetworkAsync()
+    {
+        using var client = AdminClient.TryCreate();
+        if (client == null) { NetInfo.Text = "Run Software Centre as administrator to change the server's network settings."; return; }
+        try { _net = await client.NetworkAsync(); }
+        catch (Exception ex) { NetInfo.Text = $"The server service isn't answering ({ex.Message}). Start it to change its network settings."; return; }
+        var lines = new List<InterfaceLine> { new(null, "All network interfaces (recommended)") };
+        lines.AddRange(_net.Interfaces.Select(i => new InterfaceLine(i.Address, $"{i.Address}   ·   {i.Name}")));
+        NetInterface.ItemsSource = lines;
+        NetInterface.SelectedItem = lines.FirstOrDefault(l => l.Address == _net.BindAddress) ?? lines[0];
+        NetPort.Text = _net.Port.ToString();
+        var info = $"Agents connect to {_net.PreferredUrl}. Also reachable at: {string.Join(", ", _net.Endpoints.Where(u => u != _net.PreferredUrl))}.";
+        if (_net.PreviousPort != null) info += $"\nThe previous port {_net.PreviousPort} stays open until {_net.PreviousPortUntil:dd MMM yyyy} so agents that are offline can move over.";
+        if (_net.RestartRequired) info += "\nSaved changes take effect when the server service restarts.";
+        NetInfo.Text = info + "\nChanging these doesn't change the server's identity (its certificate): agents verify it and follow the new address automatically.";
+    }
+
+    async void SaveNetwork_Click(object sender, RoutedEventArgs e)
+    {
+        if (_net == null) return;
+        if (!int.TryParse(NetPort.Text.Trim(), out var port) || port is < 1 or > 65535) { Ui.Error("Port", "Enter a TCP port between 1 and 65535."); return; }
+        var bind = (NetInterface.SelectedItem as InterfaceLine)?.Address;
+        if (port == _net.Port && bind == _net.BindAddress) { Ui.Info("No changes", "The port and interface are unchanged."); return; }
+        var portChanged = port != _net.Port;
+        if (!Ui.Confirm("Change server network settings",
+                $"The server will listen on {(bind ?? "all interfaces")}, port {port}. The firewall rule is updated and the server service restarts (agents reconnect within a minute or two).\n\n" +
+                (portChanged ? $"Agents are told the new port at check-in and switch after checking it's the same server. Port {_net.Port} also stays open for 14 days for agents that are offline now.\n\n" : "") +
+                "The server's identity doesn't change, so you don't need to reconfigure agents. Agents can't reach the server on an interface you exclude.",
+                "Save and restart")) return;
+
+        using (var client = AdminClient.TryCreate())
+        {
+            if (client == null) { Ui.Error("Not saved", "Run Software Centre as administrator."); return; }
+            try { await MainWindow.Current!.Busy(() => client.SaveNetworkAsync(new ServerNetworkSettings { Port = port, BindAddress = bind })); }
+            catch (Exception ex) { Ui.Error("Not saved", ex.Message); return; }
+        }
+        await MainWindow.Current!.Busy(async () =>
+        {
+            await ElevatedActions.InvokeAsync("restart-server");
+            ServerContext.Reset();
+            for (var i = 0; i < 20 && !await ServerContext.RefreshAsync(); i++) await Task.Delay(1500);
+        });
+        RenderRole();
+        await LoadNetworkAsync();
+        Ui.Info("Network settings saved", $"The server now listens on port {port}{(bind != null ? $" ({bind})" : "")}. Use “Copy connection details” for anything you set up by hand.");
+    }
+
+    void OpenServerPage_Click(object sender, RoutedEventArgs e)
+    {
+        var url = _net?.PreferredUrl ?? ServerUrl.Text;
+        try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { }
+    }
+
+    void CopyConnection_Click(object sender, RoutedEventArgs e)
+    {
+        var thumb = ServerCertificate.Normalise(ServerThumb.Text);
+        var url = _net?.PreferredUrl ?? ServerUrl.Text;
+        var key = ServerContext.Snapshot?.JoinKey ?? "(see Dashboard)";
+        var text = $"Software Centre server\r\nAddress:      {url}\r\nFingerprint:  {ServerCertificate.Format(thumb)}\r\nJoin key:     {key}" +
+                   (_net?.Endpoints is { Count: > 1 } eps ? $"\r\nAlso at:      {string.Join(", ", eps.Where(u => u != url))}" : "");
+        Ui.CopyToClipboard(text);
+        Ui.Info("Copied", "The server address, fingerprint and join key are on the clipboard. On an agent, open Server details → Change server and paste them.");
     }
 
     void CopyUrl_Click(object sender, RoutedEventArgs e) => Ui.CopyToClipboard(ServerUrl.Text);
@@ -224,63 +294,115 @@ public partial class SettingsPage : UserControl, IPage
 
     // ------------------------------------------------------------------ branding
 
+    // Staged choices: null = keep, "" = built-in, otherwise a PNG path.
+    string? _pendingLogo, _pendingIcon;
+
     void LoadBranding()
     {
-        var b = Branding.Current;
-        BrandProduct.Text = b.ProductName;
-        BrandShort.Text = b.ShortName;
-        BrandCompany.Text = b.CompanyName;
-        BrandAccent.Text = b.AccentColor;
-        BrandUrl.Text = b.SupportUrl ?? "";
-        BrandEmail.Text = b.SupportEmail ?? "";
-        BrandLogo.Text = b.ResolvedLogoPath ?? "";
-        LogoPreview.Source = Ui.Logo();
-        PreviewName.Text = b.ShortName;
-        PreviewCompany.Text = b.CompanyName;
+        _pendingLogo = _pendingIcon = null;
+        BrandingCard.Visibility = _mode == AppMode.Client ? Visibility.Collapsed : Visibility.Visible;
+        BrandingIntro.Text = "Replace the logo and the app icon with your organisation's. The name Software Centre, its version and its colours don't change, so the app keeps its identity. " +
+            (_mode == AppMode.Server
+                ? "Agents receive the logo and icon from this server at their next check-in (checked with a SHA-256 hash). "
+                : "") +
+            "They are stored in ProgramData, separate from the program, so app updates never undo them. If an image can't be read, the built-in one is used.";
+        if (SamplePanel.Children.Count == 0)
+            foreach (var sample in Ui.SampleIcons())
+            {
+                var img = new Image { Width = 44, Height = 44, Stretch = Stretch.Uniform };
+                try { img.Source = new System.Windows.Media.Imaging.BitmapImage(new Uri(sample.Path)); } catch { }
+                var btn = new Button { Content = new StackPanel { Children = { img, new TextBlock { Text = sample.Name, FontSize = 11, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 4, 0, 0) } } },
+                                       Padding = new Thickness(8, 6, 8, 6), Margin = new Thickness(0, 0, 8, 8), ToolTip = $"Preview \"{sample.Name}\" as the logo and icon" };
+                var path = sample.Path;
+                btn.Click += (_, _) => { _pendingLogo = path; _pendingIcon = path; RenderBrandingPreview(); };
+                SamplePanel.Children.Add(btn);
+            }
+        RenderBrandingPreview();
     }
 
-    void BrandAccent_TextChanged(object sender, TextChangedEventArgs e)
+    static ImageSource? TryLoad(string path)
     {
-        AccentSwatch.Background = new SolidColorBrush(Ui.ParseColor(BrandAccent.Text, Colors.Transparent));
+        try
+        {
+            var bmp = new System.Windows.Media.Imaging.BitmapImage();
+            bmp.BeginInit();
+            bmp.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+            bmp.CreateOptions = System.Windows.Media.Imaging.BitmapCreateOptions.IgnoreImageCache;
+            bmp.UriSource = new Uri(path);
+            bmp.EndInit();
+            bmp.Freeze();
+            return bmp;
+        }
+        catch { return null; }
+    }
+
+    void RenderBrandingPreview()
+    {
+        var builtInLogo = new System.Windows.Media.Imaging.BitmapImage(new Uri("pack://application:,,,/SoftwareCentre;component/Assets/logo.png"));
+        var builtInIcon = System.Windows.Media.Imaging.BitmapFrame.Create(new Uri("pack://application:,,,/SoftwareCentre;component/Assets/app.ico"));
+        ImageSource logo = _pendingLogo switch { null => Ui.Logo(), "" => builtInLogo, var p => TryLoad(p) ?? builtInLogo };
+        ImageSource icon = _pendingIcon switch { null => Ui.AppIcon(), "" => builtInIcon, var p => TryLoad(p) ?? builtInIcon };
+        LogoPreview.Source = PreviewSidebarLogo.Source = logo;
+        IconPreview.Source = PreviewTitleIcon.Source = PreviewTrayIcon.Source = PreviewTaskbarIcon.Source = icon;
+        var b = Branding.Current;
+        LogoState.Text = _pendingLogo switch { null => b.ResolvedLogoPath != null ? "Custom logo" : "Built-in logo", "" => "Built-in logo (not saved yet)", _ => "New logo (not saved yet)" };
+        IconState.Text = _pendingIcon switch { null => b.ResolvedIconPath != null ? "Custom icon" : "Built-in icon", "" => "Built-in icon (not saved yet)", _ => "New icon (not saved yet)" };
+        BrandingPending.Visibility = _pendingLogo != null || _pendingIcon != null ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>Lets the user pick any common image; it is converted to a square PNG for use as the logo or icon.</summary>
+    string? PickImage(string title, int size)
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog { Title = title, Filter = "Images|*.png;*.jpg;*.jpeg;*.ico;*.bmp;*.gif|All files|*.*" };
+        if (dlg.ShowDialog() != true) return null;
+        try
+        {
+            var dest = Path.Combine(Path.GetTempPath(), "SoftwareCentre", "branding", $"{Guid.NewGuid():N}.png");
+            return Ui.ToSquarePng(dlg.FileName, size, dest);
+        }
+        catch (Exception ex)
+        {
+            Ui.Error("Image not usable", $"That file couldn't be read as an image.\n\n{ex.Message}");
+            return null;
+        }
     }
 
     void BrowseLogo_Click(object sender, RoutedEventArgs e)
     {
-        var dlg = new Microsoft.Win32.OpenFileDialog { Filter = "PNG image|*.png" };
-        if (dlg.ShowDialog() != true) return;
-        BrandLogo.Text = dlg.FileName;
-        try { LogoPreview.Source = new System.Windows.Media.Imaging.BitmapImage(new Uri(dlg.FileName)); } catch { }
+        if (PickImage("Choose a logo (square works best)", 512) is { } p) { _pendingLogo = p; RenderBrandingPreview(); }
     }
+
+    void BrowseIcon_Click(object sender, RoutedEventArgs e)
+    {
+        if (PickImage("Choose an app icon (square, simple shapes work best at small sizes)", 256) is { } p) { _pendingIcon = p; RenderBrandingPreview(); }
+    }
+
+    void DefaultLogo_Click(object sender, RoutedEventArgs e) { _pendingLogo = ""; RenderBrandingPreview(); }
+    void DefaultIcon_Click(object sender, RoutedEventArgs e) { _pendingIcon = ""; RenderBrandingPreview(); }
 
     async void SaveBranding_Click(object sender, RoutedEventArgs e)
     {
-        var b = new Branding
-        {
-            ProductName = Fallback(BrandProduct.Text, "Software Centre"),
-            ShortName = Fallback(BrandShort.Text, "Software Centre"),
-            CompanyName = BrandCompany.Text.Trim(),
-            AccentColor = Fallback(BrandAccent.Text, "#0F6CBD"),
-            SupportUrl = NullIfEmpty(BrandUrl.Text),
-            SupportEmail = NullIfEmpty(BrandEmail.Text),
-            LogoFile = Branding.Current.LogoFile,
-        };
-        var tmp = Path.Combine(Path.GetTempPath(), $"sc-branding-{Guid.NewGuid():N}.json");
-        Json.WriteFile(tmp, b);
-        var args = new List<string> { "--file", tmp };
-        var logo = BrandLogo.Text.Trim();
-        if (logo.Length > 0 && File.Exists(logo) && !string.Equals(logo, Branding.Current.ResolvedLogoPath, StringComparison.OrdinalIgnoreCase)) { args.Add("--logo"); args.Add(logo); }
-        var ok = await MainWindow.Current!.Busy(() => ElevatedActions.InvokeAsync("save-branding", args.ToArray()));
-        try { File.Delete(tmp); } catch { }
-        if (!ok) return;
-        MainWindow.Current?.RefreshBranding();
-        LoadBranding();
-        Ui.Info("Branding saved", "The new name, company, colour and logo are applied." + (_mode == AppMode.Server ? " Managed computers pick them up at their next check-in." : ""));
+        if (_pendingLogo == null && _pendingIcon == null) { Ui.Info("Nothing to save", "Choose a logo or icon (or a sample) first."); return; }
+        await SaveBrandingAsync(_pendingLogo, _pendingIcon);
     }
 
     async void ResetBranding_Click(object sender, RoutedEventArgs e)
     {
-        if (!Ui.Confirm("Reset branding", "Remove custom branding saved on this PC?", "Reset")) return;
-        if (await ElevatedActions.InvokeAsync("reset-branding")) { MainWindow.Current?.RefreshBranding(); LoadBranding(); }
+        if (!Ui.Confirm("Reset logo and icon", "Go back to the built-in Software Centre logo and icon?" + (_mode == AppMode.Server ? " Agents follow at their next check-in." : ""), "Reset")) return;
+        await SaveBrandingAsync("", "");
+    }
+
+    async Task SaveBrandingAsync(string? logo, string? icon)
+    {
+        var args = new List<string>();
+        if (logo != null) { args.Add("--logo"); args.Add(logo.Length == 0 ? "default" : logo); }
+        if (icon != null) { args.Add("--icon"); args.Add(icon.Length == 0 ? "default" : icon); }
+        var ok = await MainWindow.Current!.Busy(() => ElevatedActions.InvokeAsync("save-branding", args.ToArray()));
+        if (!ok) { Ui.Error("Not saved", "The logo and icon could not be saved. See the Activity log."); return; }
+        Ui.CheckBranding(force: true);
+        LoadBranding();
+        Ui.Info("Logo and icon saved", "They now show in the sidebar, title bars, taskbar and the icon by the clock." +
+            (_mode == AppMode.Server ? " Agents pick them up at their next check-in, and the server's web page shows them straight away." : ""));
     }
 
     async void CheckUpdates_Click(object sender, RoutedEventArgs e)

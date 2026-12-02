@@ -67,6 +67,29 @@
                         <Button Grid.Row="3" Grid.Column="2" Content="Copy" Style="{StaticResource GhostButton}" Click="CopyExe_Click" />
                     </Grid>
 
+                    <!-- Server network settings -->
+                    <Border x:Name="NetworkPanel" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Padding="0,14,0,0" Margin="0,12,0,0">
+                        <StackPanel>
+                            <DockPanel Margin="0,0,0,8">
+                                <Button DockPanel.Dock="Right" Content="Copy connection details" Click="CopyConnection_Click" ToolTip="Address, fingerprint and join key, ready to paste on an agent (Server details → Change server)" />
+                                <TextBlock Text="Server network settings" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            </DockPanel>
+                            <DockPanel Margin="0,4">
+                                <TextBlock Text="Network interface" Width="190" Style="{StaticResource Muted}" VerticalAlignment="Center" />
+                                <ComboBox x:Name="NetInterface" Width="420" HorizontalAlignment="Left" DisplayMemberPath="Label" />
+                            </DockPanel>
+                            <DockPanel Margin="0,4">
+                                <TextBlock Text="Port (TCP)" Width="190" Style="{StaticResource Muted}" VerticalAlignment="Center" />
+                                <TextBox x:Name="NetPort" Width="100" HorizontalAlignment="Left" />
+                            </DockPanel>
+                            <TextBlock x:Name="NetInfo" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="190,6,0,0" LineHeight="18" />
+                            <StackPanel Orientation="Horizontal" Margin="190,10,0,0">
+                                <Button Content="Save and restart server" Style="{StaticResource PrimaryButton}" Click="SaveNetwork_Click" />
+                                <Button Content="Open server web page" Click="OpenServerPage_Click" Margin="8,0,0,0" ToolTip="Shows the page agents' address answers with, to check the server is reachable" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
                     <StackPanel x:Name="AgentDetails" Margin="0,8,0,0">
                         <TextBlock x:Name="AgentDetailText" Style="{StaticResource Muted}" />
                     </StackPanel>
@@ -201,61 +224,96 @@
                 </StackPanel>
             </Border>
 
-            <!-- ============ Branding ============ -->
-            <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+            <!-- ============ Branding (logo and icon only) ============ -->
+            <Border x:Name="BrandingCard" Style="{StaticResource Card}" Margin="0,0,0,16">
                 <StackPanel>
-                    <TextBlock Text="Branding" Style="{StaticResource H2}" />
-                    <TextBlock Style="{StaticResource Muted}" Margin="0,0,0,12"
-                               Text="White-label Software Centre with your own name, colours and logo. Saved machine-wide. On a server, branding is pushed to every managed client automatically. You can also ship a branding.json and logo.png next to SoftwareCentre.exe." />
+                    <TextBlock Text="Logo and icon" Style="{StaticResource H2}" />
+                    <TextBlock x:Name="BrandingIntro" Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,14" LineHeight="20" />
                     <Grid>
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="190" />
                             <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="200" />
+                            <ColumnDefinition Width="20" />
+                            <ColumnDefinition Width="300" />
                         </Grid.ColumnDefinitions>
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                        </Grid.RowDefinitions>
-                        <TextBlock Text="Product name" Style="{StaticResource Muted}" VerticalAlignment="Center" />
-                        <TextBox x:Name="BrandProduct" Grid.Column="1" Margin="0,5" />
-                        <TextBlock Grid.Row="1" Text="Short name (sidebar)" Style="{StaticResource Muted}" VerticalAlignment="Center" />
-                        <TextBox x:Name="BrandShort" Grid.Row="1" Grid.Column="1" Margin="0,5" />
-                        <TextBlock Grid.Row="2" Text="Company" Style="{StaticResource Muted}" VerticalAlignment="Center" />
-                        <TextBox x:Name="BrandCompany" Grid.Row="2" Grid.Column="1" Margin="0,5" />
-                        <TextBlock Grid.Row="3" Text="Accent colour (#RRGGBB)" Style="{StaticResource Muted}" VerticalAlignment="Center" />
-                        <DockPanel Grid.Row="3" Grid.Column="1" Margin="0,5">
-                            <Border x:Name="AccentSwatch" DockPanel.Dock="Right" Width="32" Height="32" CornerRadius="6" Margin="8,0,0,0" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" />
-                            <TextBox x:Name="BrandAccent" TextChanged="BrandAccent_TextChanged" />
-                        </DockPanel>
-                        <TextBlock Grid.Row="4" Text="Support URL / email" Style="{StaticResource Muted}" VerticalAlignment="Center" />
-                        <UniformGrid Grid.Row="4" Grid.Column="1" Columns="2" Margin="0,5">
-                            <TextBox x:Name="BrandUrl" Margin="0,0,4,0" />
-                            <TextBox x:Name="BrandEmail" Margin="4,0,0,0" />
-                        </UniformGrid>
-                        <TextBlock Grid.Row="5" Text="Logo (PNG, square)" Style="{StaticResource Muted}" VerticalAlignment="Center" />
-                        <DockPanel Grid.Row="5" Grid.Column="1" Margin="0,5">
-                            <Button DockPanel.Dock="Right" Content="Browse…" Click="BrowseLogo_Click" Margin="8,0,0,0" />
-                            <TextBox x:Name="BrandLogo" />
-                        </DockPanel>
-                        <Border Grid.Column="2" Grid.RowSpan="6" Margin="20,5,0,5" CornerRadius="10" Background="{DynamicResource SidebarBrush}" Padding="14">
-                            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
-                                <Border Width="56" Height="56" CornerRadius="12" Background="White" HorizontalAlignment="Center">
-                                    <Image x:Name="LogoPreview" Margin="6" Stretch="Uniform" />
+                        <StackPanel>
+                            <!-- Logo -->
+                            <DockPanel Margin="0,0,0,12">
+                                <Border DockPanel.Dock="Left" Width="64" Height="64" CornerRadius="12" Background="White" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" Margin="0,0,14,0">
+                                    <Image x:Name="LogoPreview" Margin="7" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" />
                                 </Border>
-                                <TextBlock x:Name="PreviewName" Foreground="White" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,10,0,0" TextTrimming="CharacterEllipsis" />
-                                <TextBlock x:Name="PreviewCompany" Foreground="{DynamicResource SidebarMutedBrush}" FontSize="11" HorizontalAlignment="Center" />
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Text="Logo" FontWeight="SemiBold" />
+                                    <TextBlock x:Name="LogoState" Style="{StaticResource Caption}" Margin="0,2,0,6" />
+                                    <StackPanel Orientation="Horizontal">
+                                        <Button Content="Choose logo…" Click="BrowseLogo_Click" />
+                                        <Button Content="Use built-in" Click="DefaultLogo_Click" Margin="8,0,0,0" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </DockPanel>
+                            <!-- Icon -->
+                            <DockPanel Margin="0,0,0,12">
+                                <Border DockPanel.Dock="Left" Width="64" Height="64" CornerRadius="12" Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" Margin="0,0,14,0">
+                                    <Image x:Name="IconPreview" Width="40" Height="40" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" />
+                                </Border>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Text="App icon" FontWeight="SemiBold" />
+                                    <TextBlock x:Name="IconState" Style="{StaticResource Caption}" Margin="0,2,0,6" />
+                                    <StackPanel Orientation="Horizontal">
+                                        <Button Content="Choose icon…" Click="BrowseIcon_Click" />
+                                        <Button Content="Use built-in" Click="DefaultIcon_Click" Margin="8,0,0,0" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </DockPanel>
+                            <TextBlock Text="Try a sample" FontWeight="SemiBold" Margin="0,6,0,4" />
+                            <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,8"
+                                       Text="Click one to preview it as both the logo and the icon, then Save to see it change everywhere (and on agents at their next check-in)." />
+                            <WrapPanel x:Name="SamplePanel" />
+                            <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
+                                <Button x:Name="SaveBrandingButton" Content="Save logo and icon" Style="{StaticResource PrimaryButton}" Click="SaveBranding_Click" />
+                                <Button Content="Reset to built-in" Click="ResetBranding_Click" Margin="8,0,0,0" />
+                                <TextBlock x:Name="BrandingPending" Foreground="{DynamicResource WarningBrush}" FontWeight="SemiBold" VerticalAlignment="Center" Margin="12,0,0,0" Text="Not saved yet" Visibility="Collapsed" />
+                            </StackPanel>
+                        </StackPanel>
+
+                        <!-- Where it appears -->
+                        <Border Grid.Column="2" CornerRadius="10" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" Padding="14" VerticalAlignment="Top">
+                            <StackPanel>
+                                <TextBlock Text="Where it appears" FontWeight="SemiBold" Margin="0,0,0,10" />
+                                <!-- Sidebar -->
+                                <Border CornerRadius="8" Background="{DynamicResource SidebarBrush}" Padding="10">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Border Width="34" Height="34" CornerRadius="8" Background="White">
+                                            <Image x:Name="PreviewSidebarLogo" Margin="4" Stretch="Uniform" />
+                                        </Border>
+                                        <TextBlock Text="Software Centre" Foreground="White" FontWeight="SemiBold" VerticalAlignment="Center" Margin="10,0,0,0" />
+                                    </StackPanel>
+                                </Border>
+                                <TextBlock Text="Sidebar and agent window" Style="{StaticResource Caption}" Margin="0,4,0,10" />
+                                <!-- Title bar -->
+                                <Border CornerRadius="6" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" Background="{DynamicResource SurfaceAltBrush}" Padding="8,6">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Image x:Name="PreviewTitleIcon" Width="16" Height="16" />
+                                        <TextBlock Text="Software Centre" FontSize="12" VerticalAlignment="Center" Margin="8,0,0,0" />
+                                    </StackPanel>
+                                </Border>
+                                <TextBlock Text="Window title bar and Alt+Tab" Style="{StaticResource Caption}" Margin="0,4,0,10" />
+                                <!-- Taskbar + tray -->
+                                <Border CornerRadius="6" Background="#202020" Padding="10,6">
+                                    <DockPanel>
+                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                            <Image x:Name="PreviewTrayIcon" Width="16" Height="16" Margin="0,0,10,0" />
+                                            <TextBlock Text="12:00" Foreground="White" FontSize="11" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                        <Border Width="34" Height="30" CornerRadius="4" Background="#3A3A3A" HorizontalAlignment="Left">
+                                            <Image x:Name="PreviewTaskbarIcon" Width="22" Height="22" />
+                                        </Border>
+                                    </DockPanel>
+                                </Border>
+                                <TextBlock Text="Taskbar and the icon by the clock" Style="{StaticResource Caption}" Margin="0,4,0,10" />
+                                <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap"
+                                           Text="Also on the server's web page (https://server:port). The icon of the .exe file itself in File Explorer can't change." />
                             </StackPanel>
                         </Border>
-                        <StackPanel Grid.Row="6" Grid.Column="1" Orientation="Horizontal" Margin="0,12,0,0">
-                            <Button Content="Save branding" Style="{StaticResource PrimaryButton}" Click="SaveBranding_Click" />
-                            <Button Content="Reset to default" Click="ResetBranding_Click" Margin="8,0,0,0" />
-                        </StackPanel>
                     </Grid>
                 </StackPanel>
             </Border>

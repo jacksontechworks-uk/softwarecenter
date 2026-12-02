@@ -7,6 +7,13 @@
                 <StackPanel>
                     <TextBlock Text="Joining" Style="{StaticResource H2}" />
                     <CheckBox x:Name="RequireJoinKey" Content="Computers must use this server's 8-digit join key to join (recommended)" Margin="0,4" />
+                    <CheckBox x:Name="WaitForPolicies" Margin="0,4">
+                        <StackPanel>
+                            <TextBlock Text="Wait for policies when a computer joins from another server" />
+                            <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" MaxWidth="640"
+                                       Text="A computer that moved here (or rejoined after this server was re-installed) brings its policy ID. If that policy isn't on this server yet, the computer waits, unchanged, and is placed in it automatically once you import your policies. Off: it joins as Unassigned." />
+                        </StackPanel>
+                    </CheckBox>
                     <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="24,0,0,0"
                                Text="Computers that join with the key, or are pushed from Detection &amp; deploy, are approved straight away. If this is off, any agent pointed at this server can register and waits for approval under Computers." />
                 </StackPanel>

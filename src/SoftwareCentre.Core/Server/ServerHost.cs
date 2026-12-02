@@ -29,6 +29,8 @@ public sealed class ServerHost : IAsyncDisposable
     CancellationTokenSource? _scanCts;
     readonly Dictionary<string, (int fails, DateTimeOffset since)> _joinFailures = new();
     string _selfSha = "";
+    int _port;
+    string? _bind;
     readonly CancellationTokenSource _stop = new();
 
     public static string AdminKeyPath => Path.Combine(AppPaths.ServerData, "admin.key");
@@ -56,14 +58,29 @@ public sealed class ServerHost : IAsyncDisposable
             o.SerializerOptions.PropertyNamingPolicy = Json.Options.PropertyNamingPolicy;
             foreach (var c in Json.Options.Converters) o.SerializerOptions.Converters.Add(c);
         });
+        _port = config.Port;
+        _bind = System.Net.IPAddress.TryParse(config.BindAddress, out var bindIp) && SystemInfo.IPv4Addresses().Contains(config.BindAddress!) ? config.BindAddress : null;
+        if (config.BindAddress != null && _bind == null)
+            AuditLog.Warn("Server", $"The configured network interface {config.BindAddress} is not available; listening on all interfaces instead.");
+        var extraPort = config.PreviousPortActive && PortFree(config.PreviousPort!.Value) ? config.PreviousPort : null;
         builder.WebHost.ConfigureKestrel(k =>
         {
             k.Limits.MaxRequestBodySize = 20 * 1024 * 1024;
-            k.ListenAnyIP(config.Port, l =>
+            void Https(Microsoft.AspNetCore.Server.Kestrel.Core.ListenOptions l)
             {
                 l.Protocols = HttpProtocols.Http1AndHttp2;
                 l.UseHttps(Certificate);
-            });
+            }
+            foreach (var port in new[] { (int?)config.Port, extraPort }.Where(p => p != null).Select(p => p!.Value))
+            {
+                if (_bind == null) k.ListenAnyIP(port, Https);
+                else
+                {
+                    // One interface for agents, plus loopback so the console on this server keeps working.
+                    k.Listen(System.Net.IPAddress.Parse(_bind), port, Https);
+                    k.Listen(System.Net.IPAddress.Loopback, port, Https);
+                }
+            }
         });
 
         try { _selfSha = Updates.AppUpdater.Sha256(AppPaths.ExePath); } catch { }
@@ -78,7 +95,7 @@ public sealed class ServerHost : IAsyncDisposable
         Map(app, adminKey);
         _app = app;
         await app.StartAsync(ct);
-        AuditLog.Success("Server", $"Management server listening on https://{Environment.MachineName}:{config.Port} (thumbprint {ServerCertificate.Format(Thumbprint)}).");
+        AuditLog.Success("Server", $"Management server listening on https://{Environment.MachineName}:{config.Port}{(_bind != null ? $" (interface {_bind})" : " (all interfaces)")}{(extraPort != null ? $", and on the previous port {extraPort} until {config.PreviousPortUntil:dd MMM} so agents can move over" : "")} (thumbprint {ServerCertificate.Format(Thumbprint)}).");
     }
 
     async Task DailyScanLoopAsync(CancellationToken ct)
@@ -109,23 +126,170 @@ public sealed class ServerHost : IAsyncDisposable
         ServerTime = DateTimeOffset.Now,
     };
 
+    static string _brandingStamp = "";
+
     static BrandingInfo BrandingInfo()
     {
+        // Pick up logo/icon changes saved from the console without needing a restart.
+        var stamp = Branding.Stamp();
+        if (stamp != _brandingStamp) { _brandingStamp = stamp; Branding.Reload(); }
         var b = Branding.Current;
-        string? sha = null;
-        if (b.ResolvedLogoPath != null && File.Exists(b.ResolvedLogoPath))
-            sha = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(b.ResolvedLogoPath)));
         return new BrandingInfo
         {
             ProductName = b.ProductName, ShortName = b.ShortName, CompanyName = b.CompanyName, AccentColor = b.AccentColor,
-            SupportUrl = b.SupportUrl, SupportEmail = b.SupportEmail, LogoSha256 = sha,
+            LogoSha256 = Branding.Sha256(b.ResolvedLogoPath), IconSha256 = Branding.Sha256(b.ResolvedIconPath), IconsOnly = true,
         };
+    }
+
+    static bool PortFree(int port)
+    {
+        try
+        {
+            var l = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Any, port);
+            l.Start();
+            l.Stop();
+            return true;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>Addresses agents can use: host name, FQDN and IP addresses with the current port.</summary>
+    public List<string> Endpoints()
+    {
+        var hosts = new List<string> { Environment.MachineName };
+        var fqdn = SystemInfo.Domain is { Length: > 0 } d && !d.Equals("WORKGROUP", StringComparison.OrdinalIgnoreCase) ? $"{Environment.MachineName}.{d}" : null;
+        if (fqdn != null) hosts.Add(fqdn);
+        hosts.AddRange(_bind != null ? new[] { _bind } : SystemInfo.IPv4Addresses().Where(a => !a.StartsWith("169.254.")));
+        return hosts.Distinct(StringComparer.OrdinalIgnoreCase).Select(h => $"https://{h.ToLowerInvariant()}:{_port}").ToList();
+    }
+
+    public string PreferredUrl => $"https://{Environment.MachineName.ToLowerInvariant()}:{_port}";
+
+    public ServerNetworkSettings NetworkSettings()
+    {
+        var cfg = LoadConfig();
+        return new ServerNetworkSettings
+        {
+            Port = cfg.Port,
+            BindAddress = cfg.BindAddress,
+            Interfaces = SystemInfo.IPv4Interfaces().Select(i => new NetworkInterfaceInfo { Name = i.Name, Address = i.Address, Description = i.Description }).ToList(),
+            Thumbprint = Thumbprint,
+            PreferredUrl = $"https://{Environment.MachineName.ToLowerInvariant()}:{cfg.Port}",
+            Endpoints = Endpoints(),
+            PreviousPort = cfg.PreviousPortActive ? cfg.PreviousPort : null,
+            PreviousPortUntil = cfg.PreviousPortActive ? cfg.PreviousPortUntil : null,
+            RestartRequired = cfg.Port != _port || !string.Equals(cfg.BindAddress ?? "", _bind ?? "", StringComparison.Ordinal),
+        };
+    }
+
+    /// <summary>
+    /// Saves new port / interface settings and updates the firewall. The certificate (the server's identity) does not
+    /// change, so agents keep trusting the server: they are told the new address at check-in, and the old port stays
+    /// open for 14 days for agents that are offline in the meantime. Takes effect when the service restarts.
+    /// </summary>
+    public async Task<string?> SaveNetworkSettingsAsync(ServerNetworkSettings req, string by)
+    {
+        if (req.Port is < 1 or > 65535) return "Enter a port between 1 and 65535.";
+        var bind = string.IsNullOrWhiteSpace(req.BindAddress) ? null : req.BindAddress.Trim();
+        if (bind != null && !SystemInfo.IPv4Addresses().Contains(bind)) return $"{bind} is not an address of this server.";
+        var cfg = LoadConfig();
+        if (req.Port != cfg.Port && req.Port != _port && !PortFree(req.Port)) return $"TCP port {req.Port} is already in use on this server.";
+        if (cfg.Port != req.Port)
+        {
+            cfg.PreviousPort = cfg.Port;
+            cfg.PreviousPortUntil = DateTimeOffset.Now.AddDays(14);
+        }
+        cfg.Port = req.Port;
+        cfg.BindAddress = bind;
+        Json.WriteFile(ConfigPath, cfg);
+
+        var ports = cfg.PreviousPortActive ? $"{cfg.Port},{cfg.PreviousPort}" : cfg.Port.ToString();
+        await ServiceControl.RemoveFirewallRuleAsync(ServerRoleInstaller.FirewallRuleName);
+        await ServiceControl.AddFirewallRuleAsync(ServerRoleInstaller.FirewallRuleName, ports);
+        AuditLog.Warn("Server", $"Network settings changed by {by}: port {cfg.Port}, {(bind == null ? "all interfaces" : "interface " + bind)}. Firewall updated (TCP {ports}). Agents are moved over automatically; the server identity (certificate {ServerCertificate.Format(Thumbprint)}) is unchanged.");
+        return null;
+    }
+
+    static byte[]? DefaultLogo()
+    {
+        try
+        {
+            using var s = System.Reflection.Assembly.GetEntryAssembly()?.GetManifestResourceStream("SoftwareCentre.Default.logo.png");
+            if (s == null) return null;
+            using var ms = new MemoryStream();
+            s.CopyTo(ms);
+            return ms.ToArray();
+        }
+        catch { return null; }
+    }
+
+    static IResult Image(string? path, bool icon)
+    {
+        if (path != null && File.Exists(path)) return Results.File(File.ReadAllBytes(path), "image/png");
+        if (icon && Branding.Current.ResolvedLogoPath is { } logo) return Results.File(File.ReadAllBytes(logo), "image/png");
+        return DefaultLogo() is { } d ? Results.File(d, "image/png") : Results.NotFound();
+    }
+
+    string LandingPage()
+    {
+        static string E(string s) => System.Net.WebUtility.HtmlEncode(s);
+        return $$"""
+        <!DOCTYPE html>
+        <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>{{E(Branding.Product)}} — management server</title>
+        <link rel="icon" type="image/png" href="/branding/icon.png">
+        <style>
+          :root { color-scheme: light dark; }
+          body { margin:0; font-family: "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif; background:#F4F6FA; color:#1B1F27; display:flex; min-height:100vh; align-items:center; justify-content:center; }
+          .card { background:#fff; border:1px solid #E3E7EE; border-radius:14px; padding:34px 38px; max-width:520px; width:calc(100% - 40px); box-shadow:0 8px 28px rgba(17,24,39,.08); }
+          .head { display:flex; gap:16px; align-items:center; }
+          .tile { width:64px; height:64px; border-radius:14px; background:#fff; border:1px solid #E3E7EE; display:flex; align-items:center; justify-content:center; }
+          .tile img { width:52px; height:52px; object-fit:contain; }
+          h1 { font-size:22px; margin:0; } .sub { color:#5B6475; margin-top:2px; }
+          .ok { margin-top:22px; padding:12px 14px; border-radius:9px; background:#E7F5E7; color:#0E7A0D; font-weight:600; display:flex; gap:10px; align-items:center; }
+          .dot { width:10px; height:10px; border-radius:50%; background:#0E7A0D; }
+          dl { display:grid; grid-template-columns:150px 1fr; gap:8px 12px; margin:22px 0 0; font-size:14px; }
+          dt { color:#5B6475; } dd { margin:0; font-family:Consolas,monospace; word-break:break-all; }
+          .icons { display:flex; gap:14px; align-items:flex-end; margin-top:22px; color:#8A93A3; font-size:12px; }
+          .icons div { text-align:center; } .icons img { display:block; margin:0 auto 6px; }
+          p.note { color:#8A93A3; font-size:12.5px; margin:22px 0 0; line-height:1.5; }
+          @media (prefers-color-scheme: dark) {
+            body { background:#0F141B; color:#E6E9EF; } .card { background:#171D26; border-color:#2A3341; }
+            .sub, dt { color:#A6AFBD; } .ok { background:#14301F; color:#4ADE80; } .dot { background:#4ADE80; }
+          }
+        </style></head>
+        <body><div class="card">
+          <div class="head"><div class="tile"><img src="/branding/logo.png" alt=""></div>
+            <div><h1>{{E(Branding.Product)}}</h1><div class="sub">Management server</div></div></div>
+          <div class="ok"><span class="dot"></span>This server is running and reachable on this port.</div>
+          <dl>
+            <dt>Server</dt><dd>{{E(Environment.MachineName)}}</dd>
+            <dt>Port</dt><dd>{{_port}}</dd>
+            <dt>Certificate fingerprint</dt><dd>{{E(ServerCertificate.Format(Thumbprint))}}</dd>
+          </dl>
+          <div class="icons">
+            <div><img src="/branding/icon.png" width="48" height="48" alt="">App icon</div>
+            <div><img src="/branding/icon.png" width="32" height="32" alt="">Taskbar</div>
+            <div><img src="/branding/icon.png" width="16" height="16" alt="">Tray</div>
+            <div><img src="/branding/logo.png" width="48" height="48" alt="">Logo</div>
+          </div>
+          <p class="note">Software Centre agents connect to this address over HTTPS and check the certificate fingerprint above.
+          Your browser warns about the certificate because it is the server's own certificate, not one from a public authority.
+          There is nothing else to do on this page.</p>
+        </div></body></html>
+        """;
     }
 
     void Map(WebApplication app, string adminKey)
     {
         var s = Store;
 
+        // Landing page so an administrator can check the server is reachable on this port from a browser.
+        app.MapGet("/", () => Results.Content(LandingPage(), "text/html; charset=utf-8"));
+        app.MapGet("/branding/logo.png", () => Image(Branding.Current.ResolvedLogoPath, icon: false));
+        app.MapGet("/branding/icon.png", () => Image(Branding.Current.ResolvedIconPath, icon: true));
+        app.MapGet("/favicon.ico", () => Image(Branding.Current.ResolvedIconPath, icon: true));
+        app.MapGet("/api/branding/icon", () => Branding.Current.ResolvedIconPath is { } p ? Results.File(File.ReadAllBytes(p), "image/png") : Results.NotFound());
         app.MapGet("/api/info", () => Results.Ok(Info()));
         app.MapGet("/api/branding", () => Results.Ok(BrandingInfo()));
         app.MapGet("/api/branding/logo", () =>
@@ -184,6 +348,8 @@ public sealed class ServerHost : IAsyncDisposable
             Agent(http, c =>
             {
                 var resp = s.CheckIn(c, req, BrandingInfo());
+                resp.PreferredUrl = PreferredUrl;
+                resp.Endpoints = Endpoints();
                 if (_selfSha.Length > 0) resp.AgentUpdate = new AgentUpdateInfo { Version = SystemInfo.AppVersion, Sha256 = _selfSha };
                 return Results.Ok(resp);
             }, allowPending: true));
@@ -222,6 +388,13 @@ public sealed class ServerHost : IAsyncDisposable
         IResult Admin(HttpRequest http, Func<IResult> f) => IsAdmin(http) ? f() : Results.Unauthorized();
         IResult OkOr404(bool ok) => ok ? Results.Ok() : Results.NotFound();
 
+        app.MapGet("/api/admin/network", (HttpRequest h) => Admin(h, () => Results.Ok(NetworkSettings())));
+        app.MapPut("/api/admin/network", async (HttpRequest h, ServerNetworkSettings r) =>
+        {
+            if (!IsAdmin(h)) return Results.Unauthorized();
+            var error = await SaveNetworkSettingsAsync(r, By(h));
+            return error == null ? Results.Ok(NetworkSettings()) : Results.BadRequest(error);
+        });
         app.MapGet("/api/admin/snapshot", (HttpRequest h) => Admin(h, () => Results.Ok(s.Snapshot(Info()))));
         app.MapPost("/api/admin/clients/{id}/approve", (HttpRequest h, string id) => Admin(h, () => OkOr404(s.ApproveClient(id, By(h)))));
         app.MapPost("/api/admin/clients/{id}/reject", (HttpRequest h, string id) => Admin(h, () => OkOr404(s.RejectClient(id, By(h)))));

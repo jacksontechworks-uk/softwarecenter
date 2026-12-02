@@ -59,8 +59,137 @@ public static class Ui
         if (!_titleBarHooked)
         {
             _titleBarHooked = true;
-            EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.LoadedEvent, new RoutedEventHandler((sender, _) => { if (sender is Window w) ApplyTitleBar(w); }));
+            EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.LoadedEvent, new RoutedEventHandler((sender, _) =>
+            {
+                if (sender is not Window w) return;
+                ApplyTitleBar(w);
+                try { w.Icon = AppIcon(); } catch { }
+            }));
+            StartBrandingWatcher();
         }
+    }
+
+    // ------------------------------------------------------------------ logo and app icon (the only branding)
+
+    public static event Action? BrandingChanged;
+    static string _brandingStamp = "";
+    static System.Windows.Threading.DispatcherTimer? _brandingTimer;
+
+    /// <summary>
+    /// Watches the branding files so every open window (and the tray icon, which has its own watcher) picks up a new
+    /// logo or icon within seconds: saved here, or received from the server by the agent service.
+    /// </summary>
+    static void StartBrandingWatcher()
+    {
+        _brandingStamp = Branding.Stamp();
+        _brandingTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        _brandingTimer.Tick += (_, _) => CheckBranding();
+        _brandingTimer.Start();
+    }
+
+    public static void CheckBranding(bool force = false)
+    {
+        var stamp = Branding.Stamp();
+        if (!force && stamp == _brandingStamp) return;
+        _brandingStamp = stamp;
+        Branding.Reload();
+        var icon = AppIcon();
+        foreach (Window w in Application.Current.Windows) { try { w.Icon = icon; } catch { } }
+        BrandingChanged?.Invoke();
+    }
+
+    static ImageSource LoadPng(string path)
+    {
+        var bmp = new BitmapImage();
+        bmp.BeginInit();
+        bmp.CacheOption = BitmapCacheOption.OnLoad;
+        bmp.CreateOptions = BitmapCreateOptions.IgnoreImageCache;
+        bmp.UriSource = new Uri(path);
+        bmp.EndInit();
+        bmp.Freeze();
+        return bmp;
+    }
+
+    /// <summary>The app icon: the branded icon.png, else the built-in icon.</summary>
+    public static ImageSource AppIcon()
+    {
+        try { if (Branding.Current.ResolvedIconPath is { } p) return LoadPng(p); } catch { }
+        return BitmapFrame.Create(new Uri("pack://application:,,,/SoftwareCentre;component/Assets/app.ico"));
+    }
+
+    /// <summary>Converts any image Windows can read (PNG, JPG, ICO, BMP…) to a square PNG of the given size, centred.</summary>
+    public static string ToSquarePng(string source, int size, string dest)
+    {
+        var decoder = BitmapDecoder.Create(new Uri(source), BitmapCreateOptions.IgnoreImageCache, BitmapCacheOption.OnLoad);
+        var frame = decoder.Frames.OrderByDescending(f => f.PixelWidth * f.PixelHeight).First();
+        var dv = new DrawingVisual();
+        using (var dc = dv.RenderOpen())
+        {
+            var scale = Math.Min((double)size / frame.PixelWidth, (double)size / frame.PixelHeight);
+            var w = frame.PixelWidth * scale;
+            var h = frame.PixelHeight * scale;
+            RenderOptions.SetBitmapScalingMode(dv, BitmapScalingMode.HighQuality);
+            dc.DrawImage(frame, new Rect((size - w) / 2, (size - h) / 2, w, h));
+        }
+        SavePng(dv, size, dest);
+        return dest;
+    }
+
+    static void SavePng(Visual v, int size, string dest)
+    {
+        var rtb = new RenderTargetBitmap(size, size, 96, 96, PixelFormats.Pbgra32);
+        rtb.Render(v);
+        var enc = new PngBitmapEncoder();
+        enc.Frames.Add(BitmapFrame.Create(rtb));
+        Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+        using var fs = File.Create(dest);
+        enc.Save(fs);
+    }
+
+    public sealed record SampleIcon(string Name, string Path);
+
+    /// <summary>
+    /// Six sample icons for trying out branding: set one and watch the sidebar, title bars, taskbar, tray icon, agent
+    /// windows and the server's web page change.
+    /// </summary>
+    public static List<SampleIcon> SampleIcons()
+    {
+        var designs = new (string Name, string Top, string Bottom, string Glyph)[]
+        {
+            ("Ocean", "#2563EB", "#1E3A8A", "\uE7B8"),   // package
+            ("Forest", "#16A34A", "#14532D", "\uEA18"),  // shield
+            ("Sunset", "#F97316", "#B91C1C", "\uE753"),  // cloud
+            ("Violet", "#8B5CF6", "#4C1D95", "\uE713"),  // gear
+            ("Teal", "#14B8A6", "#0F766E", "\uE774"),    // globe
+            ("Graphite", "#4B5563", "#111827", "\uE734"), // star
+        };
+        var dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "SoftwareCentre", "sample-icons");
+        var list = new List<SampleIcon>();
+        foreach (var (name, top, bottom, glyph) in designs)
+        {
+            var path = System.IO.Path.Combine(dir, $"{name.ToLowerInvariant()}.png");
+            try
+            {
+                if (!File.Exists(path))
+                {
+                    const int size = 256;
+                    var dv = new DrawingVisual();
+                    using (var dc = dv.RenderOpen())
+                    {
+                        var brush = new LinearGradientBrush(ParseColor(top, Colors.SteelBlue), ParseColor(bottom, Colors.Navy), 45);
+                        dc.DrawRoundedRectangle(brush, null, new Rect(8, 8, size - 16, size - 16), 52, 52);
+                        var text = new FormattedText(glyph, System.Globalization.CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+                            new Typeface(new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal),
+                            132, Brushes.White, 1.0);
+                        dc.DrawText(text, new Point((size - text.Width) / 2, (size - text.Height) / 2));
+                    }
+                    SavePng(dv, size, path);
+                }
+                list.Add(new SampleIcon(name, path));
+            }
+            catch { }
+        }
+        return list;
     }
 
     static bool _titleBarHooked;
@@ -131,16 +260,7 @@ public static class Ui
         var path = Branding.Current.ResolvedLogoPath;
         try
         {
-            if (path != null && File.Exists(path))
-            {
-                var bmp = new BitmapImage();
-                bmp.BeginInit();
-                bmp.CacheOption = BitmapCacheOption.OnLoad;
-                bmp.UriSource = new Uri(path);
-                bmp.EndInit();
-                bmp.Freeze();
-                return bmp;
-            }
+            if (path != null && File.Exists(path)) return LoadPng(path);
         }
         catch { }
         return new BitmapImage(new Uri("pack://application:,,,/SoftwareCentre;component/Assets/logo.png"));

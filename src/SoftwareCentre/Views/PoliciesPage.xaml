@@ -180,6 +180,33 @@
                         <CheckBox x:Name="PolicyInherit" Margin="0,12,0,0" Click="PolicyInherit_Click" />
                         <TextBlock Text="Updates" FontWeight="SemiBold" Margin="0,12,0,5" />
                         <ComboBox x:Name="UpdateModeCombo" Width="520" HorizontalAlignment="Left" DisplayMemberPath="Label" SelectionChanged="UpdateMode_Changed" />
+                        <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="8" Padding="12,10" Margin="0,8,0,0">
+                            <StackPanel>
+                                <StackPanel x:Name="TimingPanel">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="When" Width="72" VerticalAlignment="Center" Style="{StaticResource Muted}" />
+                                        <ComboBox x:Name="TimingCombo" Width="330" DisplayMemberPath="Label" SelectionChanged="Schedule_Changed" />
+                                    </StackPanel>
+                                    <StackPanel x:Name="WindowPanel" Margin="72,8,0,0">
+                                        <WrapPanel x:Name="DayChecks" />
+                                        <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                            <TextBlock Text="From" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                            <ComboBox x:Name="StartHourCombo" Width="90" SelectionChanged="Schedule_Changed" />
+                                            <TextBlock Text="to" VerticalAlignment="Center" Margin="8,0" />
+                                            <ComboBox x:Name="EndHourCombo" Width="90" SelectionChanged="Schedule_Changed" />
+                                            <TextBlock Style="{StaticResource Caption}" VerticalAlignment="Center" Margin="10,0,0,0" Text="computer's local time; can run past midnight" />
+                                        </StackPanel>
+                                    </StackPanel>
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                    <TextBlock Text="Restart" Width="72" VerticalAlignment="Center" Style="{StaticResource Muted}" />
+                                    <ComboBox x:Name="RebootCombo" Width="330" DisplayMemberPath="Label" SelectionChanged="Schedule_Changed" />
+                                    <TextBlock x:Name="RebootDelayLabel" Text="warn users" VerticalAlignment="Center" Margin="10,0,8,0" />
+                                    <ComboBox x:Name="RebootDelayCombo" Width="110" DisplayMemberPath="Label" SelectionChanged="Schedule_Changed" />
+                                </StackPanel>
+                                <TextBlock x:Name="ScheduleSummary" Style="{StaticResource Caption}" Margin="0,8,0,0" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Border>
                         <DockPanel Margin="0,16,0,8">
                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                                 <Button Content="Add software…" Click="AddSoftware_Click" />

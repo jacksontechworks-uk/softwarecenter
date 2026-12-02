@@ -23,13 +23,14 @@ public partial class ManagedWindow : Window
     public ManagedWindow()
     {
         InitializeComponent();
-        var b = Branding.Current;
-        Title = b.ProductName;
-        ProductText.Text = string.IsNullOrWhiteSpace(b.CompanyName) ? b.ProductName : $"{b.ProductName} · {b.CompanyName}";
+        Title = Branding.Product;
+        ProductText.Text = Branding.Product;
         LogoImage.Source = Ui.Logo();
-        try { Icon = System.Windows.Media.Imaging.BitmapFrame.Create(new Uri("pack://application:,,,/SoftwareCentre;component/Assets/app.ico")); } catch { }
-        var support = string.Join("  ·  ", new[] { b.SupportEmail, b.SupportUrl }.Where(x => !string.IsNullOrWhiteSpace(x)));
-        SupportText.Text = support.Length > 0 ? $"Need help? {support}" : "Software on this computer is installed and kept up to date by your IT administrator.";
+        try { Icon = Ui.AppIcon(); } catch { }
+        Action brandingChanged = () => { LogoImage.Source = Ui.Logo(); };
+        Ui.BrandingChanged += brandingChanged;
+        Closed += (_, _) => Ui.BrandingChanged -= brandingChanged;
+        SupportText.Text = "Software on this computer is installed and kept up to date by your IT administrator.";
         HostText.Text = SystemInfo.Hostname;
         NetText.Text = $"{SystemInfo.PrimaryIPv4}   {SystemInfo.MacAddresses().FirstOrDefault()}";
         _timer.Tick += async (_, _) => await RefreshAsync();
@@ -69,10 +70,13 @@ public partial class ManagedWindow : Window
         CheckInText.Text = s.LastCheckIn == null ? "never" : $"{Ui.Relative(s.LastCheckIn)} ({s.LastCheckIn.Value.LocalDateTime:HH:mm})";
         AgentText.Text = $"Version {s.AgentVersion} · running";
 
-        if (s.Status == null && s.LastError != null) State("danger", s.LastError);
+        _last = s;
+        if (s.IdentityMismatch) State("danger", "Server identity could not be verified, so this computer is not connecting. If the server was moved or re-installed, an administrator can enter its new details under Server details → Change server.");
+        else if (s.Status == null && s.LastError != null) State("danger", s.LastError);
         else if (s.Status == ClientStatus.Rejected) State("danger", "This computer was removed from management by the administrator.");
         else if (!s.ServerReachable) State("danger", $"Cannot reach {ServerText.Text} right now. Last contact {Ui.Relative(s.LastCheckIn)}.");
         else if (s.Status == ClientStatus.Pending) State("warning", "Joined. Waiting for the administrator to approve this computer.");
+        else if (s.AwaitingPolicyCode != null) State("warning", $"Connected. Waiting for policy {s.AwaitingPolicyCode} to be imported on the server; nothing changes on this computer until then.");
         else if (s.Busy) State("warning", $"Installing software: {s.CurrentActivity}");
         else State("success", "Connected. Software is up to date with your organisation's policy.");
 
@@ -81,6 +85,31 @@ public partial class ManagedWindow : Window
         var managed = ManagedPackageStore.Machine.Load().Select(m => m.Key).ToHashSet();
         SoftwareList.ItemsSource = s.Desired.OrderBy(d => d.DisplayName)
             .Select(d => new Line(d.DisplayName, managed.Contains(d.Key) ? "Installed ✓" : "Pending")).ToList();
+    }
+
+    AgentStatus? _last;
+
+    async void ServerDetails_Click(object sender, RoutedEventArgs e)
+    {
+        var s = _last;
+        var (regUrl, regThumb, _) = AgentConfig.ReadRegistry();
+        var url = s?.ServerUrl ?? regUrl;
+        var thumb = s?.Thumbprint ?? regThumb;
+        var lines = new List<string>
+        {
+            $"Server: {s?.ServerName ?? (url != null ? new Uri(url).Host : "(not set)")}",
+            $"Address: {url ?? "(not set)"}",
+            $"Certificate fingerprint: {(string.IsNullOrWhiteSpace(thumb) ? "(not set)" : Core.Server.ServerCertificate.Format(thumb))}",
+            $"Status: {(s == null ? "agent service not running" : s.IdentityMismatch ? "identity NOT verified, disconnected" : s.ServerReachable ? "connected, identity verified" : "not reachable")}",
+            $"Last check-in: {(s?.LastCheckIn == null ? "never" : Ui.Relative(s.LastCheckIn))}",
+            $"This computer: {s?.AgentCode ?? "—"} · policy {s?.PolicyPath ?? "none"}{(s?.PolicyCode != null ? $" ({s.PolicyCode})" : "")}",
+        };
+        if (s?.KnownEndpoints is { Count: > 0 } eps) lines.Add($"Other addresses of this server: {string.Join(", ", eps.Where(x => !string.Equals(x, url, StringComparison.OrdinalIgnoreCase)))}");
+        var form = new Dialogs.FormDialog(this, "Server details",
+                "The agent only talks to a server that presents this exact certificate. If the server moves to another port or interface, the agent follows automatically after checking it is the same server.",
+                "Change server…").Note(string.Join("\n", lines));
+        if (!form.ShowForm()) return;
+        if (await Views.RoleSetup.ChangeServerAsync(this)) await RefreshAsync();
     }
 
     async void CheckIn_Click(object sender, RoutedEventArgs e)

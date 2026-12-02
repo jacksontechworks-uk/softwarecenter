@@ -96,6 +96,8 @@ public sealed class AdminClient : IDisposable
     public Task SetPolicyAsync(AgentPolicy p) => Send<object>(HttpMethod.Put, "api/admin/policy", p);
     public Task<EnrolmentTokenResponse?> CreateEnrolmentTokenAsync(EnrolmentTokenRequest r) => Send<EnrolmentTokenResponse>(HttpMethod.Post, "api/admin/enrolment-tokens", r);
     public Task ReloadBrandingAsync() => Post("api/admin/branding/reload");
+    public Task<ServerNetworkSettings> NetworkAsync() => Get<ServerNetworkSettings>("api/admin/network");
+    public Task<ServerNetworkSettings?> SaveNetworkAsync(ServerNetworkSettings s) => Send<ServerNetworkSettings>(HttpMethod.Put, "api/admin/network", s);
 
     public void Dispose() => _http.Dispose();
 }

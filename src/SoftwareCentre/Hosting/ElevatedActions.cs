@@ -49,16 +49,20 @@ public static class ElevatedActions
                 return await AutoUpdater.SetMachineScheduleAsync(a.Value("--enabled") == "true") ? 0 : 1;
 
             case "save-branding":
-                var b = Json.ReadFile<Branding>(a.Value("--file")!);
-                if (b == null) return 1;
-                b.SaveMachine(a.Value("--logo"));
-                AuditLog.Success("Branding", $"Branding saved: {b.ProductName}.");
-                if (ServerRoleInstaller.IsInstalled) { using var c = AdminClient.TryCreate(); if (c != null) await c.ReloadBrandingAsync(); }
+            {
+                // Only the logo and the app icon can be branded. "default" = built-in image; absent = unchanged.
+                static string? Arg(string? v) => v == null ? null : v.Equals("default", StringComparison.OrdinalIgnoreCase) ? "" : v;
+                var logo = Arg(a.Value("--logo"));
+                var icon = Arg(a.Value("--icon"));
+                Branding.SaveMachine(logo, icon);
+                AuditLog.Success("Branding", $"Logo {(logo == null ? "unchanged" : logo.Length == 0 ? "reset to built-in" : "updated")}, icon {(icon == null ? "unchanged" : icon.Length == 0 ? "reset to built-in" : "updated")}.");
+                if (ServerRoleInstaller.IsInstalled) { using var c = AdminClient.TryCreate(); if (c != null) try { await c.ReloadBrandingAsync(); } catch { } }
                 return 0;
+            }
 
             case "reset-branding":
                 Branding.ResetMachine();
-                AuditLog.Info("Branding", "Branding reset to defaults.");
+                AuditLog.Info("Branding", "Logo and icon reset to the built-in ones.");
                 return 0;
 
             case "restart-agent":

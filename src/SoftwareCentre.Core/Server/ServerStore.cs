@@ -198,6 +198,24 @@ public sealed class ServerStore
                 _ => $"new identifier {client.Code}",
             };
             AuditLog.Info("Server", $"Agent registered: {client.Hostname} ({client.MacSummary}) — {detail}; status {client.Status}.");
+            if (client.PolicyNodeId == null && !string.IsNullOrWhiteSpace(req.LastPolicyCode))
+            {
+                // Joined from another server (or after a re-install): put it back in the same policy if we have it,
+                // otherwise hold it until that policy is imported.
+                var node = _state.Policies.FirstOrDefault(n => n.Code.Equals(req.LastPolicyCode.Trim(), StringComparison.OrdinalIgnoreCase));
+                if (node != null)
+                {
+                    client.PolicyNodeId = node.Id;
+                    client.AwaitingPolicyCode = null;
+                    AuditLog.Info("Policies", $"{client.Hostname} placed back in \"{PolicyPathOf(_state.Policies, node.Id)}\" ({node.Code}), the policy it had before.");
+                }
+                else if (_state.Policy.WaitForPoliciesOnJoin)
+                {
+                    client.AwaitingPolicyCode = req.LastPolicyCode.Trim().ToUpperInvariant();
+                    AuditLog.Warn("Policies", $"{client.Hostname} was in policy {client.AwaitingPolicyCode}, which this server doesn't have. It waits, unchanged, until that policy is imported.");
+                }
+                Save();
+            }
             return new RegisterResponse { AgentId = client.Id, Code = client.Code, Token = token, Status = client.Status };
         }
     }
@@ -240,7 +258,23 @@ public sealed class ServerStore
             client.ChocolateyAvailable = req.ChocolateyAvailable;
             client.Busy = req.Busy;
 
-            var resp = new CheckInResponse { Status = client.Status, Policy = _state.Policy, Branding = branding, Code = client.Code, PolicyPath = PolicyPathOf(_state.Policies, client.PolicyNodeId), ServerName = Environment.MachineName };
+            if (client.AwaitingPolicyCode != null)
+            {
+                var node = _state.Policies.FirstOrDefault(n => n.Code.Equals(client.AwaitingPolicyCode, StringComparison.OrdinalIgnoreCase));
+                if (client.PolicyNodeId != null) client.AwaitingPolicyCode = null;      // placed by the administrator
+                else if (node != null)
+                {
+                    client.PolicyNodeId = node.Id;
+                    client.AwaitingPolicyCode = null;
+                    AuditLog.Success("Policies", $"{client.Hostname} placed in \"{PolicyPathOf(_state.Policies, node.Id)}\" ({node.Code}) now that the policy exists.");
+                }
+            }
+            var resp = new CheckInResponse
+            {
+                Status = client.Status, Policy = _state.Policy, Branding = branding, Code = client.Code, PolicyPath = PolicyPathOf(_state.Policies, client.PolicyNodeId), ServerName = Environment.MachineName,
+                PolicyCode = _state.Policies.FirstOrDefault(n => n.Id == client.PolicyNodeId)?.Code,
+                AwaitingPolicyCode = client.AwaitingPolicyCode,
+            };
             if (client.Status == ClientStatus.Approved)
             {
                 resp.Desired = DesiredFor(client);
@@ -324,6 +358,7 @@ public sealed class ServerStore
             var from = _state.Policies.FirstOrDefault(n => n.Id == e.FromNodeId);
             var copy = e.Item.Clone();
             copy.ManualUpdates = copy.HoldUpdates || from?.UpdateMode == PolicyUpdateMode.Manual;
+            copy.Schedule = (from?.Schedule ?? new UpdateSchedule()).Clone();
             items.Add(copy);
         }
         return items.GroupBy(i => i.Key).Select(g => g.First()).ToList();
@@ -610,6 +645,7 @@ public sealed class ServerStore
                     if (c == null || c.PendingActions.Any(a => a.Type == AgentActionType.Upgrade && a.Item?.Key == u.Item.Key)) continue;
                     var item = u.Item.Clone();
                     item.Version = null;
+                    item.Schedule = (_state.Policies.FirstOrDefault(n => n.Id == u.PolicyId)?.Schedule ?? new UpdateSchedule()).Clone();
                     c.PendingActions.Add(new AgentAction { Type = AgentActionType.Upgrade, Item = item, Trigger = $"Update deployed to {u.PolicyPath}" });
                     AddHistory(c, item, PackageAction.Upgrade, $"Queued: update {pc.Installed ?? "?"} → {pc.Available} deployed to policy \"{u.PolicyPath}\" by {by}.", "Policy update");
                     touched.Add(c.Id);
@@ -870,6 +906,14 @@ public sealed class ServerStore
             }
             PolicyTree.EnsureCodes(_state.Policies);
             UniquifyNames(_state.Policies);
+            foreach (var c in _state.Clients.Where(c => c.AwaitingPolicyCode != null && c.PolicyNodeId == null))
+            {
+                var node = _state.Policies.FirstOrDefault(n => n.Code.Equals(c.AwaitingPolicyCode, StringComparison.OrdinalIgnoreCase));
+                if (node == null) continue;
+                c.PolicyNodeId = node.Id;
+                c.AwaitingPolicyCode = null;
+                AuditLog.Success("Policies", $"{c.Hostname} placed in \"{PolicyPathOf(_state.Policies, node.Id)}\" ({node.Code}) from the imported policies.");
+            }
             result.VerificationsQueued = QueueVerification(null);
             Save();
             WritePolicyFiles();

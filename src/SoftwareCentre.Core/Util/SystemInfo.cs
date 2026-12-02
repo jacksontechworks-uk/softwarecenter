@@ -118,6 +118,23 @@ public static class SystemInfo
         return list;
     }
 
+    /// <summary>Network interfaces that are up, with their IPv4 addresses (for choosing what the server listens on).</summary>
+    public static List<(string Name, string Address, string Description)> IPv4Interfaces()
+    {
+        var list = new List<(string, string, string)>();
+        try
+        {
+            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (nic.OperationalStatus != OperationalStatus.Up || nic.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+                foreach (var ua in nic.GetIPProperties().UnicastAddresses)
+                    if (ua.Address.AddressFamily == AddressFamily.InterNetwork) list.Add((nic.Name, ua.Address.ToString(), nic.Description));
+            }
+        }
+        catch { }
+        return list;
+    }
+
     public static List<string> IPv4Addresses()
     {
         var list = new List<string>();

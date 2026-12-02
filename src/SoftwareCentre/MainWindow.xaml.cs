@@ -40,7 +40,10 @@ public partial class MainWindow : Window
         InitializeComponent();
 
         RefreshBranding(reload: false);
-        try { Icon = System.Windows.Media.Imaging.BitmapFrame.Create(new Uri("pack://application:,,,/SoftwareCentre;component/Assets/app.ico")); } catch { }
+        try { Icon = Ui.AppIcon(); } catch { }
+        Action brandingChanged = () => RefreshBranding(reload: false);
+        Ui.BrandingChanged += brandingChanged;
+        Closed += (_, _) => Ui.BrandingChanged -= brandingChanged;
 
         BuildNavigation();
         RenderThemeToggle();
@@ -67,6 +70,7 @@ public partial class MainWindow : Window
         BrandCompany.Text = b.CompanyName;
         BrandCompany.Visibility = string.IsNullOrWhiteSpace(b.CompanyName) ? Visibility.Collapsed : Visibility.Visible;
         LogoImage.Source = Ui.Logo();
+        try { Icon = Ui.AppIcon(); } catch { }
     }
 
     /// <summary>The services start the tray icon for signed-in users; this also starts it right away if it isn't running here.</summary>

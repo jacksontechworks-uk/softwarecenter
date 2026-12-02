@@ -117,7 +117,7 @@ public partial class PoliciesPage : UserControl, IPage
         public string Software => U.Item.DisplayName;
         public string Versions => $"{string.Join(", ", U.Computers.Select(c => c.Installed ?? "?").Distinct().Take(3))} → {U.Available}";
         public string ComputersText => U.Computers.Count == 1 ? U.Computers[0].Hostname : $"{U.Computers.Count} computers";
-        public string Status => HeldNow ? "On hold" : U.Mode == PolicyUpdateMode.Manual ? "Waiting for deployment" : "Agents update automatically";
+        public string Status => HeldNow ? "On hold" : U.Mode == PolicyUpdateMode.Manual ? "Waiting for deployment" : $"Automatic ({U.ScheduleText})";
     }
     sealed record ComputerLine(string Id, string Label);
     sealed record NodeLine(string? Id, string Label);
@@ -579,6 +579,7 @@ public partial class PoliciesPage : UserControl, IPage
         };
         UpdateModeCombo.ItemsSource = modes;
         UpdateModeCombo.SelectedIndex = (int)node.UpdateMode;
+        ShowSchedule(node);
         PolicyName.Text = node.Name;
         PolicyDesc.Text = node.Description ?? "";
         var above = node.ParentId == null ? null : PolicyTree.NearestPolicyAbove(_nodes, node);
@@ -777,6 +778,76 @@ public partial class PoliciesPage : UserControl, IPage
         if (node.UpdateMode == mode) return;
         node.UpdateMode = mode;
         MarkChanged();
+        _loadingEditor = true;
+        try { ShowSchedule(node); } finally { _loadingEditor = false; }
+    }
+
+    // ------------------------------------------------------------------ update schedule (maintenance window + restart)
+
+    static readonly DayOfWeek[] WeekOrder = { DayOfWeek.Monday, DayOfWeek.Tuesday, DayOfWeek.Wednesday, DayOfWeek.Thursday, DayOfWeek.Friday, DayOfWeek.Saturday, DayOfWeek.Sunday };
+
+    void ShowSchedule(PolicyNode node)
+    {
+        node.Schedule ??= new UpdateSchedule();
+        var sc = node.Schedule;
+        TimingCombo.ItemsSource = new List<NodeLine>
+        {
+            new("0", "As soon as an update is found"),
+            new("1", "Only during a maintenance window"),
+        };
+        TimingCombo.SelectedIndex = (int)sc.Timing;
+        TimingPanel.Visibility = node.UpdateMode == PolicyUpdateMode.Automatic ? Visibility.Visible : Visibility.Collapsed;
+        WindowPanel.Visibility = sc.Timing == UpdateTiming.MaintenanceWindow ? Visibility.Visible : Visibility.Collapsed;
+
+        if (DayChecks.Children.Count == 0)
+            foreach (var d in WeekOrder)
+            {
+                var cb = new CheckBox { Content = d.ToString()[..3], Tag = d, Margin = new Thickness(0, 0, 14, 0) };
+                cb.Click += (_, _) => Schedule_Changed(cb, null!);
+                DayChecks.Children.Add(cb);
+            }
+        foreach (CheckBox cb in DayChecks.Children) cb.IsChecked = sc.Days.Contains((DayOfWeek)cb.Tag);
+
+        var hours = Enumerable.Range(0, 24).Select(h => $"{h:00}:00").ToList();
+        StartHourCombo.ItemsSource = hours;
+        EndHourCombo.ItemsSource = hours;
+        StartHourCombo.SelectedIndex = Math.Clamp(sc.StartHour, 0, 23);
+        EndHourCombo.SelectedIndex = Math.Clamp(sc.EndHour, 0, 23);
+
+        RebootCombo.ItemsSource = new List<NodeLine>
+        {
+            new("0", "Never restart automatically"),
+            new("1", "Restart only if an update needs it"),
+            new("2", "Always restart after updates are installed"),
+        };
+        RebootCombo.SelectedIndex = (int)sc.Reboot;
+        var delays = new[] { 1, 5, 10, 15, 30, 60, 120 }.Select(m => new NodeLine(m.ToString(), m < 60 ? $"{m} min" : $"{m / 60} hour{(m >= 120 ? "s" : "")}")).ToList();
+        RebootDelayCombo.ItemsSource = delays;
+        RebootDelayCombo.SelectedItem = delays.FirstOrDefault(d => d.Id == sc.RebootDelayMinutes.ToString()) ?? delays[3];
+        RebootDelayCombo.Visibility = RebootDelayLabel.Visibility = sc.Reboot == RebootBehaviour.Never ? Visibility.Collapsed : Visibility.Visible;
+
+        ScheduleSummary.Text = node.UpdateMode == PolicyUpdateMode.Manual
+            ? $"Updates install when you deploy them.{(sc.Reboot != RebootBehaviour.Never ? " " + RebootText(sc) : "")}"
+            : $"Updates install {sc.Describe()}." + (sc.Timing == UpdateTiming.MaintenanceWindow && sc.Days.Count == 0 ? " Pick at least one day." : "");
+    }
+
+    static string RebootText(UpdateSchedule sc) => sc.Reboot == RebootBehaviour.Always
+        ? $"Computers restart after updates, with a {sc.RebootDelayMinutes}-minute warning."
+        : $"Computers restart (with a {sc.RebootDelayMinutes}-minute warning) only if an update needs it.";
+
+    void Schedule_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loadingEditor || SelectedNode is not { IsPolicy: true } node) return;
+        var sc = node.Schedule ??= new UpdateSchedule();
+        if (TimingCombo.SelectedIndex >= 0) sc.Timing = (UpdateTiming)TimingCombo.SelectedIndex;
+        sc.Days = DayChecks.Children.OfType<CheckBox>().Where(c => c.IsChecked == true).Select(c => (DayOfWeek)c.Tag).ToList();
+        if (StartHourCombo.SelectedIndex >= 0) sc.StartHour = StartHourCombo.SelectedIndex;
+        if (EndHourCombo.SelectedIndex >= 0) sc.EndHour = EndHourCombo.SelectedIndex;
+        if (RebootCombo.SelectedIndex >= 0) sc.Reboot = (RebootBehaviour)RebootCombo.SelectedIndex;
+        if (RebootDelayCombo.SelectedItem is NodeLine { Id: { } m } && int.TryParse(m, out var minutes)) sc.RebootDelayMinutes = minutes;
+        MarkChanged();
+        _loadingEditor = true;
+        try { ShowSchedule(node); } finally { _loadingEditor = false; }
     }
 
     void AddSoftware_Click(object sender, RoutedEventArgs e)
@@ -1061,6 +1132,8 @@ public partial class PoliciesPage : UserControl, IPage
         var empty = _nodes.FirstOrDefault(n => string.IsNullOrWhiteSpace(n.Name));
         if (empty != null) { Ui.Info("Name required", "Every policy and folder needs a name."); return; }
         if (PolicyTree.ValidateNames(_nodes) is { } nameError) { Ui.Info("Duplicate name", nameError); return; }
+        var noDays = _nodes.FirstOrDefault(n => n.IsPolicy && n.UpdateMode == PolicyUpdateMode.Automatic && n.Schedule is { Timing: UpdateTiming.MaintenanceWindow, Days.Count: 0 });
+        if (noDays != null) { Ui.Info("Maintenance window", $"\"{noDays.Name}\" updates in a maintenance window but no days are selected. Tick at least one day."); return; }
         var update = new PolicyTreeUpdate { Nodes = _nodes, Placements = _placements };
         ApplyButton.IsEnabled = DiscardButton.IsEnabled = false;
         if (await ServerContext.RunAsync(c => c.ApplyPoliciesAsync(update)))
