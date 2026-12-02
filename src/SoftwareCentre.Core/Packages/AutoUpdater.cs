@@ -12,7 +12,8 @@ public static class AutoUpdater
     public const string UserTaskName = @"SoftwareCentre\Update user apps";
     public const string MachineTaskName = @"SoftwareCentre\Update machine apps";
 
-    public static async Task<List<JobResult>> UpdateManagedAsync(bool machine, string origin = "Auto-update", ISet<string>? skip = null, CancellationToken ct = default)
+    public static async Task<List<JobResult>> UpdateManagedAsync(bool machine, string origin = "Auto-update", ISet<string>? skip = null, CancellationToken ct = default,
+        Func<PackageInfo, bool>? skipIf = null, Func<PackageJob, Task<bool>>? beforeEach = null)
     {
         var store = machine ? ManagedPackageStore.Machine : ManagedPackageStore.User;
         var managed = store.Load();
@@ -26,7 +27,7 @@ public static class AutoUpdater
         AuditLog.Info("Auto-update", $"Checking {managed.Count} managed {(machine ? "machine" : "user")} package(s) for updates…");
         var upgrades = await PackageManager.ListUpgradesAsync(ct);
         var keys = managed.ToDictionary(m => m.Key, m => m);
-        var due = upgrades.Where(u => keys.ContainsKey(u.Key) && (skip == null || !skip.Contains(u.Key))).ToList();
+        var due = upgrades.Where(u => keys.ContainsKey(u.Key) && (skip == null || !skip.Contains(u.Key)) && (skipIf == null || !skipIf(u))).ToList();
         if (due.Count == 0)
         {
             AuditLog.Success("Auto-update", "All managed packages are up to date.");
@@ -37,7 +38,7 @@ public static class AutoUpdater
         {
             ct.ThrowIfCancellationRequested();
             var m = keys[u.Key];
-            results.Add(await JobRunner.RunOneAsync(new PackageJob
+            var job = new PackageJob
             {
                 Action = PackageAction.Upgrade,
                 Source = u.Source,
@@ -45,7 +46,10 @@ public static class AutoUpdater
                 Name = m.Name,
                 Scope = m.Scope,
                 Origin = origin,
-            }, ct));
+            };
+            // e.g. the app is open and the user postponed closing it: try again later.
+            if (beforeEach != null && !await beforeEach(job)) continue;
+            results.Add(await JobRunner.RunOneAsync(job, ct));
         }
         AuditLog.Info("Auto-update", $"Auto-update finished: {results.Count(r => r.Success)} updated, {results.Count(r => !r.Success)} failed.");
         return results;

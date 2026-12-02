@@ -96,6 +96,13 @@ public sealed class AdminClient : IDisposable
     public Task SetPolicyAsync(AgentPolicy p) => Send<object>(HttpMethod.Put, "api/admin/policy", p);
     public Task<EnrolmentTokenResponse?> CreateEnrolmentTokenAsync(EnrolmentTokenRequest r) => Send<EnrolmentTokenResponse>(HttpMethod.Post, "api/admin/enrolment-tokens", r);
     public Task ReloadBrandingAsync() => Post("api/admin/branding/reload");
+    public Task<Repository.UpdateCacheStatus> CacheAsync() => Get<Repository.UpdateCacheStatus>("api/admin/cache");
+    public Task<Repository.UpdateCacheStatus?> SaveCacheSettingsAsync(Repository.UpdateCacheSettings s) => Send<Repository.UpdateCacheStatus>(HttpMethod.Put, "api/admin/cache/settings", s);
+    public Task ScanUpdatesAsync() => Post("api/admin/cache/scan");
+    public Task StopScanAsync() => Post("api/admin/cache/stop");
+    public Task<Repository.UpdateCacheStatus?> CleanCacheAsync() => Send<Repository.UpdateCacheStatus>(HttpMethod.Post, "api/admin/cache/clean", new { });
+    public Task<Repository.UpdateCacheStatus?> ClearCacheAsync() => Send<Repository.UpdateCacheStatus>(HttpMethod.Post, "api/admin/cache/clear", new { });
+    public Task<RollbackResult?> RollbackAsync(string policyId, RollbackRequest r) => Send<RollbackResult>(HttpMethod.Post, $"api/admin/policies/{Uri.EscapeDataString(policyId)}/rollback", r);
     public Task<ServerNetworkSettings> NetworkAsync() => Get<ServerNetworkSettings>("api/admin/network");
     public Task<ServerNetworkSettings?> SaveNetworkAsync(ServerNetworkSettings s) => Send<ServerNetworkSettings>(HttpMethod.Put, "api/admin/network", s);
 

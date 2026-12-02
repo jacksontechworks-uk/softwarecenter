@@ -41,6 +41,17 @@
                             <Ellipse Width="8" Height="8" Fill="#EF4444" VerticalAlignment="Center" Margin="14,0,5,0" />
                             <TextBlock x:Name="OfflineCount" Foreground="{DynamicResource SidebarTextBrush}" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" />
                         </StackPanel>
+                        <StackPanel x:Name="StoragePanel" Margin="16,8,0,0" Visibility="Collapsed" Background="Transparent" Cursor="Hand" MouseLeftButtonUp="StoragePanel_Click">
+                            <DockPanel>
+                                <TextBlock x:Name="CacheSizeText" DockPanel.Dock="Right" Foreground="{DynamicResource SidebarTextBrush}" FontSize="11" />
+                                <TextBlock Text="Update cache" Foreground="{DynamicResource SidebarMutedBrush}" FontSize="11" />
+                            </DockPanel>
+                            <ProgressBar x:Name="CacheSizeBar" Height="3" Maximum="100" Margin="0,3,0,0" Background="{DynamicResource SidebarCardLineBrush}" />
+                            <DockPanel x:Name="RepoSizeRow" Margin="0,5,0,0">
+                                <TextBlock x:Name="RepoSizeText" DockPanel.Dock="Right" Foreground="{DynamicResource SidebarTextBrush}" FontSize="11" />
+                                <TextBlock Text="Repository" Foreground="{DynamicResource SidebarMutedBrush}" FontSize="11" />
+                            </DockPanel>
+                        </StackPanel>
 
                         <Border Height="1" Background="{DynamicResource SidebarCardLineBrush}" Margin="0,9,0,8" />
                         <TextBlock x:Name="PcHost" Foreground="White" FontWeight="SemiBold" FontSize="12" TextTrimming="CharacterEllipsis" />

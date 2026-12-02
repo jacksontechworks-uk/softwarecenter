@@ -26,11 +26,21 @@ public sealed class SoftwareItem
     public bool ManualUpdates { get; set; }
     /// <summary>Sent to agents: when automatic updates may run and whether to restart afterwards (from the app's policy).</summary>
     public UpdateSchedule? Schedule { get; set; }
+    /// <summary>Policy setting: install this app's updates automatically even when the policy deploys updates manually.</summary>
+    public bool AutoApproveUpdates { get; set; }
+    /// <summary>Policy setting: versions that must not be installed (e.g. a known-bad release). Agents skip them.</summary>
+    public List<string> ExcludedVersions { get; set; } = new();
 
     [JsonIgnore] public string Key => PackageInfo.MakeKey(Source, Id);
     [JsonIgnore] public string SourceLabel => Source == PackageSource.Winget ? "winget" : "choco";
     [JsonIgnore] public string DisplayName => string.IsNullOrWhiteSpace(Name) ? Id : Name;
-    public SoftwareItem Clone() => (SoftwareItem)MemberwiseClone();
+    public SoftwareItem Clone()
+    {
+        var c = (SoftwareItem)MemberwiseClone();
+        c.ExcludedVersions = ExcludedVersions.ToList();
+        c.Schedule = Schedule?.Clone();
+        return c;
+    }
 }
 
 public sealed class ServerInfo
@@ -115,6 +125,17 @@ public sealed class RepoIndexEntry
     public string Version { get; set; } = "";
 }
 
+/// <summary>A package version held in the server's update cache.</summary>
+public sealed class CacheIndexEntry
+{
+    public PackageSource Source { get; set; }
+    public string Id { get; set; } = "";
+    public string Version { get; set; } = "";
+    /// <summary>SHA-256 of the cached file (Chocolatey .nupkg or winget installer).</summary>
+    public string Sha256 { get; set; } = "";
+    [System.Text.Json.Serialization.JsonIgnore] public string Key => PackageInfo.MakeKey(Source, Id);
+}
+
 public sealed class AgentPolicy
 {
     public int CheckInSeconds { get; set; } = 60;
@@ -141,6 +162,8 @@ public sealed class AgentPolicy
     /// doesn't have waits, unchanged, until that policy is imported and is then placed in it automatically.
     /// </summary>
     public bool WaitForPoliciesOnJoin { get; set; } = true;
+    /// <summary>Set by the server when its update cache is on: agents install cached versions from the server first.</summary>
+    public bool UseUpdateCache { get; set; }
 }
 
 public sealed class AgentUpdateInfo
@@ -154,6 +177,8 @@ public sealed class AgentAction
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public AgentActionType Type { get; set; }
     public SoftwareItem? Item { get; set; }
+    /// <summary>Install an older version over a newer one (rollback).</summary>
+    public bool AllowDowngrade { get; set; }
     public string Trigger { get; set; } = "Admin";
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.Now;
 }
@@ -213,6 +238,46 @@ public enum UpdateTiming
     Immediately = 0,
     /// <summary>Only during the maintenance window (days and hours, agent local time).</summary>
     MaintenanceWindow = 1,
+    /// <summary>On selected days at a set time (or later that day if the computer was off).</summary>
+    Scheduled = 2,
+}
+
+/// <summary>Shown to signed-in users by the tray when an update needs apps closed, or a restart is due.</summary>
+public sealed class UserPrompt
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    /// <summary>"close-apps" or "restart".</summary>
+    public string Kind { get; set; } = "close-apps";
+    public string Title { get; set; } = "";
+    public string Message { get; set; } = "";
+    public List<string> Apps { get; set; } = new();
+    /// <summary>Final prompt: no postponing; the action happens at the deadline.</summary>
+    public bool Final { get; set; }
+    public DateTimeOffset? Deadline { get; set; }
+    public string NowLabel { get; set; } = "Update now";
+    public string LaterLabel { get; set; } = "Remind me later";
+}
+
+/// <summary>What happens when an app being updated is open.</summary>
+public enum CloseAppsBehaviour
+{
+    /// <summary>Ask the user to close it (they can postpone a set number of times).</summary>
+    Prompt = 0,
+    /// <summary>Close it automatically, then update.</summary>
+    CloseAutomatically = 1,
+    /// <summary>Never close it: wait until it isn't running.</summary>
+    DoNotClose = 2,
+}
+
+/// <summary>How a restart after updates is carried out.</summary>
+public enum RestartTiming
+{
+    /// <summary>Restart after a warning period.</summary>
+    AfterWarning = 0,
+    /// <summary>Restart at a set time (e.g. 03:00), outside working hours.</summary>
+    AtTime = 1,
+    /// <summary>Ask the signed-in user; they can postpone a set number of times.</summary>
+    AskUser = 2,
 }
 
 public enum RebootBehaviour
@@ -231,13 +296,28 @@ public sealed class UpdateSchedule
     /// <summary>Window start hour (0–23). When the end is earlier than the start, the window runs past midnight.</summary>
     public int StartHour { get; set; } = 18;
     public int EndHour { get; set; } = 6;
+    public int StartMinute { get; set; }
     public RebootBehaviour Reboot { get; set; } = RebootBehaviour.Never;
     /// <summary>Warning given to signed-in users before the restart.</summary>
     public int RebootDelayMinutes { get; set; } = 15;
+    public RestartTiming RestartTiming { get; set; } = RestartTiming.AfterWarning;
+    /// <summary>Hour (0–23) for <see cref="RestartTiming.AtTime"/>.</summary>
+    public int RestartAtHour { get; set; } = 3;
+    public int RestartPostponeMinutes { get; set; } = 60;
+    public int RestartMaxPostpones { get; set; } = 3;
+
+    // Open apps
+    public CloseAppsBehaviour CloseApps { get; set; } = CloseAppsBehaviour.Prompt;
+    public int PromptCount { get; set; } = 2;
+    public int PromptIntervalMinutes { get; set; } = 120;
+    public bool ForceAfterPrompts { get; set; } = true;
+    public int FinalPromptMinutes { get; set; } = 5;
 
     public bool IsOpen(DateTime now)
     {
         if (Timing == UpdateTiming.Immediately) return true;
+        if (Timing == UpdateTiming.Scheduled)
+            return Days.Contains(now.DayOfWeek) && now.TimeOfDay >= new TimeSpan(StartHour, StartMinute, 0);
         var h = now.Hour;
         var today = Days.Contains(now.DayOfWeek);
         if (StartHour == EndHour) return today;                              // whole day
@@ -252,11 +332,22 @@ public sealed class UpdateSchedule
 
     public string Describe()
     {
-        var when = Timing == UpdateTiming.Immediately ? "as soon as found" : $"{DaysText()} {StartHour:00}:00–{EndHour:00}:00";
+        var when = Timing switch
+        {
+            UpdateTiming.Immediately => "as soon as found",
+            UpdateTiming.Scheduled => $"{DaysText()} at {StartHour:00}:{StartMinute:00}",
+            _ => $"{DaysText()} {StartHour:00}:00–{EndHour:00}:00",
+        };
+        var how = RestartTiming switch
+        {
+            RestartTiming.AtTime => $"at {RestartAtHour:00}:00",
+            RestartTiming.AskUser => $"when the user agrees (max {RestartMaxPostpones} postpones)",
+            _ => $"after a {RebootDelayMinutes} min warning",
+        };
         var reboot = Reboot switch
         {
-            RebootBehaviour.Always => $", restart after updates ({RebootDelayMinutes} min warning)",
-            RebootBehaviour.IfRequired => ", restart if needed",
+            RebootBehaviour.Always => $", restart {how}",
+            RebootBehaviour.IfRequired => $", restart if needed {how}",
             _ => "",
         };
         return when + reboot;
@@ -272,7 +363,12 @@ public sealed class UpdateSchedule
         return string.Join(", ", order.Where(set.Contains).Select(d => d.ToString()[..3]));
     }
 
-    public UpdateSchedule Clone() => new() { Timing = Timing, Days = Days.ToList(), StartHour = StartHour, EndHour = EndHour, Reboot = Reboot, RebootDelayMinutes = RebootDelayMinutes };
+    public UpdateSchedule Clone()
+    {
+        var c = (UpdateSchedule)MemberwiseClone();
+        c.Days = Days.ToList();
+        return c;
+    }
 }
 
 public sealed class InstalledPackage
@@ -328,8 +424,11 @@ public sealed class SelfServiceResponse
 
 public sealed class PipeRequest
 {
-    public string Type { get; set; } = "status"; // status | request | checkin | requests
+    public string Type { get; set; } = "status"; // status | request | checkin | requests | prompt
     public SelfServiceRequest? Request { get; set; }
+    /// <summary>Answer to a user prompt shown by the tray: "now" or "later".</summary>
+    public string? PromptId { get; set; }
+    public string? Answer { get; set; }
 }
 
 public sealed class AgentStatus
@@ -351,6 +450,8 @@ public sealed class AgentStatus
     public string? PolicyCode { get; set; }
     public string? AwaitingPolicyCode { get; set; }
     public List<string> KnownEndpoints { get; set; } = new();
+    /// <summary>A question for the signed-in user (close apps for an update, or restart), shown by the tray icon.</summary>
+    public UserPrompt? Prompt { get; set; }
     public bool ServerReachable { get; set; }
     public bool Busy { get; set; }
     public string? CurrentActivity { get; set; }

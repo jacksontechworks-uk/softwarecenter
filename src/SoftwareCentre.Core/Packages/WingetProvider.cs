@@ -213,6 +213,7 @@ public sealed class WingetProvider : IPackageProvider
         var id = ProcessRunner.Quote(job.Id.TrimEnd('\u2026', '.'));
         var scope = job.Scope == InstallScope.Machine ? "machine" : "user";
         var version = string.IsNullOrWhiteSpace(job.Version) ? "" : $" --version {ProcessRunner.Quote(job.Version)}";
+        if (job.AllowDowngrade) version += " --force";
         string args = job.Action switch
         {
             PackageAction.Install => $"install --id {id}{exact} --source winget --scope {scope} --silent --accept-package-agreements {Common}{version}",
@@ -237,7 +238,7 @@ public sealed class WingetProvider : IPackageProvider
     public async Task<OperationResult> InstallManifestAsync(PackageJob job, string manifestPath, Action<string>? onLine, CancellationToken ct = default)
     {
         if (!IsAvailable) return new OperationResult(false, -1, "winget is not installed on this system.");
-        var r = await Run($"install --manifest {ProcessRunner.Quote(manifestPath)} --silent --accept-package-agreements {Common}", onLine, TimeSpan.FromMinutes(60), ct);
+        var r = await Run($"install --manifest {ProcessRunner.Quote(manifestPath)} --silent --accept-package-agreements {Common}{(job.AllowDowngrade ? " --force" : "")}", onLine, TimeSpan.FromMinutes(60), ct);
         return Interpret(job, r);
     }
 

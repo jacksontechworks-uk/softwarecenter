@@ -61,6 +61,8 @@ public partial class SettingsPage : UserControl, IPage
         RepoCard.Visibility = _mode == AppMode.Server ? Visibility.Visible : Visibility.Collapsed;
         if (_mode == AppMode.Server) await RefreshRepoAsync(loadSettings: !_repoLoaded);
         if (_mode == AppMode.Server && ServerRoleInstaller.IsInstalled) await LoadNetworkAsync();
+        CacheCard.Visibility = _mode == AppMode.Server ? Visibility.Visible : Visibility.Collapsed;
+        if (_mode == AppMode.Server) await RefreshCacheAsync(loadSettings: !_cacheLoaded);
         UpdateInfo.Text = $"You are running {SystemInfo.AppVersion}. Updates come from github.com/{AppSettings.Current.UpdateRepository}. Installing an update stops the Software Centre services, replaces the program, restarts the services and relaunches the app. Agents follow the server's agent update setting.";
         AutoCheck.IsChecked = AppSettings.Current.CheckForAppUpdates;
         PreReleases.IsChecked = AppSettings.Current.IncludePreReleases;
@@ -128,9 +130,109 @@ public partial class SettingsPage : UserControl, IPage
         }
     }
 
+    // ------------------------------------------------------------------ update cache and scanning (server)
+
+    bool _cacheLoaded;
+    System.Windows.Threading.DispatcherTimer? _cacheTimer;
+
+    async Task RefreshCacheAsync(bool loadSettings)
+    {
+        Core.Repository.UpdateCacheStatus? st;
+        using (var client = AdminClient.TryCreate())
+        {
+            if (client == null) { CacheStatusText.Text = "Run Software Centre as administrator to manage the update cache."; return; }
+            try { st = await client.CacheAsync(); }
+            catch (Exception ex) { CacheStatusText.Text = $"The server service isn't answering ({ex.Message})."; return; }
+        }
+        if (loadSettings)
+        {
+            var s = st.Settings;
+            ScanEnabled.IsChecked = s.ScanEnabled;
+            ScanHours.Text = s.ScanEveryHours.ToString();
+            CacheEnabled.IsChecked = s.Enabled;
+            CacheKeep.Text = s.KeepVersions.ToString();
+            CacheDays.Text = s.MaxAgeDays.ToString();
+            CacheQuota.Text = s.QuotaGb.ToString();
+            CacheChoco.IsChecked = s.IncludeChocolatey;
+            _cacheLoaded = true;
+        }
+        CacheOptions.IsEnabled = CacheEnabled.IsChecked == true;
+        CacheCleanButton.IsEnabled = CacheClearButton.IsEnabled = st.Settings.Enabled;
+        CacheBadgeText.Text = st.Settings.Enabled ? "CACHE ON" : "CACHE OFF";
+        CacheBadge.SetResourceReference(Border.BackgroundProperty, st.Settings.Enabled ? "SuccessSoftBrush" : "NeutralSoftBrush");
+        var apps = st.Packages.Select(p => p.Key).Distinct().Count();
+        var newer = st.Latest.Count(l => l.Latest != null);
+        CacheStatusText.Text =
+            (st.Settings.Enabled
+                ? $"Cache: {Core.Repository.LocalRepository.Gb(st.TotalBytes)} of {st.Settings.QuotaGb} GB · {st.Packages.Count} version(s) of {apps} app(s) · {st.Folder}\n"
+                : $"Cache off{(st.TotalBytes > 0 ? $" ({Core.Repository.LocalRepository.Gb(st.TotalBytes)} still on disk; Empty the cache to free it)" : "")}.\n") +
+            $"Last scan: {(st.LastScan == null ? "never" : $"{Ui.Relative(st.LastScan)} ({newer} app(s) checked)")}" +
+            (st.NextScan != null ? $" · next around {st.NextScan.Value.LocalDateTime:ddd HH:mm}" : " · scheduled scanning is off") +
+            (st.Running ? $"\nRunning: {st.Progress}" : "") +
+            (st.LastError != null ? $"\nLast error: {st.LastError}" : "");
+        CacheProgress.Visibility = st.Running ? Visibility.Visible : Visibility.Collapsed;
+        ScanNowButton.IsEnabled = !st.Running;
+        ScanStopButton.Visibility = st.Running ? Visibility.Visible : Visibility.Collapsed;
+        if (st.Running && _cacheTimer == null)
+        {
+            _cacheTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+            _cacheTimer.Tick += async (_, _) => await RefreshCacheAsync(false);
+            _cacheTimer.Start();
+        }
+        else if (!st.Running && _cacheTimer != null) { _cacheTimer.Stop(); _cacheTimer = null; }
+    }
+
+    void CacheEnabled_Click(object sender, RoutedEventArgs e) => CacheOptions.IsEnabled = CacheEnabled.IsChecked == true;
+
+    async void CacheSave_Click(object sender, RoutedEventArgs e)
+    {
+        static int Num(TextBox t, int min, int max, int fallback) => int.TryParse(t.Text.Trim(), out var v) ? Math.Clamp(v, min, max) : fallback;
+        var settings = new Core.Repository.UpdateCacheSettings
+        {
+            ScanEnabled = ScanEnabled.IsChecked == true,
+            ScanEveryHours = Num(ScanHours, 1, 168, 6),
+            Enabled = CacheEnabled.IsChecked == true,
+            KeepVersions = Num(CacheKeep, 1, 50, 3),
+            MaxAgeDays = Num(CacheDays, 0, 3650, 60),
+            QuotaGb = Num(CacheQuota, 1, 10000, 5),
+            IncludeChocolatey = CacheChoco.IsChecked == true,
+        };
+        if (await ServerContext.RunAsync(c => c.SaveCacheSettingsAsync(settings)))
+        {
+            await RefreshCacheAsync(loadSettings: true);
+            Ui.Info("Saved", settings.Enabled ? "The update cache is on. The next scan downloads new versions of policy software, and agents install cached versions from this server." : "Settings saved.");
+        }
+    }
+
+    async void ScanNow_Click(object sender, RoutedEventArgs e)
+    {
+        if (await ServerContext.RunAsync(c => c.ScanUpdatesAsync())) await RefreshCacheAsync(false);
+    }
+
+    async void ScanStop_Click(object sender, RoutedEventArgs e)
+    {
+        if (await ServerContext.RunAsync(c => c.StopScanAsync())) await RefreshCacheAsync(false);
+    }
+
+    async void CacheClean_Click(object sender, RoutedEventArgs e)
+    {
+        if (await ServerContext.RunAsync(c => c.CleanCacheAsync())) await RefreshCacheAsync(false);
+    }
+
+    async void CacheClear_Click(object sender, RoutedEventArgs e)
+    {
+        if (!Ui.Confirm("Empty the update cache", "Delete every cached update? Agents download from the internet until the next scan caches new versions, and roll-backs can't use cached versions.", "Empty", danger: true)) return;
+        if (await ServerContext.RunAsync(c => c.ClearCacheAsync())) await RefreshCacheAsync(false);
+    }
+
+    void CacheFolder_Click(object sender, RoutedEventArgs e)
+    {
+        try { Directory.CreateDirectory(Core.Repository.UpdateCache.Root); Process.Start(new ProcessStartInfo("explorer.exe", Core.Repository.UpdateCache.Root) { UseShellExecute = true }); } catch { }
+    }
+
     // ------------------------------------------------------------------ server network settings
 
-    sealed record InterfaceLine(string? Address, string Label);
+    sealed record InterfaceLine(string? Address, string Label) { public override string ToString() => Label; }
     ServerNetworkSettings? _net;
 
     async Task LoadNetworkAsync()

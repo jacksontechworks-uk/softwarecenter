@@ -26,6 +26,7 @@ public sealed class ServerHost : IAsyncDisposable
     public string Thumbprint { get; private set; } = "";
     public VulnerabilityScanner? Scanner { get; private set; }
     public Repository.LocalRepository? Repo { get; private set; }
+    public Repository.UpdateCache? Cache { get; private set; }
     CancellationTokenSource? _scanCts;
     readonly Dictionary<string, (int fails, DateTimeOffset since)> _joinFailures = new();
     string _selfSha = "";
@@ -88,6 +89,8 @@ public sealed class ServerHost : IAsyncDisposable
         _ = Task.Run(() => DailyScanLoopAsync(_stop.Token));
         Repo = new Repository.LocalRepository(() => Store.RepositorySettings, Store.RepositoryTargets);
         _ = Task.Run(() => Repo.RunPeriodicAsync(_stop.Token));
+        Cache = new Repository.UpdateCache(() => Store.UpdateCacheSettings, Store.UpdateTargets);
+        _ = Task.Run(() => Cache.RunPeriodicAsync(_stop.Token));
         Store.WritePolicyFiles();
         _ = Task.Run(() => Util.TrayLauncher.RunAsync(_stop.Token));
 
@@ -341,6 +344,17 @@ public sealed class ServerHost : IAsyncDisposable
             var path = Repo!.ResolveFile(id, version, file);
             return path == null ? Results.NotFound() : Results.File(path, "application/octet-stream", Path.GetFileName(path), enableRangeProcessing: true);
         });
+        // Update cache: winget installers are fetched by winget from these URLs (the manifest, with SHA-256, reaches the
+        // agent over the authenticated, pinned API); Chocolatey packages are fetched by the agent itself.
+        app.MapGet("/cache/files/{source}/{id}/{version}/{file}", (string source, string id, string version, string file) =>
+        {
+            var path = Cache!.ResolveFile(source, id, version, file);
+            return path == null ? Results.NotFound() : Results.File(path, "application/octet-stream", Path.GetFileName(path), enableRangeProcessing: true);
+        });
+        app.MapGet("/api/cache/index", (HttpRequest http) => Agent(http, _ => Results.Ok(Store.UpdateCacheSettings.Enabled ? Cache!.Index() : new List<CacheIndexEntry>())));
+        app.MapGet("/api/cache/manifest/{id}/{version}", (HttpRequest http, string id, string version) => Agent(http, _ => Cache!.Manifest(id, version) is { } m ? Results.Ok(m) : Results.NotFound()));
+        app.MapGet("/api/cache/nupkg/{id}/{version}", (HttpRequest http, string id, string version) => Agent(http, _ =>
+            Cache!.ChocoPackage(id, version) is { } p ? Results.File(p, "application/octet-stream", Path.GetFileName(p)) : Results.NotFound()));
         app.MapGet("/api/repo/index", (HttpRequest http) => Agent(http, _ => Results.Ok(Repo!.Index())));
         app.MapGet("/api/repo/manifest/{id}", (HttpRequest http, string id) => Agent(http, _ => Repo!.Manifest(id) is { } m ? Results.Ok(m) : Results.NotFound()));
 
@@ -348,6 +362,9 @@ public sealed class ServerHost : IAsyncDisposable
             Agent(http, c =>
             {
                 var resp = s.CheckIn(c, req, BrandingInfo());
+                var policy = Json.Deserialize<AgentPolicy>(Json.Serialize(resp.Policy))!;
+                policy.UseUpdateCache = Store.UpdateCacheSettings.Enabled;
+                resp.Policy = policy;
                 resp.PreferredUrl = PreferredUrl;
                 resp.Endpoints = Endpoints();
                 if (_selfSha.Length > 0) resp.AgentUpdate = new AgentUpdateInfo { Version = SystemInfo.AppVersion, Sha256 = _selfSha };
@@ -395,7 +412,46 @@ public sealed class ServerHost : IAsyncDisposable
             var error = await SaveNetworkSettingsAsync(r, By(h));
             return error == null ? Results.Ok(NetworkSettings()) : Results.BadRequest(error);
         });
-        app.MapGet("/api/admin/snapshot", (HttpRequest h) => Admin(h, () => Results.Ok(s.Snapshot(Info()))));
+        app.MapGet("/api/admin/snapshot", (HttpRequest h) => Admin(h, () =>
+        {
+            var snap = s.Snapshot(Info());
+            snap.Cache = Cache!.Status();
+            var repo = Repo!.Status();
+            snap.RepositoryEnabled = repo.Settings.Enabled;
+            snap.RepositoryBytes = repo.TotalBytes;
+            return Results.Ok(snap);
+        }));
+        app.MapGet("/api/admin/cache", (HttpRequest h) => Admin(h, () => Results.Ok(Cache!.Status())));
+        app.MapPut("/api/admin/cache/settings", (HttpRequest h, Repository.UpdateCacheSettings r) => Admin(h, () => { s.SetUpdateCacheSettings(r, By(h)); return Results.Ok(Cache!.Status()); }));
+        app.MapPost("/api/admin/cache/scan", (HttpRequest h) => Admin(h, () =>
+        {
+            AuditLog.Info("Updates", $"Update scan started by {By(h)}.");
+            return Cache!.StartScan() ? Results.Ok() : Results.Conflict("A scan is already running.");
+        }));
+        app.MapPost("/api/admin/cache/stop", (HttpRequest h) => Admin(h, () => { Cache!.Stop(); return Results.Ok(); }));
+        app.MapPost("/api/admin/cache/clean", (HttpRequest h) => Admin(h, () =>
+        {
+            if (!Store.UpdateCacheSettings.Enabled) return Results.BadRequest("The update cache is off.");
+            Cache!.Cleanup(log: true);
+            AuditLog.Info("Updates", $"Update cache clean-up run by {By(h)}.");
+            return Results.Ok(Cache.Status());
+        }));
+        app.MapPost("/api/admin/cache/clear", (HttpRequest h) => Admin(h, () => { Cache!.Clear(); return Results.Ok(Cache.Status()); }));
+        app.MapPost("/api/admin/policies/{id}/rollback", async (HttpRequest h, string id, RollbackRequest r) =>
+        {
+            if (!IsAdmin(h)) return Results.Unauthorized();
+            var key = r.Key.ToLowerInvariant();
+            var cached = Cache!.Versions(key).Contains(r.Version);
+            // Cache the older version first if the cache is on and doesn't have it yet, so agents get it from here.
+            if (!cached && Store.UpdateCacheSettings.Enabled)
+            {
+                var item = Store.UpdateTargets().FirstOrDefault(t => t.Key == key);
+                if (item != null && (item.Source == Packages.PackageSource.Winget || Store.UpdateCacheSettings.IncludeChocolatey))
+                    cached = await Cache.DownloadAsync(item.Source, item.Id, item.DisplayName, r.Version, _stop.Token) != null;
+            }
+            var result = s.Rollback(id, r, cached, By(h));
+            return result == null ? Results.NotFound() : Results.Ok(result);
+        });
         app.MapPost("/api/admin/clients/{id}/approve", (HttpRequest h, string id) => Admin(h, () => OkOr404(s.ApproveClient(id, By(h)))));
         app.MapPost("/api/admin/clients/{id}/reject", (HttpRequest h, string id) => Admin(h, () => OkOr404(s.RejectClient(id, By(h)))));
         app.MapDelete("/api/admin/clients/{id}", (HttpRequest h, string id) => Admin(h, () => OkOr404(s.DeleteClient(id, By(h)))));

@@ -114,6 +114,31 @@ public static class TrayApp
         timer.Tick += async (_, _) => { try { await PollAsync(); } catch { } };
         timer.Start();
 
+        // Prompts from the agent (close apps for an update, restart): checked every few seconds.
+        PromptForm? promptForm = null;
+        var promptTimer = new System.Windows.Forms.Timer { Interval = 4000 };
+        promptTimer.Tick += async (_, _) =>
+        {
+            try
+            {
+                var p = (await AgentPipe.StatusAsync())?.Status?.Prompt;
+                if (promptForm != null && (p == null || p.Id != promptForm.PromptId))
+                {
+                    promptForm.CloseQuietly();
+                    promptForm = null;
+                }
+                if (p != null && promptForm == null)
+                {
+                    promptForm = new PromptForm(p, tray.Icon);
+                    promptForm.FormClosed += (_, _) => promptForm = null;
+                    promptForm.Show();
+                    promptForm.Activate();
+                }
+            }
+            catch { }
+        };
+        promptTimer.Start();
+
         // Follow branding changes (set on the server, or received from it by the agent) without restarting.
         var stamp = Branding.Stamp();
         var brandingTimer = new System.Windows.Forms.Timer { Interval = 10000 };
@@ -210,5 +235,93 @@ public static class TrayApp
         var args = ServiceControl.IsInstalled(AppPaths.ServerServiceName) ? "" : "--managed";
         try { Process.Start(new ProcessStartInfo(AppPaths.ExePath, args) { UseShellExecute = true }); }
         catch (Exception ex) { AuditLog.Error("Tray", $"Could not open Software Centre: {ex.Message}"); }
+    }
+}
+
+/// <summary>
+/// Update / restart question from the agent, shown to the signed-in user on top of other windows. "Later" is hidden on
+/// the final prompt, which counts down to the deadline instead.
+/// </summary>
+sealed class PromptForm : Form
+{
+    public string PromptId { get; }
+    readonly UserPrompt _p;
+    bool _answered;
+    readonly Label _countdown = new() { AutoSize = true, ForeColor = Color.FromArgb(196, 43, 28), Font = new Font(SystemFonts.MessageBoxFont ?? SystemFonts.DefaultFont, FontStyle.Bold) };
+    readonly System.Windows.Forms.Timer _tick = new() { Interval = 1000 };
+
+    public PromptForm(UserPrompt p, Icon? icon)
+    {
+        _p = p;
+        PromptId = p.Id;
+        Text = Branding.Product;
+        if (icon != null) Icon = icon;
+        TopMost = true;
+        StartPosition = FormStartPosition.CenterScreen;
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = MinimizeBox = false;
+        ControlBox = !p.Final;
+        AutoScaleMode = AutoScaleMode.Dpi;
+        Font = SystemFonts.MessageBoxFont ?? SystemFonts.DefaultFont;
+        Width = 520;
+        Padding = new Padding(18);
+        AutoSize = true;
+        AutoSizeMode = AutoSizeMode.GrowAndShrink;
+
+        var layout = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, Dock = DockStyle.Fill, WrapContents = false, MaximumSize = new Size(480, 0) };
+        layout.Controls.Add(new Label { Text = p.Title, AutoSize = true, MaximumSize = new Size(470, 0), Font = new Font(Font.FontFamily, Font.Size + 3, FontStyle.Bold), Margin = new Padding(0, 0, 0, 10) });
+        layout.Controls.Add(new Label { Text = p.Message, AutoSize = true, MaximumSize = new Size(470, 0), Margin = new Padding(0, 0, 0, 8) });
+        if (p.Apps.Count > 0)
+            layout.Controls.Add(new Label { Text = "Open now: " + string.Join(", ", p.Apps), AutoSize = true, MaximumSize = new Size(470, 0), ForeColor = SystemColors.GrayText, Margin = new Padding(0, 0, 0, 8) });
+        if (p.Deadline != null) layout.Controls.Add(_countdown);
+
+        var buttons = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Width = 470, Margin = new Padding(0, 12, 0, 0) };
+        var now = new Button { Text = p.NowLabel, AutoSize = true, Padding = new Padding(10, 4, 10, 4) };
+        now.Click += async (_, _) => await AnswerAsync("now");
+        buttons.Controls.Add(now);
+        AcceptButton = now;
+        if (!p.Final)
+        {
+            var later = new Button { Text = p.LaterLabel, AutoSize = true, Padding = new Padding(10, 4, 10, 4) };
+            later.Click += async (_, _) => await AnswerAsync("later");
+            buttons.Controls.Add(later);
+            CancelButton = later;
+        }
+        layout.Controls.Add(buttons);
+        Controls.Add(layout);
+
+        _tick.Tick += (_, _) => UpdateCountdown();
+        if (p.Deadline != null) { UpdateCountdown(); _tick.Start(); }
+        FormClosing += async (_, e) =>
+        {
+            if (_p.Final && !_answered && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; return; }
+            _tick.Stop();
+            if (!_answered && !_p.Final) { _answered = true; await SendAsync("later"); }
+        };
+    }
+
+    void UpdateCountdown()
+    {
+        if (_p.Deadline == null) return;
+        var left = _p.Deadline.Value - DateTimeOffset.Now;
+        if (left < TimeSpan.Zero) left = TimeSpan.Zero;
+        _countdown.Text = $"Time left: {(int)left.TotalMinutes}:{left.Seconds:00}";
+    }
+
+    async Task AnswerAsync(string answer)
+    {
+        _answered = true;
+        await SendAsync(answer);
+        Close();
+    }
+
+    Task SendAsync(string answer) => AgentPipe.SendAsync(new PipeRequest { Type = "prompt", PromptId = _p.Id, Answer = answer });
+
+    /// <summary>Closes without answering (the agent withdrew or replaced the prompt).</summary>
+    public void CloseQuietly()
+    {
+        _answered = true;
+        _tick.Stop();
+        Close();
     }
 }

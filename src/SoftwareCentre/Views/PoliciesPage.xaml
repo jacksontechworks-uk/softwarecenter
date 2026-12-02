@@ -9,6 +9,7 @@
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
         <Grid.ColumnDefinitions>
@@ -17,8 +18,33 @@
             <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
 
+        <!-- Overview -->
+        <Border Grid.ColumnSpan="3" Style="{StaticResource Card}" Padding="6,12" Margin="0,0,0,12">
+            <ItemsControl x:Name="OverviewTiles">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <UniformGrid Rows="1" />
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,1,0" Padding="14,2" ToolTip="{Binding Tip}">
+                            <StackPanel>
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="{Binding Glyph}" Style="{StaticResource Icon}" FontSize="13" Foreground="{Binding Tone, Converter={StaticResource Tone}}" Margin="0,0,7,0" VerticalAlignment="Center" />
+                                    <TextBlock Text="{Binding Label}" Style="{StaticResource Caption}" VerticalAlignment="Center" />
+                                </StackPanel>
+                                <TextBlock Text="{Binding Value}" FontSize="22" FontWeight="SemiBold" Margin="0,4,0,0" />
+                                <TextBlock Text="{Binding Detail}" Style="{StaticResource Caption}" TextTrimming="CharacterEllipsis" />
+                            </StackPanel>
+                        </Border>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </Border>
+
         <!-- Toolbar -->
-        <DockPanel Grid.ColumnSpan="3" Margin="0,0,0,12">
+        <DockPanel Grid.Row="1" Grid.ColumnSpan="3" Margin="0,0,0,12">
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                 <Border x:Name="AppliedBadge" Style="{StaticResource Badge}" Background="{DynamicResource SuccessSoftBrush}" Margin="0,0,10,0" Visibility="Collapsed">
                     <TextBlock x:Name="AppliedText" FontSize="12" Foreground="{DynamicResource SuccessBrush}" FontWeight="SemiBold" />
@@ -42,7 +68,7 @@
         </DockPanel>
 
         <!-- Tree -->
-        <Border Grid.Row="1" Style="{StaticResource Card}" Padding="0">
+        <Border Grid.Row="2" Style="{StaticResource Card}" Padding="0">
             <DockPanel>
                 <TextBlock DockPanel.Dock="Bottom" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="14,8,14,10"
                            Text="Drag computers, policies and folders anywhere (drop on empty space to move to the top level). Right-click a folder or policy for more options. Changes are staged until you click Apply changes." />
@@ -81,7 +107,7 @@
         </Border>
 
         <!-- Editor -->
-        <Border Grid.Row="1" Grid.Column="2" Style="{StaticResource Card}">
+        <Border Grid.Row="2" Grid.Column="2" Style="{StaticResource Card}">
             <Grid>
                 <ScrollViewer x:Name="EmptyPanel" VerticalScrollBarVisibility="Auto">
                     <StackPanel MaxWidth="560" Margin="0,10,0,0">
@@ -164,74 +190,54 @@
                 </DockPanel>
 
                 <!-- Policy editor -->
-                <DockPanel x:Name="PolicyPanel" Visibility="Collapsed">
-                    <StackPanel DockPanel.Dock="Top">
+                <ScrollViewer x:Name="PolicyPanel" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0,0,6,0">
+                    <StackPanel>
                         <DockPanel>
-                            <Border DockPanel.Dock="Right" Style="{StaticResource Badge}" Background="{DynamicResource AccentSoftBrush}">
-                                <TextBlock Text="POLICY" FontSize="11" FontWeight="SemiBold" />
-                            </Border>
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                <CheckBox x:Name="PolicyEnabled" Content="Enabled" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,12,0" Click="PolicyEnabled_Click"
+                                          ToolTip="Disabled policies keep their settings but deploy nothing (no installs or updates) until enabled again" />
+                                <Border Style="{StaticResource Badge}" Background="{DynamicResource AccentSoftBrush}">
+                                    <TextBlock Text="POLICY" FontSize="11" FontWeight="SemiBold" />
+                                </Border>
+                            </StackPanel>
                             <TextBlock x:Name="PolicyPathText" Style="{StaticResource Caption}" VerticalAlignment="Center" />
                         </DockPanel>
+                        <Border x:Name="DisabledBanner" Background="{DynamicResource WarningSoftBrush}" CornerRadius="6" Padding="10,7" Margin="0,10,0,0" Visibility="Collapsed">
+                            <TextBlock Foreground="{DynamicResource WarningBrush}" FontWeight="SemiBold" TextWrapping="Wrap"
+                                       Text="This policy is disabled: its computers don't get its software or updates. Nothing is uninstalled. Tick Enabled to switch it back on." />
+                        </Border>
                         <TextBlock Text="Name" FontWeight="SemiBold" Margin="0,10,0,5" />
                         <TextBox x:Name="PolicyName" TextChanged="PolicyName_TextChanged" />
                         <TextBlock x:Name="PolicyNameError" Foreground="{DynamicResource DangerBrush}" FontSize="12" Margin="0,4,0,0" Visibility="Collapsed" />
                         <TextBlock Text="Description" FontWeight="SemiBold" Margin="0,10,0,5" />
                         <TextBox x:Name="PolicyDesc" TextChanged="PolicyDesc_TextChanged" />
                         <CheckBox x:Name="PolicyInherit" Margin="0,12,0,0" Click="PolicyInherit_Click" />
-                        <TextBlock Text="Updates" FontWeight="SemiBold" Margin="0,12,0,5" />
-                        <ComboBox x:Name="UpdateModeCombo" Width="520" HorizontalAlignment="Left" DisplayMemberPath="Label" SelectionChanged="UpdateMode_Changed" />
-                        <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="8" Padding="12,10" Margin="0,8,0,0">
-                            <StackPanel>
-                                <StackPanel x:Name="TimingPanel">
-                                    <StackPanel Orientation="Horizontal">
-                                        <TextBlock Text="When" Width="72" VerticalAlignment="Center" Style="{StaticResource Muted}" />
-                                        <ComboBox x:Name="TimingCombo" Width="330" DisplayMemberPath="Label" SelectionChanged="Schedule_Changed" />
-                                    </StackPanel>
-                                    <StackPanel x:Name="WindowPanel" Margin="72,8,0,0">
-                                        <WrapPanel x:Name="DayChecks" />
-                                        <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
-                                            <TextBlock Text="From" VerticalAlignment="Center" Margin="0,0,8,0" />
-                                            <ComboBox x:Name="StartHourCombo" Width="90" SelectionChanged="Schedule_Changed" />
-                                            <TextBlock Text="to" VerticalAlignment="Center" Margin="8,0" />
-                                            <ComboBox x:Name="EndHourCombo" Width="90" SelectionChanged="Schedule_Changed" />
-                                            <TextBlock Style="{StaticResource Caption}" VerticalAlignment="Center" Margin="10,0,0,0" Text="computer's local time; can run past midnight" />
-                                        </StackPanel>
-                                    </StackPanel>
-                                </StackPanel>
-                                <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
-                                    <TextBlock Text="Restart" Width="72" VerticalAlignment="Center" Style="{StaticResource Muted}" />
-                                    <ComboBox x:Name="RebootCombo" Width="330" DisplayMemberPath="Label" SelectionChanged="Schedule_Changed" />
-                                    <TextBlock x:Name="RebootDelayLabel" Text="warn users" VerticalAlignment="Center" Margin="10,0,8,0" />
-                                    <ComboBox x:Name="RebootDelayCombo" Width="110" DisplayMemberPath="Label" SelectionChanged="Schedule_Changed" />
-                                </StackPanel>
-                                <TextBlock x:Name="ScheduleSummary" Style="{StaticResource Caption}" Margin="0,8,0,0" TextWrapping="Wrap" />
-                            </StackPanel>
-                        </Border>
-                        <DockPanel Margin="0,16,0,8">
+
+                        <!-- Software -->
+                        <DockPanel Margin="0,18,0,8">
                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                                 <Button Content="Add software…" Click="AddSoftware_Click" />
                                 <Button Content="Remove" Click="RemoveSoftware_Click" Margin="8,0,0,0" ToolTip="Removes the app from this policy. It is uninstalled from the computers that got it from this policy when you apply." />
-                                <Button x:Name="PolicyDeployButton" Style="{StaticResource PrimaryButton}" Click="DeployPolicyUpdates_Click" Margin="8,0,0,0" ToolTip="Install the available updates on the computers in this policy (held apps are skipped)" />
+                                <Button Content="Roll back…" Click="Rollback_Click" Margin="8,0,0,0" ToolTip="Put the selected app back to an earlier version on every computer in this policy (uses the update cache when it has that version)" />
                             </StackPanel>
                             <TextBlock Text="Software in this policy" Style="{StaticResource H3}" VerticalAlignment="Center" />
                         </DockPanel>
-                    </StackPanel>
-                    <Grid>
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="2*" />
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="*" />
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="*" />
-                        </Grid.RowDefinitions>
-                        <DataGrid x:Name="OwnItems" IsReadOnly="False" CellEditEnding="OwnItems_CellEditEnding">
+                        <DataGrid x:Name="OwnItems" IsReadOnly="False" CellEditEnding="OwnItems_CellEditEnding" MaxHeight="280" MinHeight="90">
                             <DataGrid.Columns>
-                                <DataGridTextColumn Header="Software" Binding="{Binding Name}" Width="2*" />
-                                <DataGridTextColumn Header="Package Id" Binding="{Binding Id, Mode=OneWay}" Width="1.6*" IsReadOnly="True" />
+                                <DataGridTextColumn Header="Software" Binding="{Binding Name}" Width="1.8*" />
+                                <DataGridTextColumn Header="Package Id" Binding="{Binding Id, Mode=OneWay}" Width="1.5*" IsReadOnly="True" />
                                 <DataGridTextColumn Header="Source" Binding="{Binding SourceLabel, Mode=OneWay}" Width="62" IsReadOnly="True" />
                                 <DataGridTextColumn Header="Pinned version" Binding="{Binding Version}" Width="*" />
-                                <DataGridTextColumn Header="Update available" Binding="{Binding UpdateText, Mode=OneWay}" Width="1.4*" IsReadOnly="True" />
-                                <DataGridTemplateColumn Header="Hold updates" Width="96">
+                                <DataGridTextColumn Header="Update" Binding="{Binding UpdateText, Mode=OneWay}" Width="1.2*" IsReadOnly="True" />
+                                <DataGridTemplateColumn Header="Auto-approve" Width="94">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <CheckBox IsChecked="{Binding AutoApprove, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Click="Hold_Click" HorizontalAlignment="Center"
+                                                      ToolTip="Install this app's updates automatically, even when the policy deploys updates manually" />
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
+                                <DataGridTemplateColumn Header="Hold" Width="56">
                                     <DataGridTemplateColumn.CellTemplate>
                                         <DataTemplate>
                                             <CheckBox IsChecked="{Binding Hold, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Click="Hold_Click" HorizontalAlignment="Center"
@@ -239,26 +245,135 @@
                                         </DataTemplate>
                                     </DataGridTemplateColumn.CellTemplate>
                                 </DataGridTemplateColumn>
+                                <DataGridTextColumn Header="Excluded versions" Binding="{Binding ExcludedText, Mode=OneWay}" Width="*" IsReadOnly="True" />
                             </DataGrid.Columns>
                         </DataGrid>
-                        <TextBlock x:Name="InheritedHeader" Grid.Row="1" Style="{StaticResource H3}" Margin="0,14,0,6" />
-                        <DataGrid x:Name="InheritedItems" Grid.Row="2" RowHeight="30">
+
+                        <!-- Updates for this policy's software -->
+                        <DockPanel Margin="0,18,0,8">
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                <Button Content="Approve and deploy" Click="ApprovePolicyUpdates_Click" ToolTip="Install the selected updates on this policy's computers now" />
+                                <Button Content="Exclude version" Click="ExcludeVersions_Click" Margin="8,0,0,0" ToolTip="Never install the selected version(s); later versions are offered as usual" />
+                                <Button Content="Allow excluded" Click="AllowExcluded_Click" Margin="8,0,0,0" ToolTip="Clear the excluded versions of the selected apps" />
+                                <Button x:Name="PolicyDeployButton" Style="{StaticResource PrimaryButton}" Click="DeployPolicyUpdates_Click" Margin="8,0,0,0" ToolTip="Install every approved update on this policy's computers (held and excluded ones are skipped)" />
+                            </StackPanel>
+                            <TextBlock x:Name="PolicyUpdatesHeader" Style="{StaticResource H3}" VerticalAlignment="Center" />
+                        </DockPanel>
+                        <Grid>
+                            <DataGrid x:Name="PolicyUpdatesGrid" MaxHeight="220" MinHeight="70" RowHeight="30" SelectionMode="Extended">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Software" Binding="{Binding Software, Mode=OneWay}" Width="1.6*" />
+                                    <DataGridTextColumn Header="Installed" Binding="{Binding Installed, Mode=OneWay}" Width="*" />
+                                    <DataGridTextColumn Header="Available" Binding="{Binding Available, Mode=OneWay}" Width="*" />
+                                    <DataGridTextColumn Header="Cached" Binding="{Binding CachedText, Mode=OneWay}" Width="70" />
+                                    <DataGridTextColumn Header="Computers" Binding="{Binding ComputersText, Mode=OneWay}" Width="1.1*" />
+                                    <DataGridTextColumn Header="Status" Binding="{Binding Status, Mode=OneWay}" Width="1.5*" />
+                                </DataGrid.Columns>
+                            </DataGrid>
+                            <TextBlock x:Name="PolicyUpdatesEmpty" Style="{StaticResource Caption}" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" Margin="0,24,0,0" />
+                        </Grid>
+
+                        <!-- Update settings -->
+                        <TextBlock Text="Update settings" Style="{StaticResource H3}" Margin="0,18,0,8" />
+                        <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="8" Padding="14,12">
+                            <StackPanel>
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="Updates" Width="96" VerticalAlignment="Center" Style="{StaticResource Muted}" />
+                                    <ComboBox x:Name="UpdateModeCombo" Width="460" DisplayMemberPath="Label" SelectionChanged="UpdateMode_Changed" />
+                                </StackPanel>
+                                <StackPanel x:Name="TimingPanel" Margin="0,8,0,0">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="When" Width="96" VerticalAlignment="Center" Style="{StaticResource Muted}" />
+                                        <ComboBox x:Name="TimingCombo" Width="360" DisplayMemberPath="Label" SelectionChanged="Schedule_Changed" />
+                                    </StackPanel>
+                                    <StackPanel x:Name="WindowPanel" Margin="96,8,0,0">
+                                        <WrapPanel x:Name="DayChecks" />
+                                        <StackPanel x:Name="FromToRow" Orientation="Horizontal" Margin="0,8,0,0">
+                                            <TextBlock Text="From" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                            <ComboBox x:Name="StartHourCombo" Width="90" SelectionChanged="Schedule_Changed" />
+                                            <TextBlock Text="to" VerticalAlignment="Center" Margin="8,0" />
+                                            <ComboBox x:Name="EndHourCombo" Width="90" SelectionChanged="Schedule_Changed" />
+                                            <TextBlock Style="{StaticResource Caption}" VerticalAlignment="Center" Margin="10,0,0,0" Text="computer's local time; can run past midnight" />
+                                        </StackPanel>
+                                        <StackPanel x:Name="AtRow" Orientation="Horizontal" Margin="0,8,0,0">
+                                            <TextBlock Text="At" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                            <ComboBox x:Name="AtHourCombo" Width="80" SelectionChanged="Schedule_Changed" />
+                                            <TextBlock Text=":" VerticalAlignment="Center" Margin="4,0" />
+                                            <ComboBox x:Name="AtMinuteCombo" Width="70" SelectionChanged="Schedule_Changed" />
+                                            <TextBlock Style="{StaticResource Caption}" VerticalAlignment="Center" Margin="10,0,0,0" Text="computer's local time; runs later that day if the computer was off" />
+                                        </StackPanel>
+                                    </StackPanel>
+                                </StackPanel>
+
+                                <Border Height="1" Background="{DynamicResource LineBrush}" Margin="0,12" />
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="Open apps" Width="96" VerticalAlignment="Center" Style="{StaticResource Muted}" />
+                                    <ComboBox x:Name="CloseAppsCombo" Width="360" DisplayMemberPath="Label" SelectionChanged="Schedule_Changed" />
+                                </StackPanel>
+                                <StackPanel x:Name="PromptPanel" Margin="96,8,0,0">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="Ask" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                        <ComboBox x:Name="PromptCountCombo" Width="70" SelectionChanged="Schedule_Changed" />
+                                        <TextBlock Text="time(s), every" VerticalAlignment="Center" Margin="8,0" />
+                                        <ComboBox x:Name="PromptIntervalCombo" Width="110" DisplayMemberPath="Label" SelectionChanged="Schedule_Changed" />
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                        <CheckBox x:Name="ForceAfterCheck" Content="Then close the app and update, after a final warning of" VerticalAlignment="Center" Click="ScheduleCheck_Click" />
+                                        <ComboBox x:Name="FinalPromptCombo" Width="100" DisplayMemberPath="Label" Margin="8,0,0,0" SelectionChanged="Schedule_Changed" />
+                                    </StackPanel>
+                                </StackPanel>
+
+                                <Border Height="1" Background="{DynamicResource LineBrush}" Margin="0,12" />
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="Restart" Width="96" VerticalAlignment="Center" Style="{StaticResource Muted}" />
+                                    <ComboBox x:Name="RebootCombo" Width="360" DisplayMemberPath="Label" SelectionChanged="Schedule_Changed" />
+                                </StackPanel>
+                                <StackPanel x:Name="RestartPanel" Margin="96,8,0,0">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="How" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                        <ComboBox x:Name="RestartTimingCombo" Width="320" DisplayMemberPath="Label" SelectionChanged="Schedule_Changed" />
+                                    </StackPanel>
+                                    <StackPanel x:Name="RestartWarnRow" Orientation="Horizontal" Margin="0,8,0,0">
+                                        <TextBlock x:Name="RebootDelayLabel" Text="Warn users" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                        <ComboBox x:Name="RebootDelayCombo" Width="110" DisplayMemberPath="Label" SelectionChanged="Schedule_Changed" />
+                                        <TextBlock Text="before restarting" VerticalAlignment="Center" Margin="8,0,0,0" />
+                                    </StackPanel>
+                                    <StackPanel x:Name="RestartAtRow" Orientation="Horizontal" Margin="0,8,0,0">
+                                        <TextBlock Text="Restart at" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                        <ComboBox x:Name="RestartAtCombo" Width="90" SelectionChanged="Schedule_Changed" />
+                                        <TextBlock Style="{StaticResource Caption}" Text="the next time it comes round (users see a notice)" VerticalAlignment="Center" Margin="8,0,0,0" />
+                                    </StackPanel>
+                                    <StackPanel x:Name="RestartAskRow" Orientation="Horizontal" Margin="0,8,0,0">
+                                        <TextBlock Text="Users can postpone" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                        <ComboBox x:Name="PostponeCountCombo" Width="70" SelectionChanged="Schedule_Changed" />
+                                        <TextBlock Text="time(s), by" VerticalAlignment="Center" Margin="8,0" />
+                                        <ComboBox x:Name="PostponeIntervalCombo" Width="110" DisplayMemberPath="Label" SelectionChanged="Schedule_Changed" />
+                                    </StackPanel>
+                                </StackPanel>
+                                <Border Background="{DynamicResource SurfaceAltBrush}" CornerRadius="6" Padding="10,8" Margin="0,12,0,0">
+                                    <TextBlock x:Name="ScheduleSummary" TextWrapping="Wrap" LineHeight="19" />
+                                </Border>
+                            </StackPanel>
+                        </Border>
+
+                        <TextBlock x:Name="InheritedHeader" Style="{StaticResource H3}" Margin="0,18,0,6" />
+                        <DataGrid x:Name="InheritedItems" RowHeight="30" MaxHeight="180">
                             <DataGrid.Columns>
                                 <DataGridTextColumn Header="Software" Binding="{Binding Name}" Width="2*" Foreground="{StaticResource TextSecondaryBrush}" />
                                 <DataGridTextColumn Header="Source" Binding="{Binding Source}" Width="70" Foreground="{StaticResource TextSecondaryBrush}" />
                                 <DataGridTextColumn Header="From policy" Binding="{Binding From}" Width="1.5*" Foreground="{StaticResource TextSecondaryBrush}" />
                             </DataGrid.Columns>
                         </DataGrid>
-                        <DockPanel Grid.Row="3" Margin="0,14,0,6">
+                        <DockPanel Margin="0,18,0,6">
                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                                 <Button Content="+  New sub-folder here" Click="NewSubFolderHere_Click" />
                                 <Button Content="Move selected to…" Click="MovePolicyComputers_Click" Margin="8,0,0,0" />
                             </StackPanel>
                             <TextBlock x:Name="PolicyComputersHeader" Style="{StaticResource H3}" VerticalAlignment="Center" />
                         </DockPanel>
-                        <ListBox x:Name="PolicyComputers" Grid.Row="4" SelectionMode="Extended" BorderBrush="{DynamicResource LineBrush}" DisplayMemberPath="Label" />
-                    </Grid>
-                </DockPanel>
+                        <ListBox x:Name="PolicyComputers" SelectionMode="Extended" BorderBrush="{DynamicResource LineBrush}" DisplayMemberPath="Label" MaxHeight="200" MinHeight="60" Margin="0,0,0,8" />
+                    </StackPanel>
+                </ScrollViewer>
 
                 <!-- Updates -->
                 <DockPanel x:Name="UpdatesPanel" Visibility="Collapsed">

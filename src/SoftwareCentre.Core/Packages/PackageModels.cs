@@ -35,6 +35,10 @@ public sealed class PackageJob
     public string Name { get; set; } = "";
     public InstallScope Scope { get; set; } = InstallScope.User;
     public string? Version { get; set; }
+    /// <summary>Allow installing an older version over a newer one (rollback).</summary>
+    public bool AllowDowngrade { get; set; }
+    /// <summary>Chocolatey: install from this source (e.g. a folder holding a cached .nupkg) instead of the configured one.</summary>
+    public string? SourceOverride { get; set; }
     public string Origin { get; set; } = "Software Centre";
 
     public string Describe() => $"{Action} {(string.IsNullOrEmpty(Name) ? Id : Name)} ({Source}, {Scope})";

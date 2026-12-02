@@ -60,6 +60,63 @@ public sealed class ServerStore
         AuditLog.Info("Repository", $"Repository settings updated by {by}: {(settings.Enabled ? "enabled" : "disabled")}, scope {settings.Scope}, path {settings.Path}.");
     }
 
+    public Repository.UpdateCacheSettings UpdateCacheSettings => Locked(() => Clone(_state.UpdateCache));
+
+    public void SetUpdateCacheSettings(Repository.UpdateCacheSettings settings, string by)
+    {
+        settings.KeepVersions = Math.Clamp(settings.KeepVersions, 1, 50);
+        settings.QuotaGb = Math.Clamp(settings.QuotaGb, 1, 10000);
+        settings.MaxAgeDays = Math.Clamp(settings.MaxAgeDays, 0, 3650);
+        settings.ScanEveryHours = Math.Clamp(settings.ScanEveryHours, 1, 168);
+        Mutate(() => _state.UpdateCache = settings);
+        AuditLog.Info("Updates", $"Update cache settings changed by {by}: cache {(settings.Enabled ? "on" : "off")}, keep {settings.KeepVersions} version(s), remove after {(settings.MaxAgeDays > 0 ? settings.MaxAgeDays + " days" : "never")}, limit {settings.QuotaGb} GB, Chocolatey {(settings.IncludeChocolatey ? "included" : "not cached")}; scan {(settings.ScanEnabled ? $"every {settings.ScanEveryHours} h" : "off")}.");
+    }
+
+    /// <summary>Apps the update scan checks: software in enabled policies and software assigned to individual computers.</summary>
+    public List<SoftwareItem> UpdateTargets()
+    {
+        lock (_gate)
+        {
+            return _state.Policies.Where(p => p.IsPolicy && p.Enabled).SelectMany(p => p.Items)
+                .Concat(_state.Clients.SelectMany(c => c.Items))
+                .Where(i => i.Source is PackageSource.Winget or PackageSource.Chocolatey)
+                .GroupBy(i => i.Key).Select(g => g.First().Clone()).ToList();
+        }
+    }
+
+    /// <summary>
+    /// Rolls an app in a policy back to an earlier version: the version is pinned in the policy (so it isn't updated
+    /// again) and every computer that receives the app from this policy reinstalls that version, from the update cache
+    /// when it holds it.
+    /// </summary>
+    public RollbackResult? Rollback(string policyId, RollbackRequest req, bool cached, string by)
+    {
+        lock (_gate)
+        {
+            var policy = _state.Policies.FirstOrDefault(p => p.Id == policyId && p.IsPolicy);
+            var item = policy?.Items.FirstOrDefault(i => i.Key == req.Key.ToLowerInvariant());
+            if (policy == null || item == null || string.IsNullOrWhiteSpace(req.Version)) return null;
+            item.Version = req.Version.Trim();
+            var path = PolicyPathOf(_state.Policies, policy.Id);
+            var result = new RollbackResult { FromCache = cached };
+            foreach (var c in _state.Clients.Where(c => c.Status == ClientStatus.Approved && !IsServerRecord(c)))
+            {
+                if (!PolicyTree.EffectiveItems(_state.Policies, c.PolicyNodeId).Any(e => e.FromNodeId == policy.Id && e.Item.Key == item.Key)) continue;
+                var copy = item.Clone();
+                copy.Schedule = (policy.Schedule ?? new UpdateSchedule()).Clone();
+                c.PendingActions.RemoveAll(a => a.Item?.Key == item.Key && a.Type is AgentActionType.Upgrade or AgentActionType.Install);
+                c.PendingActions.Add(new AgentAction { Type = AgentActionType.Install, Item = copy, AllowDowngrade = true, Trigger = $"Rolled back in {policy.Name}" });
+                if (!c.PendingActions.Any(a => a.Type == AgentActionType.Inventory)) c.PendingActions.Add(new AgentAction { Type = AgentActionType.Inventory, Trigger = "After roll-back" });
+                AddHistory(c, item, PackageAction.Install, $"Queued: roll back to {item.Version} (policy \"{path}\", by {by}){(cached ? ", from the server's update cache" : "")}.", "Roll-back");
+                result.Computers++;
+            }
+            Save();
+            WritePolicyFiles();
+            AuditLog.Warn("Updates", $"{item.DisplayName} rolled back to {item.Version} in policy \"{path}\" ({policy.Code}) by {by}: {result.Computers} computer(s){(cached ? ", installing from the update cache" : "")}. The version is pinned until you clear it.");
+            return result;
+        }
+    }
+
     /// <summary>winget package ids the repository should hold in "Policies" scope.</summary>
     public List<SoftwareItem> RepositoryTargets()
     {
@@ -357,7 +414,10 @@ public sealed class ServerStore
             // Agents auto-update policy software unless the app is on hold or its policy deploys updates manually.
             var from = _state.Policies.FirstOrDefault(n => n.Id == e.FromNodeId);
             var copy = e.Item.Clone();
-            copy.ManualUpdates = copy.HoldUpdates || from?.UpdateMode == PolicyUpdateMode.Manual;
+            // Not updated by the agent on its own when: on hold, pinned to a version (e.g. rolled back), or the policy deploys
+            // updates manually and this app isn't set to auto-approve.
+            copy.ManualUpdates = copy.HoldUpdates || !string.IsNullOrWhiteSpace(copy.Version)
+                                 || (from?.UpdateMode == PolicyUpdateMode.Manual && !copy.AutoApproveUpdates);
             copy.Schedule = (from?.Schedule ?? new UpdateSchedule()).Clone();
             items.Add(copy);
         }
@@ -636,7 +696,7 @@ public sealed class ServerStore
             {
                 if (req.PolicyIds != null && !req.PolicyIds.Contains(u.PolicyId)) continue;
                 if (keys != null && !keys.Contains(u.Item.Key)) continue;
-                if (u.Hold) { result.Held++; continue; }
+                if (u.Hold || u.Excluded) { result.Held++; continue; }
                 result.Updates++;
                 AuditLog.Info("Updates", $"Deploying {u.Item.DisplayName} {u.Available} to policy \"{u.PolicyPath}\" ({u.PolicyCode}): {u.Computers.Count} computer(s) (by {by}).");
                 foreach (var pc in u.Computers)

@@ -167,6 +167,65 @@
                 </StackPanel>
             </Border>
 
+            <!-- ============ Update cache and scanning (server) ============ -->
+            <Border x:Name="CacheCard" Style="{StaticResource Card}" Margin="0,0,0,16">
+                <StackPanel>
+                    <DockPanel>
+                        <Border x:Name="CacheBadge" DockPanel.Dock="Right" Style="{StaticResource Badge}">
+                            <TextBlock x:Name="CacheBadgeText" FontSize="11.5" FontWeight="SemiBold" />
+                        </Border>
+                        <TextBlock Text="Update cache and scanning" Style="{StaticResource H2}" />
+                    </DockPanel>
+                    <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,12" LineHeight="20"
+                               Text="Check for new versions of the software in your policies on a schedule, and optionally keep the updates on this server so agents install them from here instead of each downloading from the internet (this also avoids Chocolatey's download limits). Several versions are kept, so an app can be rolled back to a cached version from its policy." />
+
+                    <TextBlock Text="Scanning" FontWeight="SemiBold" Margin="0,0,0,4" />
+                    <StackPanel Orientation="Horizontal" Margin="0,2">
+                        <CheckBox x:Name="ScanEnabled" Content="Check for updates to policy software every" VerticalAlignment="Center" />
+                        <TextBox x:Name="ScanHours" Width="56" Margin="8,0" />
+                        <TextBlock Text="hours, and show them on the Dashboard and Policies page" VerticalAlignment="Center" Style="{StaticResource Muted}" />
+                    </StackPanel>
+
+                    <TextBlock Text="Update cache" FontWeight="SemiBold" Margin="0,14,0,4" />
+                    <CheckBox x:Name="CacheEnabled" Content="Keep updates on this server (in ProgramData\SoftwareCentre\Updates) for agents to install from" Click="CacheEnabled_Click" Margin="0,2" />
+                    <StackPanel x:Name="CacheOptions" Margin="22,6,0,0">
+                        <StackPanel Orientation="Horizontal" Margin="0,3">
+                            <TextBlock Text="Keep" VerticalAlignment="Center" Width="150" Style="{StaticResource Muted}" />
+                            <TextBox x:Name="CacheKeep" Width="56" />
+                            <TextBlock Text="versions of each app (older ones are removed; kept versions can be rolled back to)" VerticalAlignment="Center" Margin="8,0,0,0" Style="{StaticResource Muted}" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Margin="0,3">
+                            <TextBlock Text="Remove versions after" VerticalAlignment="Center" Width="150" Style="{StaticResource Muted}" />
+                            <TextBox x:Name="CacheDays" Width="56" />
+                            <TextBlock Text="days (0 = never; the newest version of each app is always kept)" VerticalAlignment="Center" Margin="8,0,0,0" Style="{StaticResource Muted}" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Margin="0,3">
+                            <TextBlock Text="Size limit" VerticalAlignment="Center" Width="150" Style="{StaticResource Muted}" />
+                            <TextBox x:Name="CacheQuota" Width="56" />
+                            <TextBlock Text="GB (the oldest versions are removed first when it's exceeded)" VerticalAlignment="Center" Margin="8,0,0,0" Style="{StaticResource Muted}" />
+                        </StackPanel>
+                        <CheckBox x:Name="CacheChoco" Content="Also cache Chocolatey packages" Margin="0,6,0,0" />
+                        <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                            <Button x:Name="CacheCleanButton" Content="Clean up now" Click="CacheClean_Click" ToolTip="Apply the keep / age / size rules now" />
+                            <Button x:Name="CacheClearButton" Content="Empty the cache" Click="CacheClear_Click" Margin="8,0,0,0" />
+                        </StackPanel>
+                    </StackPanel>
+
+                    <Border Background="{DynamicResource SurfaceAltBrush}" CornerRadius="8" Padding="12,10" Margin="0,14,0,0">
+                        <StackPanel>
+                            <TextBlock x:Name="CacheStatusText" TextWrapping="Wrap" LineHeight="19" />
+                            <ProgressBar x:Name="CacheProgress" Height="4" Margin="0,8,0,0" IsIndeterminate="True" Visibility="Collapsed" Background="{DynamicResource GridLineBrush}" />
+                        </StackPanel>
+                    </Border>
+                    <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                        <Button Content="Save" Style="{StaticResource PrimaryButton}" Click="CacheSave_Click" />
+                        <Button x:Name="ScanNowButton" Content="Scan now" Click="ScanNow_Click" Margin="8,0,0,0" />
+                        <Button x:Name="ScanStopButton" Content="Stop" Style="{StaticResource DangerButton}" Click="ScanStop_Click" Margin="8,0,0,0" />
+                        <Button Content="Open folder" Click="CacheFolder_Click" Margin="8,0,0,0" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
             <!-- ============ Package managers ============ -->
             <Border Style="{StaticResource Card}" Margin="0,0,0,16">
                 <StackPanel>

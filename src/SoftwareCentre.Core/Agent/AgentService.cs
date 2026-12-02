@@ -440,6 +440,12 @@ public sealed class AgentService
 
         var updated = new List<(JobResult Result, UpdateSchedule? Schedule)>();
 
+        // Deployed updates that were postponed (the app was open) come back once their time is up.
+        lock (_retry)
+        {
+            foreach (var r in _retry.Where(r => r.NotBefore <= DateTimeOffset.Now).ToList()) { _queue.Enqueue(r.Action); _retry.Remove(r); }
+        }
+
         // 1. Explicit actions (admin, approved reviews, self-service).
         while (_queue.TryDequeue(out var action))
         {
@@ -474,12 +480,17 @@ public sealed class AgentService
                     {
                         Action = action.Type switch { AgentActionType.Uninstall => PackageAction.Uninstall, AgentActionType.Upgrade => PackageAction.Upgrade, _ => PackageAction.Install },
                         Source = action.Item.Source, Id = action.Item.Id, Name = action.Item.DisplayName,
-                        Scope = InstallScope.Machine, Version = action.Item.Version, Origin = action.Trigger,
+                        Scope = InstallScope.Machine, Version = action.Item.Version, Origin = action.Trigger, AllowDowngrade = action.AllowDowngrade,
                     };
+                    if ((job.Action == PackageAction.Upgrade || job.AllowDowngrade) && !await EnsureAppsClosedAsync(job, action.Item.Schedule, ct))
+                    {
+                        lock (_retry) _retry.Add((action, DateTimeOffset.Now.AddMinutes(Math.Max(5, action.Item.Schedule?.PromptIntervalMinutes ?? 60))));
+                        break;
+                    }
                     _status.CurrentActivity = job.Describe();
                     var r = await RunJobAsync(job, ct);
                     Record(job, r, action.Trigger, action.Id);
-                    if (job.Action == PackageAction.Upgrade && r.Success) updated.Add((r, action.Item.Schedule));
+                    if ((job.Action == PackageAction.Upgrade || job.AllowDowngrade) && r.Success) updated.Add((r, action.Item.Schedule));
                     break;
             }
         }
@@ -520,11 +531,21 @@ public sealed class AgentService
             if (closed.Count > 0) AuditLog.Info("Auto-update", $"{closed.Count} app(s) wait for their maintenance window: {string.Join(", ", windowed.Where(d => closed.Contains(d.Key)).Select(d => $"{d.DisplayName} ({d.Schedule!.Describe()})"))}.");
             var skip = manual.Concat(closed).ToHashSet();
             var schedules = desired.Where(d => d.Schedule != null).GroupBy(d => d.Key).ToDictionary(g => g.Key, g => g.First().Schedule);
+            var excluded = desired.Where(d => d.ExcludedVersions.Count > 0).GroupBy(d => d.Key).ToDictionary(g => g.Key, g => g.First().ExcludedVersions.ToHashSet(StringComparer.OrdinalIgnoreCase));
+            bool IsExcluded(string key, string? version) => version != null && excluded.TryGetValue(key, out var ex) && ex.Contains(version);
+            Task<bool> BeforeEach(PackageJob job) => EnsureAppsClosedAsync(job, schedules.GetValueOrDefault(PackageInfo.MakeKey(job.Source, job.Id)), ct);
+            if (policy.UseUpdateCache)
+                foreach (var r in await UpdateFromCacheAsync(skip, IsExcluded, BeforeEach, ct))
+                {
+                    Record(r.Job, r, "Auto-update");
+                    if (r.Success) updated.Add((r, schedules.GetValueOrDefault(PackageInfo.MakeKey(r.Job.Source, r.Job.Id))));
+                }
             if (policy.UseServerRepository)
                 foreach (var r in await UpdateFromRepositoryAsync(skip, ct)) if (r.Success) updated.Add((r, schedules.GetValueOrDefault(PackageInfo.MakeKey(r.Job.Source, r.Job.Id))));
             if (!policy.UseServerRepository || policy.RepositoryInternetFallback)
             {
-                var results = await AutoUpdater.UpdateManagedAsync(machine: true, origin: "Auto-update", skip: skip, ct: ct);
+                var results = await AutoUpdater.UpdateManagedAsync(machine: true, origin: "Auto-update", skip: skip, ct: ct,
+                    skipIf: u => IsExcluded(u.Key, u.AvailableVersion), beforeEach: BeforeEach);
                 foreach (var r in results)
                 {
                     Record(r.Job, r, "Auto-update");
@@ -558,20 +579,307 @@ public sealed class AgentService
         if (_restartScheduled || updated.Count == 0) return;
         var why = updated.Where(u => u.Schedule != null && (u.Schedule.Reboot == RebootBehaviour.Always || (u.Schedule.Reboot == RebootBehaviour.IfRequired && u.Result.RebootRequired))).ToList();
         if (why.Count == 0) return;
+        var sc = why[0].Schedule!;
         var minutes = Math.Clamp(why.Max(u => u.Schedule!.RebootDelayMinutes), 1, 240);
         var apps = string.Join(", ", why.Select(u => u.Result.Job.Name).Distinct());
-        var message = $"Your IT administrator has updated software on this computer ({apps}). It will restart in {minutes} minute(s). Please save your work.";
-        var r = await ProcessRunner.RunAsync("shutdown.exe", $"/r /t {minutes * 60} /d p:2:17 /c {ProcessRunner.Quote(message.Length > 500 ? message[..500] : message)}", ct: ct);
-        _restartScheduled = r.ExitCode == 0 || r.ExitCode == 1190;      // 1190 = a shutdown is already scheduled
-        AuditLog.Warn("Agent", $"Restart scheduled in {minutes} minute(s) after updates ({apps}).");
+        _restartScheduled = true;
+
+        switch (sc.RestartTiming)
+        {
+            case RestartTiming.AtTime:
+            {
+                var now = DateTime.Now;
+                var at = now.Date.AddHours(Math.Clamp(sc.RestartAtHour, 0, 23));
+                if (at <= now.AddMinutes(5)) at = at.AddDays(1);
+                await ScheduleRestartAsync((int)(at - now).TotalSeconds,
+                    $"Your IT administrator has updated software on this computer ({apps}). It will restart at {at:HH:mm}{(at.Date != now.Date ? " tonight" : "")}. Please save your work before then.",
+                    $"Restart scheduled for {at:ddd HH:mm} after updating {apps} (policy restart time).", why[0].Result.Job, ct);
+                break;
+            }
+            case RestartTiming.AskUser:
+                _ = Task.Run(() => RestartWithUserAsync(sc, minutes, apps, why[0].Result.Job, ct), ct);
+                AuditLog.Info("Agent", $"A restart is needed after updating {apps}; asking the signed-in user.");
+                break;
+            default:
+                await ScheduleRestartAsync(minutes * 60,
+                    $"Your IT administrator has updated software on this computer ({apps}). It will restart in {minutes} minute(s). Please save your work.",
+                    $"Restart scheduled in {minutes} minute(s) after updating {apps} (policy restart setting).", why[0].Result.Job, ct);
+                break;
+        }
+    }
+
+    async Task ScheduleRestartAsync(int seconds, string message, string record, PackageJob job, CancellationToken ct)
+    {
+        var r = await ProcessRunner.RunAsync("shutdown.exe", $"/r /t {Math.Clamp(seconds, 0, 315359999)} /d p:2:17 /c {ProcessRunner.Quote(message.Length > 500 ? message[..500] : message)}", ct: ct);
+        var ok = r.ExitCode == 0 || r.ExitCode == 1190;      // 1190 = a shutdown is already scheduled
+        if (!ok) _restartScheduled = false;
+        AuditLog.Warn("Agent", ok ? record : $"Could not schedule a restart (exit code {r.ExitCode}).");
         lock (_unsent)
             _unsent.Add(new DeploymentResult
             {
-                Source = why[0].Result.Job.Source, Id = why[0].Result.Job.Id, Name = "Restart", Action = PackageAction.Upgrade, Success = _restartScheduled,
-                Message = _restartScheduled ? $"Restart scheduled in {minutes} minute(s) after updating {apps} (policy restart setting)." : $"Could not schedule a restart (exit code {r.ExitCode}).",
-                Trigger = "Policy restart",
+                Source = job.Source, Id = job.Id, Name = "Restart", Action = PackageAction.Upgrade, Success = ok,
+                Message = ok ? record : $"Could not schedule a restart (exit code {r.ExitCode}).", Trigger = "Policy restart",
             });
-        await FlushResultsAsync(ct);
+        try { await FlushResultsAsync(ct); } catch { }
+    }
+
+    /// <summary>Asks the signed-in user to restart; they can postpone a set number of times, then get a final countdown.</summary>
+    async Task RestartWithUserAsync(UpdateSchedule sc, int warnMinutes, string apps, PackageJob job, CancellationToken ct)
+    {
+        try
+        {
+            for (var i = 0; i < Math.Max(0, sc.RestartMaxPostpones); i++)
+            {
+                if (SystemInfo.ConsoleUser() == null) break;           // nobody signed in: restart after the warning
+                var left = sc.RestartMaxPostpones - i;
+                var answer = await AskUserAsync(new UserPrompt
+                {
+                    Kind = "restart",
+                    Title = "Restart needed to finish updates",
+                    Message = $"Your IT administrator updated {apps}. Restart now to finish, or postpone for {Minutes(sc.RestartPostponeMinutes)} ({left} postpone{(left == 1 ? "" : "s")} left).",
+                    NowLabel = "Restart now",
+                    LaterLabel = $"Postpone {Minutes(sc.RestartPostponeMinutes)}",
+                }, TimeSpan.FromMinutes(10), ct);
+                if (answer == "now")
+                {
+                    await ScheduleRestartAsync(30, "Restarting to finish installing updates.", $"Restarted by the user after updating {apps}.", job, ct);
+                    return;
+                }
+                await Task.Delay(TimeSpan.FromMinutes(Math.Max(5, sc.RestartPostponeMinutes)), ct);
+            }
+            var deadline = DateTimeOffset.Now.AddMinutes(warnMinutes);
+            await ScheduleRestartAsync(warnMinutes * 60, $"This computer will restart at {deadline:HH:mm} to finish installing updates ({apps}). Please save your work.",
+                $"Restart scheduled for {deadline:HH:mm} after updating {apps} (postpones used up).", job, ct);
+            var final = await AskUserAsync(new UserPrompt
+            {
+                Kind = "restart", Final = true, Deadline = deadline,
+                Title = "This computer will restart soon",
+                Message = $"To finish installing updates ({apps}) this computer restarts at {deadline:HH:mm}. Please save your work.",
+                NowLabel = "Restart now",
+            }, deadline - DateTimeOffset.Now, ct);
+            if (final == "now")
+            {
+                await ProcessRunner.RunAsync("shutdown.exe", "/a", ct: ct);       // replace the pending countdown
+                await ProcessRunner.RunAsync("shutdown.exe", "/r /t 15 /d p:2:17", ct: ct);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { _restartScheduled = false; AuditLog.Warn("Agent", $"Restart prompt failed: {ex.Message}"); }
+    }
+
+    static string Minutes(int m) => m < 60 ? $"{m} min" : m % 60 == 0 ? $"{m / 60} hour{(m >= 120 ? "s" : "")}" : $"{m / 60} h {m % 60} min";
+
+    // ------------------------------------------------------------------ user prompts (shown by the tray icon)
+
+    readonly Dictionary<string, TaskCompletionSource<string>> _promptWaiters = new();
+
+    /// <summary>Shows a prompt to the signed-in user via the tray and waits for "now" / "later" (null = no answer in time).</summary>
+    async Task<string?> AskUserAsync(UserPrompt prompt, TimeSpan wait, CancellationToken ct)
+    {
+        if (SystemInfo.ConsoleUser() == null) return null;
+        var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_promptWaiters) _promptWaiters[prompt.Id] = tcs;
+        _status.Prompt = prompt;
+        try
+        {
+            var done = await Task.WhenAny(tcs.Task, Task.Delay(wait < TimeSpan.Zero ? TimeSpan.Zero : wait, ct));
+            return done == tcs.Task ? tcs.Task.Result : null;
+        }
+        finally
+        {
+            lock (_promptWaiters) _promptWaiters.Remove(prompt.Id);
+            if (_status.Prompt?.Id == prompt.Id) _status.Prompt = null;
+        }
+    }
+
+    // ------------------------------------------------------------------ open apps during updates
+
+    readonly Dictionary<string, (int Count, DateTimeOffset Next)> _closePrompts = new();
+    readonly List<(AgentAction Action, DateTimeOffset NotBefore)> _retry = new();
+
+    /// <summary>
+    /// Before updating an app that is open: ask the user to close it (postponable a set number of times, then a final
+    /// countdown), close it automatically, or wait until it isn't running, as the app's policy says.
+    /// Returns false when the update should wait.
+    /// </summary>
+    async Task<bool> EnsureAppsClosedAsync(PackageJob job, UpdateSchedule? sc, CancellationToken ct)
+    {
+        List<System.Diagnostics.Process> procs;
+        try { procs = AppProcesses.Find(job.Name); } catch { return true; }
+        if (procs.Count == 0) return true;
+        sc ??= new UpdateSchedule();
+        var key = PackageInfo.MakeKey(job.Source, job.Id);
+        var names = procs.Select(p => { try { return p.ProcessName + ".exe"; } catch { return "?"; } }).Distinct().ToList();
+        var label = string.IsNullOrWhiteSpace(job.Name) ? job.Id : job.Name;
+
+        async Task<bool> Close(string why)
+        {
+            AuditLog.Info("Agent", $"Closing {string.Join(", ", names)} to update {label} ({why}).");
+            await AppProcesses.CloseAsync(procs, ct);
+            _closePrompts.Remove(key);
+            return true;
+        }
+        bool Defer(string why)
+        {
+            foreach (var p in procs) p.Dispose();
+            AuditLog.Info("Agent", $"Update of {label} postponed: {why}.");
+            return false;
+        }
+
+        switch (sc.CloseApps)
+        {
+            case CloseAppsBehaviour.DoNotClose:
+                return Defer("the app is open and the policy doesn't close apps; it updates once it's closed");
+            case CloseAppsBehaviour.CloseAutomatically:
+                return await Close("the policy closes apps automatically");
+        }
+
+        if (SystemInfo.ConsoleUser() == null) return await Close("nobody is signed in to ask");
+        var state = _closePrompts.GetValueOrDefault(key);
+        if (DateTimeOffset.Now < state.Next) return Defer($"the user asked to be reminded at {state.Next:HH:mm}");
+
+        if (state.Count < Math.Max(0, sc.PromptCount))
+        {
+            var answer = await AskUserAsync(new UserPrompt
+            {
+                Kind = "close-apps",
+                Title = $"{label} needs to update",
+                Message = $"{label} has an update from your IT administrator. It needs to close while it updates; you can open it again straight afterwards. Please save your work first.",
+                Apps = names,
+                NowLabel = "Close and update now",
+                LaterLabel = $"Remind me in {Minutes(sc.PromptIntervalMinutes)}",
+            }, TimeSpan.FromMinutes(3), ct);
+            if (answer == "now") return await Close("the user chose to update now");
+            _closePrompts[key] = (state.Count + 1, DateTimeOffset.Now.AddMinutes(Math.Max(5, sc.PromptIntervalMinutes)));
+            return Defer(answer == null ? "no answer from the user" : "the user postponed it");
+        }
+        if (!sc.ForceAfterPrompts)
+        {
+            _closePrompts[key] = (state.Count, DateTimeOffset.Now.AddMinutes(Math.Max(5, sc.PromptIntervalMinutes)));
+            return Defer("the app is still open (the policy doesn't force updates)");
+        }
+        var deadline = DateTimeOffset.Now.AddMinutes(Math.Clamp(sc.FinalPromptMinutes, 1, 120));
+        await AskUserAsync(new UserPrompt
+        {
+            Kind = "close-apps", Final = true, Deadline = deadline,
+            Title = $"{label} will close to update",
+            Message = $"{label} will close at {deadline:HH:mm} to install an update from your IT administrator. Please save your work now.",
+            Apps = names,
+            NowLabel = "Close and update now",
+        }, deadline - DateTimeOffset.Now, ct);
+        return await Close("final reminder reached");
+    }
+
+    // ------------------------------------------------------------------ server update cache
+
+    List<CacheIndexEntry>? _cacheIndex;
+    DateTimeOffset _cacheIndexAt;
+    static readonly Comparer<string> VersionOrder = Comparer<string>.Create((a, b) => SemVer.Compare(a, b));
+
+    async Task<List<CacheIndexEntry>> CacheIndexAsync(CancellationToken ct)
+    {
+        if (_cacheIndex != null && DateTimeOffset.Now - _cacheIndexAt < TimeSpan.FromMinutes(5)) return _cacheIndex;
+        try { _cacheIndex = await Http().GetFromJsonAsync<List<CacheIndexEntry>>("api/cache/index", Json.Options, ct) ?? new(); }
+        catch (Exception ex) when (ex is not OperationCanceledException) { _cacheIndex = new(); }
+        _cacheIndexAt = DateTimeOffset.Now;
+        return _cacheIndex;
+    }
+
+    /// <summary>Installs from the server's update cache when it has the wanted version (newest, or the exact one asked for).</summary>
+    async Task<JobResult?> TryCacheInstallAsync(PackageJob job, CancellationToken ct)
+    {
+        if (_last?.Policy.UseUpdateCache != true || job.Action == PackageAction.Uninstall) return null;
+        if (job.Source is not (PackageSource.Winget or PackageSource.Chocolatey)) return null;
+        var key = PackageInfo.MakeKey(job.Source, job.Id);
+        var entries = (await CacheIndexAsync(ct)).Where(e => PackageInfo.MakeKey(e.Source, e.Id) == key).ToList();
+        if (entries.Count == 0) return null;
+        var e = string.IsNullOrWhiteSpace(job.Version)
+            ? entries.OrderByDescending(x => x.Version, VersionOrder).First()
+            : entries.FirstOrDefault(x => x.Version == job.Version);
+        if (e == null) return null;
+        if (job.Action == PackageAction.Upgrade)
+        {
+            var installed = ManagedPackageStore.Machine.Load().FirstOrDefault(m => m.Key == key)?.Version;
+            if (installed != null && !SemVer.IsNewer(e.Version, installed)) return null;
+        }
+        var label = string.IsNullOrWhiteSpace(job.Name) ? job.Id : job.Name;
+        try
+        {
+            if (job.Source == PackageSource.Winget)
+            {
+                RepoManifestResponse? m;
+                using (var resp = await Http().GetAsync($"api/cache/manifest/{Uri.EscapeDataString(e.Id)}/{Uri.EscapeDataString(e.Version)}", ct))
+                {
+                    if (!resp.IsSuccessStatusCode) return null;
+                    m = await resp.Content.ReadFromJsonAsync<RepoManifestResponse>(Json.Options, ct);
+                }
+                if (m == null) return null;
+                await EnsureServerTrustedAsync(ct);
+                if (!_localManifestsEnabled) _localManifestsEnabled = await PackageManager.Winget.EnableLocalManifestsAsync(ct);
+                var dir = Path.Combine(AppPaths.AgentData, "manifests");
+                Directory.CreateDirectory(dir);
+                var file = Path.Combine(dir, "cache-" + string.Concat(e.Id.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c)) + ".yaml");
+                await File.WriteAllTextAsync(file, m.Manifest.Replace("{{SERVER}}", _cfg.ServerUrl!.TrimEnd('/')), ct);
+                AuditLog.Info(job.Action.ToString(), $"Starting: {job.Describe()} {e.Version} from the server's update cache.");
+                var r = await PackageManager.Winget.InstallManifestAsync(job, file, l => AuditLog.Debug(job.Action.ToString(), $"[{label}] {l}"), ct);
+                if (r.Success)
+                {
+                    ManagedPackageStore.Machine.Upsert(new ManagedPackage { Source = job.Source, Id = job.Id, Name = label, Scope = InstallScope.Machine, Version = e.Version, InstalledBy = "SYSTEM", Origin = job.Origin });
+                    AuditLog.Success(job.Action.ToString(), $"{label} {e.Version} installed from the server's update cache.");
+                }
+                else AuditLog.Error(job.Action.ToString(), $"Install from the update cache failed: {label} {e.Version}. {r.Message}");
+                return new JobResult { Job = job, Success = r.Success, ExitCode = r.ExitCode, Message = r.Message + " (from the server's update cache)", RebootRequired = r.RebootRequired };
+            }
+
+            // Chocolatey: fetch the .nupkg over the pinned connection, check its hash, install from a local folder source.
+            var bytes = await Http().GetByteArrayAsync($"api/cache/nupkg/{Uri.EscapeDataString(e.Id)}/{Uri.EscapeDataString(e.Version)}", ct);
+            if (!string.Equals(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)), e.Sha256, StringComparison.OrdinalIgnoreCase))
+            {
+                AuditLog.Warn(job.Action.ToString(), $"{label} {e.Version} from the update cache failed its checksum; using the normal source instead.");
+                return null;
+            }
+            var folder = Path.Combine(AppPaths.AgentData, "cache", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(folder);
+            try
+            {
+                await File.WriteAllBytesAsync(Path.Combine(folder, $"{e.Id}.{e.Version}.nupkg".ToLowerInvariant()), bytes, ct);
+                var local = new PackageJob
+                {
+                    Action = job.Action, Source = job.Source, Id = job.Id, Name = job.Name, Scope = InstallScope.Machine,
+                    Version = e.Version, AllowDowngrade = job.AllowDowngrade, Origin = job.Origin, SourceOverride = folder,
+                };
+                AuditLog.Info(job.Action.ToString(), $"Starting: {job.Describe()} {e.Version} from the server's update cache.");
+                var r = await JobRunner.RunOneAsync(local, ct);
+                r.Job = job;
+                r.Message += " (from the server's update cache)";
+                return r;
+            }
+            finally { try { Directory.Delete(folder, true); } catch { } }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            AuditLog.Warn(job.Action.ToString(), $"Update cache unavailable for {label} ({ex.Message}); using the normal source.");
+            return null;
+        }
+    }
+
+    /// <summary>Updates managed apps for which the server's update cache holds a newer version.</summary>
+    async Task<List<JobResult>> UpdateFromCacheAsync(HashSet<string> skip, Func<string, string?, bool> excluded, Func<PackageJob, Task<bool>> before, CancellationToken ct)
+    {
+        var results = new List<JobResult>();
+        var index = await CacheIndexAsync(ct);
+        if (index.Count == 0) return results;
+        foreach (var m in ManagedPackageStore.Machine.Load().Where(m => m.Source is PackageSource.Winget or PackageSource.Chocolatey && !skip.Contains(m.Key)))
+        {
+            ct.ThrowIfCancellationRequested();
+            var newest = index.Where(e => PackageInfo.MakeKey(e.Source, e.Id) == m.Key).Select(e => e.Version).OrderByDescending(v => v, VersionOrder).FirstOrDefault();
+            if (newest == null || string.IsNullOrWhiteSpace(m.Version) || !SemVer.IsNewer(newest, m.Version) || excluded(m.Key, newest)) continue;
+            var job = new PackageJob { Action = PackageAction.Upgrade, Source = m.Source, Id = m.Id, Name = m.Name, Scope = InstallScope.Machine, Origin = "Auto-update" };
+            if (!await before(job)) continue;
+            var r = await TryCacheInstallAsync(job, ct);
+            if (r != null) results.Add(r);
+        }
+        return results;
     }
 
     // ------------------------------------------------------------------ server repository
@@ -580,7 +888,9 @@ public sealed class AgentService
     async Task<JobResult> RunJobAsync(PackageJob job, CancellationToken ct)
     {
         var policy = _last?.Policy ?? new AgentPolicy();
-        if (job.Source == PackageSource.Winget && job.Action != PackageAction.Uninstall && policy.UseServerRepository)
+        var viaCache = await TryCacheInstallAsync(job, ct);
+        if (viaCache != null) return viaCache;
+        if (job.Source == PackageSource.Winget && job.Action != PackageAction.Uninstall && policy.UseServerRepository && !job.AllowDowngrade)
         {
             var viaRepo = await TryRepositoryInstallAsync(job, ct);
             if (viaRepo != null) return viaRepo;
@@ -736,6 +1046,12 @@ public sealed class AgentService
 
             case "request" when req.Request != null:
                 return new PipeResponse { SelfService = await SelfServiceAsync(req.Request, pipeUser), Status = Snapshot() };
+
+            case "prompt" when req.PromptId != null:
+                lock (_promptWaiters)
+                    if (_promptWaiters.TryGetValue(req.PromptId, out var waiter)) waiter.TrySetResult(req.Answer ?? "later");
+                AuditLog.Info("Agent", $"{pipeUser ?? "A user"} answered an update prompt: {req.Answer}.");
+                return new PipeResponse { Status = Snapshot() };
 
             default:
                 return new PipeResponse { Status = Snapshot() };

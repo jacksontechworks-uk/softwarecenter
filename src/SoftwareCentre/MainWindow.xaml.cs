@@ -336,7 +336,7 @@ public partial class MainWindow : Window
     {
         if (_policyNavTree == null) return;
         var nodes = source?.ToList() ?? new List<PolicyNode>();
-        var sig = Json.Serialize(nodes.Select(n => new { n.Id, n.ParentId, n.Name, n.Kind, n.Order, n.InheritParent, n.InheritFromPolicyId }));
+        var sig = Json.Serialize(nodes.Select(n => new { n.Id, n.ParentId, n.Name, n.Kind, n.Order, n.InheritParent, n.InheritFromPolicyId, n.Enabled }));
         if (sig != _policyNavSignature)
         {
             _policyNavSignature = sig;
@@ -354,6 +354,7 @@ public partial class MainWindow : Window
                     row.Children.Add(icon);
                     row.Children.Add(new TextBlock { Text = n.Name, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 128, VerticalAlignment = VerticalAlignment.Center });
                     var id = n.Id;
+                    if (n.IsPolicy && !n.Enabled) row.Opacity = 0.5;
                     var item = new TreeViewItem
                     {
                         Header = row, Tag = id, Style = style, IsExpanded = !_policyNavCollapsed.Contains(id),
@@ -393,6 +394,7 @@ public partial class MainWindow : Window
     }
 
     void AgentCounts_Click(object sender, System.Windows.Input.MouseButtonEventArgs e) => Navigate("clients");
+    void StoragePanel_Click(object sender, System.Windows.Input.MouseButtonEventArgs e) => Navigate("settings");
 
     void ThemeToggle_Click(object sender, RoutedEventArgs e) => Ui.SetDarkMode(!Ui.IsDark);
 
@@ -644,6 +646,20 @@ public partial class MainWindow : Window
         AgentCounts.ToolTip = unreachable.Count > 0
             ? "Disconnected:\n" + string.Join("\n", unreachable.Take(15).Select(c => $"{c.Hostname} (last seen {Ui.Relative(c.Record.LastSeen)})")) + (unreachable.Count > 15 ? "\n…" : "") + "\n\nClick to open Computers."
             : "All agents are connected. Click to open Computers.";
+
+        // Space used on this server by the update cache and the local repository.
+        StoragePanel.Visibility = Visibility.Visible;
+        var cache = snap.Cache;
+        if (cache != null)
+        {
+            var quota = cache.Settings.QuotaGb;
+            CacheSizeText.Text = cache.Settings.Enabled ? $"{cache.TotalBytes / 1073741824.0:N1} / {quota} GB" : cache.TotalBytes > 0 ? $"off · {cache.TotalBytes / 1073741824.0:N1} GB" : "off";
+            CacheSizeBar.Value = cache.Settings.Enabled ? Math.Min(100, cache.TotalBytes * 100.0 / Math.Max(1, cache.QuotaBytes)) : 0;
+            CacheSizeBar.SetResourceReference(System.Windows.Controls.Control.ForegroundProperty, cache.TotalBytes > cache.QuotaBytes * 0.9 ? "WarningBrush" : "AccentBrush");
+            StoragePanel.ToolTip = $"Update cache: {cache.Folder}\n{cache.Packages.Count} cached version(s){(cache.LastScan != null ? $" · last scan {Ui.Relative(cache.LastScan)}" : "")}\nClick for the update cache settings.";
+        }
+        RepoSizeRow.Visibility = snap.RepositoryEnabled || snap.RepositoryBytes > 0 ? Visibility.Visible : Visibility.Collapsed;
+        RepoSizeText.Text = $"{snap.RepositoryBytes / 1073741824.0:N1} GB";
 
         if (pendingClients > 0)
             ShowBanner("warning", $"{pendingClients} new agent(s) are waiting for approval.", "Review clients", () => Navigate("clients"));

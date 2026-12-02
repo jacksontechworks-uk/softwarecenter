@@ -22,6 +22,8 @@ public sealed class TreeNodeVm : ObservableObject
     public string Tip { get; init; } = "";
     /// <summary>Folder that receives software from a policy above (shown with a different icon).</summary>
     public bool Inherits { get; init; }
+    /// <summary>Policy switched off (deploys nothing).</summary>
+    public bool Disabled { get; init; }
     public TreeNodeVm? Parent { get; init; }
     public ObservableCollection<TreeNodeVm> Children { get; } = new();
 
@@ -33,7 +35,7 @@ public sealed class TreeNodeVm : ObservableObject
         TreeKind.Folder => Inherits ? "" : "",
         _ => "",
     };
-    public string GlyphTone => Kind switch { TreeKind.Policy => "accent", TreeKind.Unassigned => "warning", TreeKind.Folder => Inherits ? "accent" : "neutral", _ => "neutral" };
+    public string GlyphTone => Kind switch { TreeKind.Policy => Disabled ? "neutral" : "accent", TreeKind.Unassigned => "warning", TreeKind.Folder => Inherits ? "accent" : "neutral", _ => "neutral" };
     public FontWeight Weight => Kind is TreeKind.Policy or TreeKind.Unassigned or TreeKind.Folder ? FontWeights.SemiBold : FontWeights.Normal;
 
     public bool IsExpanded { get => _expanded; set => Set(ref _expanded, value); }
@@ -91,6 +93,7 @@ public partial class PoliciesPage : UserControl, IPage
     public string Subtitle => "Policies hold software; folders organise them. Drag computers, policies and folders anywhere, then click Apply changes.";
 
     sealed record SoftwareLine(string Name, string Source, string From);
+    public sealed record OverviewTile(string Glyph, string Label, string Value, string Detail, string Tone, string Tip);
 
     /// <summary>A row in a policy's software list (edits go straight to the staged item).</summary>
     public sealed class PolicyItemRow
@@ -103,6 +106,22 @@ public partial class PoliciesPage : UserControl, IPage
         public string SourceLabel => Item.SourceLabel;
         public string? Version { get => Item.Version; set => Item.Version = string.IsNullOrWhiteSpace(value) ? null : value.Trim(); }
         public bool Hold { get => Item.HoldUpdates; set => Item.HoldUpdates = value; }
+        public bool AutoApprove { get => Item.AutoApproveUpdates; set => Item.AutoApproveUpdates = value; }
+        public string ExcludedText => string.Join(", ", Item.ExcludedVersions);
+    }
+
+    /// <summary>A row in "Updates for software in this policy".</summary>
+    public sealed class PolicyUpdateRow
+    {
+        public SoftwareItem Item { get; init; } = new();
+        public PolicyUpdate? U { get; init; }
+        public string Software => Item.DisplayName;
+        public string Installed { get; init; } = "";
+        public string Available { get; init; } = "";
+        public string CachedText { get; init; } = "";
+        public string ComputersText { get; init; } = "";
+        public string Status { get; init; } = "";
+        public bool Excluded => Item.ExcludedVersions.Contains(Available, StringComparer.OrdinalIgnoreCase);
     }
 
     public sealed class UpdateRow
@@ -110,17 +129,18 @@ public partial class PoliciesPage : UserControl, IPage
         public PolicyUpdate U { get; init; } = new();
         public bool Selected { get; set; }
         public bool HeldNow { get; init; }
-        public bool CanDeploy => !HeldNow;
+        public bool ExcludedNow { get; init; }
+        public bool CanDeploy => !HeldNow && !ExcludedNow;
         public string PolicyId => U.PolicyId;
         public string PolicyPath => U.PolicyPath;
         public string Code => U.PolicyCode;
         public string Software => U.Item.DisplayName;
         public string Versions => $"{string.Join(", ", U.Computers.Select(c => c.Installed ?? "?").Distinct().Take(3))} → {U.Available}";
         public string ComputersText => U.Computers.Count == 1 ? U.Computers[0].Hostname : $"{U.Computers.Count} computers";
-        public string Status => HeldNow ? "On hold" : U.Mode == PolicyUpdateMode.Manual ? "Waiting for deployment" : $"Automatic ({U.ScheduleText})";
+        public string Status => HeldNow ? "On hold" : ExcludedNow ? "Version excluded" : U.AutoApproved ? "Auto-approved" : U.Mode == PolicyUpdateMode.Manual ? "Waiting for approval" : $"Automatic ({U.ScheduleText})";
     }
-    sealed record ComputerLine(string Id, string Label);
-    sealed record NodeLine(string? Id, string Label);
+    sealed record ComputerLine(string Id, string Label) { public override string ToString() => Label; }
+    sealed record NodeLine(string? Id, string Label) { public override string ToString() => Label; }
 
     bool _rebuilding;
     string _signature = "";
@@ -265,6 +285,39 @@ public partial class PoliciesPage : UserControl, IPage
         else ShowEditor(null);
         StagedNodes = _nodes;
         TreeShown?.Invoke(_nodes, _selectedId);
+        RenderOverview();
+    }
+
+    /// <summary>The overview banner: policies, computers, software, updates and the update cache at a glance.</summary>
+    void RenderOverview()
+    {
+        var policies = _nodes.Where(n => n.IsPolicy).ToList();
+        var enabled = policies.Count(p => p.Enabled);
+        var folders = _nodes.Count(n => n.IsFolder);
+        var placed = _clients.Count(c => _placements.GetValueOrDefault(c.Id) != null);
+        var unassigned = _clients.Count - placed;
+        var waiting = _clients.Count(c => c.Record.AwaitingPolicyCode != null);
+        var apps = policies.Where(p => p.Enabled).SelectMany(p => p.Items).Select(i => i.Key).Distinct().Count();
+        var manualPolicies = policies.Count(p => p.Enabled && p.UpdateMode == PolicyUpdateMode.Manual);
+        var updates = CurrentUpdates().Where(u => !HeldNow(u) && !ExcludedNow(u)).ToList();
+        var needApproval = updates.Count(u => u.Mode == PolicyUpdateMode.Manual && !u.AutoApproved);
+        var cache = ServerContext.Snapshot?.Cache;
+        var online = _clients.Count(c => c.Online && c.Record.Status == ClientStatus.Approved);
+        OverviewTiles.ItemsSource = new List<OverviewTile>
+        {
+            new("\uEA18", "Policies", policies.Count.ToString(), policies.Count == enabled ? "all enabled" : $"{enabled} enabled · {policies.Count - enabled} disabled", policies.Count > enabled ? "warning" : "accent",
+                $"{policies.Count} policies, {folders} folder(s). {manualPolicies} policy(ies) deploy updates manually."),
+            new("\uE8B7", "Folders", folders.ToString(), "for organising", "neutral", "Folders organise policies; they hold no software of their own."),
+            new("\uE7F4", "Computers", placed.ToString(), unassigned > 0 ? $"{unassigned} unassigned" : $"{online} online", unassigned > 0 ? "warning" : "success",
+                $"{placed} placed in a policy or folder, {unassigned} unassigned, {online} online now." + (waiting > 0 ? $" {waiting} waiting for their policy to be imported." : "")),
+            new("\uE71D", "Apps managed", apps.ToString(), "in enabled policies", "accent", "Distinct apps deployed by enabled policies."),
+            new("\uE896", "Updates", updates.Count.ToString(), needApproval > 0 ? $"{needApproval} need approval" : updates.Count > 0 ? "installing on schedule" : "all up to date",
+                needApproval > 0 ? "warning" : updates.Count > 0 ? "accent" : "success", "Updates found on agents for policy software (held and excluded versions not counted). Click Updates to review."),
+            cache is { Settings.Enabled: true }
+                ? new OverviewTile("\uE8B7", "Update cache", Core.Repository.LocalRepository.Gb(cache.TotalBytes), $"of {cache.Settings.QuotaGb} GB · {cache.Packages.Count} version(s)", cache.TotalBytes > cache.QuotaBytes * 0.9 ? "warning" : "neutral",
+                    $"{cache.Folder}. Last scan: {(cache.LastScan == null ? "never" : Ui.Relative(cache.LastScan))}.")
+                : new OverviewTile("\uE8B7", "Update cache", "Off", cache?.LastScan != null ? $"last scan {Ui.Relative(cache.LastScan)}" : "Settings → Update cache", "neutral", "Turn on in Settings to keep updates on the server for agents and roll-backs."),
+        };
     }
 
     TreeNodeVm BuildNode(PolicyNode n, TreeNodeVm? parent)
@@ -275,7 +328,7 @@ public partial class PoliciesPage : UserControl, IPage
         string detail, tip;
         if (n.IsPolicy)
         {
-            detail = string.Join(" · ", new[] { $"{n.Items.Count} app(s)", inherits ? "+ inherited" : "", pcs }.Where(s => s.Length > 0));
+            detail = string.Join(" · ", new[] { n.Enabled ? "" : "DISABLED", $"{n.Items.Count} app(s)", inherits ? "+ inherited" : "", pcs }.Where(s => s.Length > 0));
             tip = inherits ? $"Policy · also inherits from \"{Path(PolicyTree.NearestPolicyAbove(_nodes, n))}\"" : "Policy";
         }
         else
@@ -285,7 +338,7 @@ public partial class PoliciesPage : UserControl, IPage
             var from = n.ParentId == null ? n.InheritFromPolicyId : PolicyTree.NearestPolicyAbove(_nodes, n);
             tip = inherits ? $"{(n.ParentId == null ? "Folder" : "Sub-folder")} · inherits software from \"{Path(from)}\"" : $"{(n.ParentId == null ? "Folder" : "Sub-folder")} · no inherited software";
         }
-        var vm = new TreeNodeVm { Kind = n.IsPolicy ? TreeKind.Policy : TreeKind.Folder, Id = n.Id, Name = n.Name, Detail = detail, Tip = tip, Inherits = inherits, Parent = parent };
+        var vm = new TreeNodeVm { Kind = n.IsPolicy ? TreeKind.Policy : TreeKind.Folder, Id = n.Id, Name = n.Name, Detail = detail, Tip = n.Enabled ? tip : tip + " · disabled", Inherits = inherits, Disabled = n.IsPolicy && !n.Enabled, Parent = parent };
         foreach (var child in ChildrenOf(n.Id)) vm.Children.Add(BuildNode(child, vm));
         AddComputers(vm, computers);
         return vm;
@@ -355,6 +408,8 @@ public partial class PoliciesPage : UserControl, IPage
                     Item("New sub-folder here", () => CreateNode(vm.Id, PolicyNodeKind.Folder));
                     menu.Items.Add(new Separator());
                     Item("Rename…", () => Rename(vm.Id));
+                    if (vm.Kind == TreeKind.Policy && Node(vm.Id) is { } pn)
+                        Item(pn.Enabled ? "Disable policy" : "Enable policy", () => SetEnabled(pn, !pn.Enabled));
                     Item("Move to top level", () => MoveNode(vm.Id, null), Node(vm.Id)?.ParentId != null);
                     menu.Items.Add(new Separator());
                     Item(vm.Kind == TreeKind.Policy ? "Delete policy" : "Delete folder", () => DeleteNode(vm.Id));
@@ -572,10 +627,12 @@ public partial class PoliciesPage : UserControl, IPage
         PolicyPanel.Visibility = Visibility.Visible;
         PolicyPathText.Text = $"{(string.IsNullOrEmpty(node.Code) ? "New" : node.Code)}   ·   {Path(node.Id)}";
         PolicyNameError.Visibility = Visibility.Collapsed;
+        PolicyEnabled.IsChecked = node.Enabled;
+        DisabledBanner.Visibility = node.Enabled ? Visibility.Collapsed : Visibility.Visible;
         var modes = new List<NodeLine>
         {
-            new("0", "Automatic — agents install updates as soon as they find them"),
-            new("1", "Manual — updates are installed only when you deploy them"),
+            new("0", "Automatic — agents install updates on the schedule below"),
+            new("1", "Manual — updates install only when you approve and deploy them"),
         };
         UpdateModeCombo.ItemsSource = modes;
         UpdateModeCombo.SelectedIndex = (int)node.UpdateMode;
@@ -593,13 +650,128 @@ public partial class PoliciesPage : UserControl, IPage
             return new PolicyItemRow(i, u == null ? "" : $"{u.Available} · {u.Computers.Count} PC(s)");
         }).ToList();
         OwnItems.ItemsSource = _ownRows;
-        var deployable = updates.Count(u => !(node.Items.FirstOrDefault(i => i.Key == u.Item.Key)?.HoldUpdates ?? u.Hold));
-        PolicyDeployButton.Content = deployable > 0 ? $"Deploy updates ({deployable})" : "No updates";
+        var deployable = updates.Count(u => !HeldNow(u) && !ExcludedNow(u));
+        PolicyDeployButton.Content = deployable > 0 ? $"Deploy all ({deployable})" : "No updates";
         PolicyDeployButton.IsEnabled = deployable > 0;
+        RenderPolicyUpdates(node, updates);
         RenderInherited(node);
         var here = ComputersAt(node.Id);
         PolicyComputers.ItemsSource = here;
         PolicyComputersHeader.Text = $"Computers here ({here.Count})";
+    }
+
+    /// <summary>Updates found by agents (and by the server's scan) for the software in this policy, with their status.</summary>
+    void RenderPolicyUpdates(PolicyNode node, List<PolicyUpdate> updates)
+    {
+        var snap = ServerContext.Snapshot;
+        var cache = snap?.Cache;
+        var receiving = _clients.Where(c => c.Record.Status == ClientStatus.Approved && PolicyTree.EffectiveItems(_nodes, c.Record.PolicyNodeId).Any(e => e.FromNodeId == node.Id)).ToList();
+        var rows = new List<PolicyUpdateRow>();
+        foreach (var item in node.Items)
+        {
+            var u = updates.FirstOrDefault(x => x.Item.Key == item.Key);
+            var latest = cache?.Latest.FirstOrDefault(l => l.Key == item.Key)?.Latest;
+            var installed = receiving.Select(c => c.Record.Inventory.FirstOrDefault(p => Core.Packages.PackageInfo.MakeKey(p.Source, p.Id) == item.Key)?.Version)
+                .Where(v => !string.IsNullOrWhiteSpace(v)).Select(v => v!).Distinct().ToList();
+            var available = u?.Available ?? latest;
+            if (available == null) continue;
+            if (u == null && (installed.Count == 0 || installed.All(v => !Core.Util.SemVer.IsNewer(available, v)))) continue;
+            if (u != null && latest != null && Core.Util.SemVer.IsNewer(latest, available)) available = latest;
+            var cached = cache == null || !cache.Settings.Enabled ? "Off"
+                : cache.Packages.Any(p => p.Key == item.Key && p.Version == available) ? "Yes" : "No";
+            var status = item.HoldUpdates ? "On hold"
+                : item.ExcludedVersions.Contains(available, StringComparer.OrdinalIgnoreCase) ? "Version excluded"
+                : !string.IsNullOrWhiteSpace(item.Version) ? $"Pinned to {item.Version}"
+                : !node.Enabled ? "Policy disabled"
+                : item.AutoApproveUpdates ? "Auto-approved"
+                : node.UpdateMode == PolicyUpdateMode.Manual ? "Waiting for approval"
+                : $"Automatic ({(node.Schedule ?? new UpdateSchedule()).Describe()})";
+            rows.Add(new PolicyUpdateRow
+            {
+                Item = item, U = u, Installed = installed.Count == 0 ? "—" : string.Join(", ", installed.Take(3)) + (installed.Count > 3 ? "…" : ""),
+                Available = available, CachedText = cached,
+                ComputersText = u == null ? "not reported yet" : u.Computers.Count == 1 ? u.Computers[0].Hostname : $"{u.Computers.Count} computers",
+                Status = status,
+            });
+        }
+        PolicyUpdatesGrid.ItemsSource = rows;
+        PolicyUpdatesHeader.Text = $"Updates for software in this policy ({rows.Count})";
+        PolicyUpdatesEmpty.Text = rows.Count > 0 ? "" : node.Items.Count == 0 ? "Add software to see its updates here." : "Everything in this policy is up to date.";
+        PolicyUpdatesEmpty.Visibility = rows.Count > 0 ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    async void ApprovePolicyUpdates_Click(object sender, RoutedEventArgs e)
+    {
+        var rows = PolicyUpdatesGrid.SelectedItems.OfType<PolicyUpdateRow>().ToList();
+        if (rows.Count == 0) { Ui.Info("Nothing selected", "Select the updates to approve (Ctrl/Shift for several)."); return; }
+        var blocked = rows.Where(r => r.Item.HoldUpdates || r.Excluded).Select(r => r.Software).ToList();
+        if (blocked.Count > 0) { Ui.Info("Can't approve", $"Untick Hold or allow the excluded version first: {string.Join(", ", blocked)}."); return; }
+        var notReported = rows.Where(r => r.U == null).Select(r => r.Software).ToList();
+        if (notReported.Count > 0 && rows.All(r => r.U == null))
+        {
+            Ui.Info("Not reported by agents yet", $"No computer in this policy has reported this update yet ({string.Join(", ", notReported)}). Agents report updates with their inventory; approve it once they do.");
+            return;
+        }
+        await DeployAsync(rows.Where(r => r.U != null).Select(r => r.U!).ToList());
+    }
+
+    void ExcludeVersions_Click(object sender, RoutedEventArgs e)
+    {
+        var rows = PolicyUpdatesGrid.SelectedItems.OfType<PolicyUpdateRow>().ToList();
+        if (rows.Count == 0) { Ui.Info("Nothing selected", "Select the update versions to exclude."); return; }
+        foreach (var r in rows.Where(r => !r.Excluded)) r.Item.ExcludedVersions.Add(r.Available);
+        MarkChanged();
+        if (SelectedNode is { IsPolicy: true } n) { _loadingEditor = true; try { ShowPolicy(n); } finally { _loadingEditor = false; } }
+    }
+
+    void AllowExcluded_Click(object sender, RoutedEventArgs e)
+    {
+        var items = PolicyUpdatesGrid.SelectedItems.OfType<PolicyUpdateRow>().Select(r => r.Item)
+            .Concat(OwnItems.SelectedItems.OfType<PolicyItemRow>().Select(r => r.Item)).Where(i => i.ExcludedVersions.Count > 0).Distinct().ToList();
+        if (items.Count == 0) { Ui.Info("Nothing to allow", "Select an app (in either list) that has excluded versions."); return; }
+        foreach (var i in items) i.ExcludedVersions.Clear();
+        MarkChanged();
+        if (SelectedNode is { IsPolicy: true } n) { _loadingEditor = true; try { ShowPolicy(n); } finally { _loadingEditor = false; } }
+    }
+
+    void PolicyEnabled_Click(object sender, RoutedEventArgs e)
+    {
+        if (SelectedNode is not { IsPolicy: true } node) return;
+        SetEnabled(node, PolicyEnabled.IsChecked == true);
+    }
+
+    void SetEnabled(PolicyNode node, bool enabled)
+    {
+        if (node.Enabled == enabled) return;
+        node.Enabled = enabled;
+        MarkChanged();
+        BuildTree();
+    }
+
+    async void Rollback_Click(object sender, RoutedEventArgs e)
+    {
+        if (SelectedNode is not { IsPolicy: true } node) return;
+        if (OwnItems.SelectedItems.OfType<PolicyItemRow>().ToList() is not { Count: 1 } sel) { Ui.Info("Select one app", "Select the app to roll back in “Software in this policy”."); return; }
+        var item = sel[0].Item;
+        if (_changes > 0) { Ui.Info("Apply changes first", "Apply (or discard) your unsaved policy changes before rolling back."); return; }
+        var cache = ServerContext.Snapshot?.Cache;
+        var cachedVersions = cache?.Packages.Where(p => p.Key == item.Key).OrderByDescending(p => p.Version, Comparer<string>.Create((a, b) => Core.Util.SemVer.Compare(a, b))).Select(p => p.Version).ToList() ?? new();
+        var installed = _clients.Select(c => c.Record.Inventory.FirstOrDefault(p => Core.Packages.PackageInfo.MakeKey(p.Source, p.Id) == item.Key)?.Version).Where(v => v != null).Distinct().ToList();
+        var form = new FormDialog(Window.GetWindow(this), $"Roll back {item.DisplayName}",
+            $"Every computer that gets {item.DisplayName} from “{node.Name}” reinstalls the version you choose, and the policy is pinned to it so it isn't updated again until you clear the pinned version.\n\nInstalled now: {(installed.Count == 0 ? "unknown" : string.Join(", ", installed))}.", "Roll back");
+        if (cachedVersions.Count > 0)
+            form.Choice("cached", "Versions in the server's update cache", cachedVersions.Select(v => ($"{v}  (cached on the server)", v)).Prepend(("Another version (type it below)", "")), cachedVersions.Count > 1 ? cachedVersions[1] : cachedVersions[0]);
+        else
+            form.Note(cache?.Settings.Enabled == true ? "The update cache has no versions of this app yet. Type a version; the server downloads it into the cache first if it can." : "The update cache is off (Settings → Update cache). Agents download the version you type from the internet.");
+        form.Text("version", "Version", "", "e.g. 1.2.3 — leave empty to use the cached version selected above.");
+        form.Validate(f => (cachedVersions.Count > 0 ? f.V<string>("cached") : "") is { Length: > 0 } || f.S("version").Length > 0 ? null : "Choose a cached version or type one.");
+        if (!form.ShowForm()) return;
+        var version = form.S("version").Length > 0 ? form.S("version") : form.V<string>("cached")!;
+        var result = await ServerContext.GetAsync(c => c.RollbackAsync(node.Id, new RollbackRequest { Key = item.Key, Version = version }));
+        if (result == null) return;
+        await ServerContext.RefreshAsync();
+        LoadFromServer();
+        ShowApplied($"✓ Rolling back to {version} on {result.Computers} computer(s){(result.FromCache ? " from the update cache" : "")}");
     }
 
     void RenderInherited(PolicyNode node)
@@ -786,18 +958,32 @@ public partial class PoliciesPage : UserControl, IPage
 
     static readonly DayOfWeek[] WeekOrder = { DayOfWeek.Monday, DayOfWeek.Tuesday, DayOfWeek.Wednesday, DayOfWeek.Thursday, DayOfWeek.Friday, DayOfWeek.Saturday, DayOfWeek.Sunday };
 
+    static List<NodeLine> MinuteOptions(params int[] minutes) =>
+        minutes.Select(m => new NodeLine(m.ToString(), m < 60 ? $"{m} min" : m % 60 == 0 ? $"{m / 60} hour{(m >= 120 ? "s" : "")}" : $"{m / 60} h {m % 60} min")).ToList();
+
+    static void SelectMinutes(ComboBox combo, List<NodeLine> options, int minutes) =>
+        combo.SelectedItem = options.FirstOrDefault(o => o.Id == minutes.ToString())
+                             ?? options.OrderBy(o => Math.Abs(int.Parse(o.Id!) - minutes)).First();
+
+    static int MinutesOf(ComboBox combo, int fallback) => combo.SelectedItem is NodeLine { Id: { } id } && int.TryParse(id, out var m) ? m : fallback;
+
     void ShowSchedule(PolicyNode node)
     {
         node.Schedule ??= new UpdateSchedule();
         var sc = node.Schedule;
+        var automatic = node.UpdateMode == PolicyUpdateMode.Automatic;
+
         TimingCombo.ItemsSource = new List<NodeLine>
         {
             new("0", "As soon as an update is found"),
-            new("1", "Only during a maintenance window"),
+            new("1", "During a maintenance window (days and hours)"),
+            new("2", "On set days at a set time"),
         };
         TimingCombo.SelectedIndex = (int)sc.Timing;
-        TimingPanel.Visibility = node.UpdateMode == PolicyUpdateMode.Automatic ? Visibility.Visible : Visibility.Collapsed;
-        WindowPanel.Visibility = sc.Timing == UpdateTiming.MaintenanceWindow ? Visibility.Visible : Visibility.Collapsed;
+        TimingPanel.Visibility = automatic ? Visibility.Visible : Visibility.Collapsed;
+        WindowPanel.Visibility = sc.Timing == UpdateTiming.Immediately ? Visibility.Collapsed : Visibility.Visible;
+        FromToRow.Visibility = sc.Timing == UpdateTiming.MaintenanceWindow ? Visibility.Visible : Visibility.Collapsed;
+        AtRow.Visibility = sc.Timing == UpdateTiming.Scheduled ? Visibility.Visible : Visibility.Collapsed;
 
         if (DayChecks.Children.Count == 0)
             foreach (var d in WeekOrder)
@@ -813,7 +999,33 @@ public partial class PoliciesPage : UserControl, IPage
         EndHourCombo.ItemsSource = hours;
         StartHourCombo.SelectedIndex = Math.Clamp(sc.StartHour, 0, 23);
         EndHourCombo.SelectedIndex = Math.Clamp(sc.EndHour, 0, 23);
+        AtHourCombo.ItemsSource = Enumerable.Range(0, 24).Select(h => h.ToString("00")).ToList();
+        AtHourCombo.SelectedIndex = Math.Clamp(sc.StartHour, 0, 23);
+        var minutes = new[] { 0, 15, 30, 45 };
+        AtMinuteCombo.ItemsSource = minutes.Select(m => m.ToString("00")).ToList();
+        AtMinuteCombo.SelectedIndex = Array.IndexOf(minutes, minutes.OrderBy(m => Math.Abs(m - sc.StartMinute)).First());
 
+        // Open apps
+        CloseAppsCombo.ItemsSource = new List<NodeLine>
+        {
+            new("0", "Ask the user to close the app and update"),
+            new("1", "Close the app automatically and update"),
+            new("2", "Don't close open apps (update when closed)"),
+        };
+        CloseAppsCombo.SelectedIndex = (int)sc.CloseApps;
+        PromptPanel.Visibility = sc.CloseApps == CloseAppsBehaviour.Prompt ? Visibility.Visible : Visibility.Collapsed;
+        PromptCountCombo.ItemsSource = Enumerable.Range(1, 10).ToList();
+        PromptCountCombo.SelectedItem = Math.Clamp(sc.PromptCount, 1, 10);
+        var intervals = MinuteOptions(15, 30, 60, 120, 240, 480, 1440);
+        PromptIntervalCombo.ItemsSource = intervals;
+        SelectMinutes(PromptIntervalCombo, intervals, sc.PromptIntervalMinutes);
+        ForceAfterCheck.IsChecked = sc.ForceAfterPrompts;
+        var finals = MinuteOptions(1, 2, 5, 10, 15, 30, 60);
+        FinalPromptCombo.ItemsSource = finals;
+        SelectMinutes(FinalPromptCombo, finals, sc.FinalPromptMinutes);
+        FinalPromptCombo.IsEnabled = sc.ForceAfterPrompts;
+
+        // Restart
         RebootCombo.ItemsSource = new List<NodeLine>
         {
             new("0", "Never restart automatically"),
@@ -821,19 +1033,65 @@ public partial class PoliciesPage : UserControl, IPage
             new("2", "Always restart after updates are installed"),
         };
         RebootCombo.SelectedIndex = (int)sc.Reboot;
-        var delays = new[] { 1, 5, 10, 15, 30, 60, 120 }.Select(m => new NodeLine(m.ToString(), m < 60 ? $"{m} min" : $"{m / 60} hour{(m >= 120 ? "s" : "")}")).ToList();
+        RestartPanel.Visibility = sc.Reboot == RebootBehaviour.Never ? Visibility.Collapsed : Visibility.Visible;
+        RestartTimingCombo.ItemsSource = new List<NodeLine>
+        {
+            new("0", "Automatically, after a warning"),
+            new("1", "Automatically, at a set time (e.g. overnight)"),
+            new("2", "Ask the user (they can postpone)"),
+        };
+        RestartTimingCombo.SelectedIndex = (int)sc.RestartTiming;
+        RestartWarnRow.Visibility = sc.RestartTiming is RestartTiming.AfterWarning or RestartTiming.AskUser ? Visibility.Visible : Visibility.Collapsed;
+        RebootDelayLabel.Text = sc.RestartTiming == RestartTiming.AskUser ? "Final warning" : "Warn users";
+        RestartAtRow.Visibility = sc.RestartTiming == RestartTiming.AtTime ? Visibility.Visible : Visibility.Collapsed;
+        RestartAskRow.Visibility = sc.RestartTiming == RestartTiming.AskUser ? Visibility.Visible : Visibility.Collapsed;
+        var delays = MinuteOptions(1, 5, 10, 15, 30, 60, 120);
         RebootDelayCombo.ItemsSource = delays;
-        RebootDelayCombo.SelectedItem = delays.FirstOrDefault(d => d.Id == sc.RebootDelayMinutes.ToString()) ?? delays[3];
-        RebootDelayCombo.Visibility = RebootDelayLabel.Visibility = sc.Reboot == RebootBehaviour.Never ? Visibility.Collapsed : Visibility.Visible;
+        SelectMinutes(RebootDelayCombo, delays, sc.RebootDelayMinutes);
+        RestartAtCombo.ItemsSource = hours;
+        RestartAtCombo.SelectedIndex = Math.Clamp(sc.RestartAtHour, 0, 23);
+        PostponeCountCombo.ItemsSource = Enumerable.Range(0, 11).ToList();
+        PostponeCountCombo.SelectedItem = Math.Clamp(sc.RestartMaxPostpones, 0, 10);
+        var postpones = MinuteOptions(15, 30, 60, 120, 240);
+        PostponeIntervalCombo.ItemsSource = postpones;
+        SelectMinutes(PostponeIntervalCombo, postpones, sc.RestartPostponeMinutes);
 
-        ScheduleSummary.Text = node.UpdateMode == PolicyUpdateMode.Manual
-            ? $"Updates install when you deploy them.{(sc.Reboot != RebootBehaviour.Never ? " " + RebootText(sc) : "")}"
-            : $"Updates install {sc.Describe()}." + (sc.Timing == UpdateTiming.MaintenanceWindow && sc.Days.Count == 0 ? " Pick at least one day." : "");
+        ScheduleSummary.Text = ScheduleText(node);
     }
 
-    static string RebootText(UpdateSchedule sc) => sc.Reboot == RebootBehaviour.Always
-        ? $"Computers restart after updates, with a {sc.RebootDelayMinutes}-minute warning."
-        : $"Computers restart (with a {sc.RebootDelayMinutes}-minute warning) only if an update needs it.";
+    static string ScheduleText(PolicyNode node)
+    {
+        var sc = node.Schedule ?? new UpdateSchedule();
+        var lines = new List<string>();
+        lines.Add(node.UpdateMode == PolicyUpdateMode.Manual
+            ? "Updates install when you approve and deploy them (apps set to auto-approve update on their own)."
+            : sc.Timing switch
+            {
+                UpdateTiming.MaintenanceWindow => $"Updates install {sc.DaysText().ToLowerInvariant()} between {sc.StartHour:00}:00 and {sc.EndHour:00}:00." + (sc.Days.Count == 0 ? " Pick at least one day." : ""),
+                UpdateTiming.Scheduled => $"Updates install {sc.DaysText().ToLowerInvariant()} at {sc.StartHour:00}:{sc.StartMinute:00} (or later that day if the computer was off)." + (sc.Days.Count == 0 ? " Pick at least one day." : ""),
+                _ => "Updates install as soon as agents find them.",
+            });
+        lines.Add(sc.CloseApps switch
+        {
+            CloseAppsBehaviour.CloseAutomatically => "Open apps are closed automatically to update.",
+            CloseAppsBehaviour.DoNotClose => "Open apps are never closed; they update once the user closes them.",
+            _ => $"If an app is open, the user is asked {sc.PromptCount} time(s), every {MinutesText(sc.PromptIntervalMinutes)}."
+                 + (sc.ForceAfterPrompts ? $" Then a final prompt is shown for {MinutesText(sc.FinalPromptMinutes)} before the app is closed and updated." : " It isn't forced closed."),
+        });
+        if (sc.Reboot != RebootBehaviour.Never)
+            lines.Add((sc.Reboot == RebootBehaviour.Always ? "After updates the computer restarts " : "If an update needs it, the computer restarts ") + sc.RestartTiming switch
+            {
+                RestartTiming.AtTime => $"at {sc.RestartAtHour:00}:00.",
+                RestartTiming.AskUser => $"when the user agrees (they can postpone {sc.RestartMaxPostpones} time(s) by {MinutesText(sc.RestartPostponeMinutes)}), then after a {MinutesText(sc.RebootDelayMinutes)} warning.",
+                _ => $"after a {MinutesText(sc.RebootDelayMinutes)} warning.",
+            });
+        else lines.Add("Computers are never restarted automatically.");
+        return string.Join("\n", lines);
+    }
+
+    static string MinutesText(int m) => m < 60 ? $"{m} min" : m % 60 == 0 ? $"{m / 60} hour{(m >= 120 ? "s" : "")}" : $"{m / 60} h {m % 60} min";
+
+    void ScheduleCheck_Click(object sender, RoutedEventArgs e) => Schedule_Changed(sender, null!);
 
     void Schedule_Changed(object sender, SelectionChangedEventArgs e)
     {
@@ -841,10 +1099,28 @@ public partial class PoliciesPage : UserControl, IPage
         var sc = node.Schedule ??= new UpdateSchedule();
         if (TimingCombo.SelectedIndex >= 0) sc.Timing = (UpdateTiming)TimingCombo.SelectedIndex;
         sc.Days = DayChecks.Children.OfType<CheckBox>().Where(c => c.IsChecked == true).Select(c => (DayOfWeek)c.Tag).ToList();
-        if (StartHourCombo.SelectedIndex >= 0) sc.StartHour = StartHourCombo.SelectedIndex;
-        if (EndHourCombo.SelectedIndex >= 0) sc.EndHour = EndHourCombo.SelectedIndex;
+        if (sc.Timing == UpdateTiming.Scheduled)
+        {
+            if (AtHourCombo.SelectedIndex >= 0) sc.StartHour = AtHourCombo.SelectedIndex;
+            if (AtMinuteCombo.SelectedIndex >= 0) sc.StartMinute = AtMinuteCombo.SelectedIndex * 15;
+        }
+        else
+        {
+            if (StartHourCombo.SelectedIndex >= 0) sc.StartHour = StartHourCombo.SelectedIndex;
+            if (EndHourCombo.SelectedIndex >= 0) sc.EndHour = EndHourCombo.SelectedIndex;
+            sc.StartMinute = 0;
+        }
+        if (CloseAppsCombo.SelectedIndex >= 0) sc.CloseApps = (CloseAppsBehaviour)CloseAppsCombo.SelectedIndex;
+        if (PromptCountCombo.SelectedItem is int pc) sc.PromptCount = pc;
+        sc.PromptIntervalMinutes = MinutesOf(PromptIntervalCombo, sc.PromptIntervalMinutes);
+        sc.ForceAfterPrompts = ForceAfterCheck.IsChecked == true;
+        sc.FinalPromptMinutes = MinutesOf(FinalPromptCombo, sc.FinalPromptMinutes);
         if (RebootCombo.SelectedIndex >= 0) sc.Reboot = (RebootBehaviour)RebootCombo.SelectedIndex;
-        if (RebootDelayCombo.SelectedItem is NodeLine { Id: { } m } && int.TryParse(m, out var minutes)) sc.RebootDelayMinutes = minutes;
+        if (RestartTimingCombo.SelectedIndex >= 0) sc.RestartTiming = (RestartTiming)RestartTimingCombo.SelectedIndex;
+        sc.RebootDelayMinutes = MinutesOf(RebootDelayCombo, sc.RebootDelayMinutes);
+        if (RestartAtCombo.SelectedIndex >= 0) sc.RestartAtHour = RestartAtCombo.SelectedIndex;
+        if (PostponeCountCombo.SelectedItem is int mp) sc.RestartMaxPostpones = mp;
+        sc.RestartPostponeMinutes = MinutesOf(PostponeIntervalCombo, sc.RestartPostponeMinutes);
         MarkChanged();
         _loadingEditor = true;
         try { ShowSchedule(node); } finally { _loadingEditor = false; }
@@ -1002,10 +1278,11 @@ public partial class PoliciesPage : UserControl, IPage
 
     /// <summary>Hold state as currently edited (staged), falling back to what the server has.</summary>
     bool HeldNow(PolicyUpdate u) => Node(u.PolicyId)?.Items.FirstOrDefault(i => i.Key == u.Item.Key)?.HoldUpdates ?? u.Hold;
+    bool ExcludedNow(PolicyUpdate u) => Node(u.PolicyId)?.Items.FirstOrDefault(i => i.Key == u.Item.Key)?.ExcludedVersions.Contains(u.Available, StringComparer.OrdinalIgnoreCase) ?? u.Excluded;
 
     void RenderUpdatesButton()
     {
-        var n = CurrentUpdates().Count(u => !HeldNow(u));
+        var n = CurrentUpdates().Count(u => !HeldNow(u) && !ExcludedNow(u));
         UpdatesButton.Content = n > 0 ? $"\u2B06  Updates ({n})" : "Updates";
         UpdatesButton.SetResourceReference(StyleProperty, n > 0 ? "PrimaryButton" : typeof(Button));
     }
@@ -1035,7 +1312,7 @@ public partial class PoliciesPage : UserControl, IPage
     {
         var filter = (UpdatesFilter.SelectedItem as NodeLine)?.Id;
         var rows = CurrentUpdates().Where(u => filter == null || u.PolicyId == filter)
-            .Select(u => new UpdateRow { U = u, HeldNow = HeldNow(u) }).ToList();
+            .Select(u => new UpdateRow { U = u, HeldNow = HeldNow(u), ExcludedNow = ExcludedNow(u) }).ToList();
         UpdatesGrid.ItemsSource = rows;
         UpdatesEmpty.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         var deployable = rows.Count(r => r.CanDeploy);
@@ -1083,7 +1360,7 @@ public partial class PoliciesPage : UserControl, IPage
     async void DeployPolicyUpdates_Click(object sender, RoutedEventArgs e)
     {
         if (SelectedNode is not { IsPolicy: true } node) return;
-        await DeployAsync(UpdatesFor(node.Id).Where(u => !HeldNow(u)).ToList());
+        await DeployAsync(UpdatesFor(node.Id).Where(u => !HeldNow(u) && !ExcludedNow(u)).ToList());
     }
 
     async Task DeployAsync(List<PolicyUpdate> updates)

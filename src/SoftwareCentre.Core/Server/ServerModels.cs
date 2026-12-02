@@ -115,6 +115,8 @@ public sealed class PolicyNode
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     /// <summary>Short unique identifier shown to administrators (e.g. POL-7K3M9Q, FLD-2H8D4X).</summary>
     public string Code { get; set; } = "";
+    /// <summary>Disabled policies keep their settings but deploy nothing (no installs, no updates) until enabled again.</summary>
+    public bool Enabled { get; set; } = true;
     public PolicyUpdateMode UpdateMode { get; set; } = PolicyUpdateMode.Automatic;
     /// <summary>When automatic updates run (immediately or in a maintenance window) and the restart behaviour.</summary>
     public UpdateSchedule Schedule { get; set; } = new();
@@ -161,7 +163,7 @@ public static class PolicyTree
         if (n == null) return;
         if (n.IsPolicy)
         {
-            into.AddRange(n.Items.Select(i => new Effective(i, n.Id)));
+            if (n.Enabled) into.AddRange(n.Items.Select(i => new Effective(i, n.Id)));
             if (n.InheritParent && n.ParentId != null) Collect(nodes, NearestPolicyAbove(nodes, n), into, depth + 1, seen);
             return;
         }
@@ -245,7 +247,7 @@ public static class PolicyTree
         var approved = clients.Where(c => c.Status == ClientStatus.Approved && c.PolicyNodeId != null).ToList();
         var effectiveByPlacement = approved.Select(c => c.PolicyNodeId!).Distinct()
             .ToDictionary(id => id, id => EffectiveItems(nodes, id));
-        foreach (var policy in nodes.Where(n => n.IsPolicy))
+        foreach (var policy in nodes.Where(n => n.IsPolicy && n.Enabled))
         {
             foreach (var item in policy.Items)
             {
@@ -256,10 +258,13 @@ public static class PolicyTree
                     var inv = c.Inventory.FirstOrDefault(p => PackageInfo.MakeKey(p.Source, p.Id) == item.Key);
                     if (inv == null || string.IsNullOrWhiteSpace(inv.Available) || inv.Available == inv.Version) continue;
                     if (!string.IsNullOrWhiteSpace(inv.Version) && !SemVer.IsNewer(inv.Available, inv.Version)) continue;
+                    if (!string.IsNullOrWhiteSpace(item.Version)) continue;     // pinned (e.g. after a rollback)
                     u.Computers.Add(new PolicyUpdateComputer { ClientId = c.Id, Hostname = c.Hostname, Installed = inv.Version, Available = inv.Available! });
                 }
                 if (u.Computers.Count == 0) continue;
                 u.Available = u.Computers.Select(x => x.Available).OrderByDescending(v => v, Comparer<string>.Create((a, b) => SemVer.Compare(a, b))).First();
+                u.Excluded = item.ExcludedVersions.Contains(u.Available, StringComparer.OrdinalIgnoreCase);
+                u.AutoApproved = item.AutoApproveUpdates;
                 list.Add(u);
             }
         }
@@ -298,6 +303,10 @@ public sealed class PolicyUpdate
     public bool Hold { get; set; }
     public PolicyUpdateMode Mode { get; set; }
     public string ScheduleText { get; set; } = "";
+    /// <summary>The available version is on the policy's excluded list.</summary>
+    public bool Excluded { get; set; }
+    /// <summary>The app's updates are approved automatically.</summary>
+    public bool AutoApproved { get; set; }
     public string Available { get; set; } = "";
     public List<PolicyUpdateComputer> Computers { get; set; } = new();
 }
@@ -364,6 +373,7 @@ public sealed class ServerState
     /// <summary>2 = policy tree with root folders, policies and sub-folders.</summary>
     public int SchemaVersion { get; set; }
     public Repository.RepositorySettings Repository { get; set; } = new();
+    public Repository.UpdateCacheSettings UpdateCache { get; set; } = new();
 }
 
 public sealed class ServerConfig
@@ -412,6 +422,22 @@ public sealed class AdminSnapshot
     public AgentPolicy Policy { get; set; } = new();
     public bool HasNvdApiKey { get; set; }
     public string JoinKey { get; set; } = "";
+    public Repository.UpdateCacheStatus? Cache { get; set; }
+    /// <summary>Size of the local winget repository folder (0 when not used).</summary>
+    public long RepositoryBytes { get; set; }
+    public bool RepositoryEnabled { get; set; }
+}
+
+public sealed class RollbackRequest
+{
+    public string Key { get; set; } = "";
+    public string Version { get; set; } = "";
+}
+
+public sealed class RollbackResult
+{
+    public int Computers { get; set; }
+    public bool FromCache { get; set; }
 }
 
 public sealed class ClientView

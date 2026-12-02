@@ -119,10 +119,12 @@ public sealed class ChocolateyProvider : IPackageProvider
         if (!IsAvailable) return new OperationResult(false, -1, "Chocolatey is not installed on this system.");
         var id = ProcessRunner.Quote(job.Id);
         var version = string.IsNullOrWhiteSpace(job.Version) ? "" : $" --version={ProcessRunner.Quote(job.Version)}";
+        if (job.AllowDowngrade) version += " --allow-downgrade";
+        var source = job.SourceOverride != null ? $" --source={ProcessRunner.Quote(job.SourceOverride)}" : SourceArg;
         string args = job.Action switch
         {
-            PackageAction.Install => $"install {id} -y --no-progress{version}{SourceArg}",
-            PackageAction.Upgrade => $"upgrade {id} -y --no-progress{version}{SourceArg}",
+            PackageAction.Install => $"{(job.AllowDowngrade ? "upgrade" : "install")} {id} -y --no-progress{version}{source}",
+            PackageAction.Upgrade => $"upgrade {id} -y --no-progress{version}{source}",
             PackageAction.Uninstall => $"uninstall {id} -y --no-progress",
             _ => throw new ArgumentOutOfRangeException(),
         };
