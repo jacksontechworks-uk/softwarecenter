@@ -48,6 +48,7 @@ public sealed class AgentConfig
                 cfg.Thumbprint = ServerCertificate.Normalise(thumb);
                 cfg.AgentId = null;
                 cfg.Token = null;
+                cfg.KnownEndpoints.Clear();      // addresses of the previous server
             }
             if (!string.IsNullOrWhiteSpace(enrol)) cfg.EnrolmentToken = enrol;
         }

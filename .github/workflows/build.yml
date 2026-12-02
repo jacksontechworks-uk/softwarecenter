@@ -64,7 +64,6 @@ jobs:
           New-Item -ItemType Directory -Force out/package | Out-Null
           Copy-Item out/app/SoftwareCentre.exe out/package/
           Copy-Item out/SoftwareCentre-Agent.msi out/package/
-          Copy-Item branding.sample.json out/package/
           Copy-Item README.md out/package/
           Compress-Archive -Path out/package/* -DestinationPath "out/SoftwareCentre-$v-win-x64.zip" -Force
           $files = @(Get-Item "out/SoftwareCentre-$v-win-x64.zip", out/package/SoftwareCentre.exe, out/package/SoftwareCentre-Agent.msi)

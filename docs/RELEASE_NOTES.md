@@ -1,3 +1,27 @@
+## Software Centre 1.0.5
+
+### Patching automation
+- **Automatic updates can use a maintenance window**: pick days of the week and a time range (computer's local time, can run past midnight). Outside the window, agents hold updates for that policy's apps and install them in the next window.
+- **Restart options per policy**: never, only if an update needs it, or always after updates, with a warning to signed-in users (1 minute to 2 hours). Applies to automatic and deployed updates, and is recorded in each computer's history.
+- The Updates list shows each policy's schedule.
+
+### Logo and icon
+- **Branding is now just the logo and the app icon.** The product name, version and colours are fixed so the app keeps its identity.
+- Choose any image (PNG, JPG, ICO…), with a live preview of the sidebar, title bar, taskbar and tray. Six **sample icons** let you try it out.
+- The icon is used for window title bars, the taskbar, Alt+Tab and the tray icon. Open windows and tray icons update within seconds.
+- **Agents mirror the server's logo and icon** at check-in (SHA-256 checked), including resets. Branding is stored in ProgramData, so updates never undo it, and unreadable images fall back to the built-in ones.
+
+### Server
+- **Web page**: browsing to `https://SERVER:PORT` now shows a Software Centre page confirming the server is reachable, with the logo, icons, server name, port and fingerprint.
+- **Network settings**: choose the network interface (or all) and the port under Settings → This computer's role. The firewall is updated and the service restarts. The old port stays open for 14 days.
+- **Copy connection details**: the address, fingerprint and join key, ready to paste on an agent.
+
+### Agents
+- **Server details** in the agent window: the server, address, fingerprint, connection state and policy ID.
+- **Change server…**: points the agent at another server (or the same one after a move or re-install), verified by the join key and, optionally, the fingerprint before anything changes. It fills itself in from copied connection details.
+- **Agents follow server moves**: after a port or interface change they switch to the new address, but only after confirming it is the same server (same certificate). If the identity can't be verified, the agent stays disconnected and says so.
+- **Policies follow computers between servers**: agents remember their policy ID. A new server places them back in that policy, or, with *Wait for policies when a computer joins from another server* (on by default), holds them unchanged until the policies are imported, then places them automatically.
+
 ## Software Centre 1.0.4
 
 ### Policy updates and patching

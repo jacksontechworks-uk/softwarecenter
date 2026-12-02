@@ -31,7 +31,7 @@ Get the latest release from **[Releases](https://github.com/jacksontechworks-uk/
 |---|---|
 | `SoftwareCentre.exe` | The application. UI, server, agent, tray and services are all in this one exe. |
 | `SoftwareCentre-Agent.msi` | Agent only, for single-machine or third-party installs (`SERVERURL`, `THUMBPRINT`, `JOINKEY`, optional `REPLACEID`). |
-| `SoftwareCentre-x.y.z-win-x64.zip` | Both of the above plus `branding.sample.json` and this README. |
+| `SoftwareCentre-x.y.z-win-x64.zip` | Both of the above plus this README. |
 
 Requires Windows 10 1809+, Windows 11, or Windows Server 2019+ (x64).
 
@@ -118,8 +118,9 @@ Policies handle installs **and** updates for their software.
 
 - **Detecting updates**: agents report the versions they have and the updates available. The **Updates** button on the Policies page (and the Dashboard) lists every update found for policy software, per policy, with the computers affected.
 - **Update mode (per policy)**:
-  - *Automatic*: agents install updates as soon as they find them.
+  - *Automatic*: agents install updates themselves, either **as soon as they find them** or **only during a maintenance window** (days of the week and a time range, in the computer's local time; the window can run past midnight, e.g. 22:00–04:00).
   - *Manual*: updates are installed only when you deploy them. Use this for production and keep a pilot or test policy on *Automatic*, or deploy to it first.
+- **Restart after updates (per policy)**: *never*, *only if an update needs it* (the installer reports a pending restart), or *always after updates*. Signed-in users get a warning first (1 minute to 2 hours), and the restart is recorded in the computer's history. This applies to automatic and deployed updates.
 - **Deploying**: deploy one update, everything for one policy (*Deploy updates* in the policy), or everything for all policies. Agents install it at their next check-in and the console shows the new version once their inventory refreshes.
 - **Hold updates**: tick *Hold updates* next to an app in a policy (or *Hold selected* in the Updates list) to stop it being updated, for example when a recent update has a bug. Held apps are skipped by automatic and deployed updates until you untick them.
 - **Removing software uninstalls it**: when you remove an app from a policy and apply, it is uninstalled from the computers that got it from that policy, unless they also get it from another policy or individually. This also lets you back out a bad update: remove the app, then add it back with a pinned version.
@@ -147,11 +148,24 @@ msiexec /i SoftwareCentre-Agent.msi SERVERURL=https://MGMT-SRV01:8531 THUMBPRINT
 
 The server's URL and fingerprint, and ready-to-copy commands, are on the server under **Settings → This computer's role** and on the **Dashboard**.
 
+## Server network settings and moving agents
+
+Under **Settings → This computer's role** on the server you can choose the **network interface** the server listens on (or all of them) and change the **port**. Saving updates the Windows Firewall rule and restarts the server service.
+
+- **The server's identity doesn't change.** It is the server's own certificate (with its private key) plus its join key. Changing the port or interface keeps both, so agents keep trusting it.
+- **Agents follow automatically.** At every check-in agents learn the server's current addresses. After a port change they switch to the new port, but only after checking that it presents the same certificate. The old port stays open for 14 days so agents that are offline can move over too.
+- **Nothing else can pretend to be the server.** Agents pin the certificate fingerprint, so a different machine (or a re-installed server with a new certificate) is refused and the agent stays disconnected with a clear message.
+- **Copy connection details** puts the address, fingerprint and join key on the clipboard.
+- **On an agent**, *Server details* (in the agent window) shows the server, address, fingerprint and connection state. *Change server…* points the agent at another server, or at the same one after it was moved or re-installed. It fills itself in from copied connection details and verifies the server before changing anything: the server must prove it has the join key for the certificate it presents, and the fingerprint must match if you entered one.
+- **Policies follow the computer.** Agents remember their policy ID (`POL-…`). When one joins a new or re-installed server that already has that policy, it goes straight back into it. If the policy hasn't been imported yet and *Wait for policies when a computer joins from another server* is on (Agents settings, on by default), the computer waits, unchanged, and is placed automatically when you import your policies.
+- **Agents' firewalls** need no change: agents only make outbound HTTPS connections to the server.
+- **Web page:** browsing to `https://SERVER:PORT` shows a short Software Centre page (logo, icons, server name, port and fingerprint), so you can check the server is reachable on that port from any machine. Browsers warn about the certificate because it's the server's own, not one from a public authority.
+
 ## Network & security notes
 
 | | |
 |---|---|
-| Server port | TCP **8531** (configurable). A firewall rule is added for domain/private profiles. |
+| Server port | TCP **8531** by default; port and interface can be changed in Settings. A firewall rule is added for domain/private profiles. |
 | Agent → server | HTTPS. Agents only trust the pinned certificate fingerprint. Each agent gets its own token, which the server stores as a SHA-256 hash. |
 | Console → server | Local HTTPS with an admin key in `%ProgramData%\SoftwareCentre\Server` (SYSTEM + Administrators only). |
 | UI ↔ agent | Local named pipe, accessible to authenticated local users and denied over the network. |
@@ -167,9 +181,15 @@ Data locations: `%ProgramData%\SoftwareCentre` (machine: server state, agent con
 
 Choose **Light** or **Dark** under *Settings → Preferences → Appearance*, or use the quick switch at the bottom of the sidebar card. The Windows title bar follows the theme.
 
-## Branding
+## Logo and icon
 
-Copy `branding.sample.json` to `branding.json` next to `SoftwareCentre.exe`, add a square `logo.png`, and edit the values. You can also use **Settings → Branding** (saved machine-wide). On a server, branding is pushed to clients at their next check-in.
+Branding is limited to the **logo** and the **app icon**, under **Settings → Logo and icon**. The name *Software Centre*, its version and its colours stay fixed, so the app keeps its identity.
+
+- Pick any image (PNG, JPG, ICO…). It is converted to a square PNG. The panel previews the sidebar, title bar, taskbar and tray.
+- **Try a sample**: six built-in sample icons to see where the icon and logo appear.
+- **Where it shows**: sidebar and agent window (logo); window title bars, taskbar, Alt+Tab and the icon by the clock (icon); the server's web page (both). The icon of the `.exe` file in File Explorer can't change.
+- **Agents** download the server's logo and icon at their next check-in. They check each image's SHA-256 against the value the server sent over the pinned connection. Reset on the server, and agents go back to the built-in images. Open windows and tray icons update within seconds.
+- **Survives updates**: the images live in `%ProgramData%\SoftwareCentre` (`logo.png`, `icon.png`), separate from the program, which app updates replace. If an image is missing or unreadable, the built-in one is used.
 
 ## Building
 
