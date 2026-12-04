@@ -220,3 +220,7 @@ src/SoftwareCentre.Core   winget/Chocolatey providers, audit log, server (Kestre
 src/SoftwareCentre        WPF UI, Windows service hosts, tray icon, elevated helpers
 installer/Agent.wxs       Agent MSI
 ```
+
+## Licence
+
+Software Centre is released under the [MIT License](LICENSE). You are free to use, copy, modify, fork and distribute it, for commercial or non-commercial purposes, as long as the copyright and licence notice are kept with it. It is provided as is, without warranty.
