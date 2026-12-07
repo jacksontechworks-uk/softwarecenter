@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using SoftwareCentre.Core.Linux;
 using SoftwareCentre.Core.Packages;
 using SoftwareCentre.Core.Protocol;
 using SoftwareCentre.Core.Util;
@@ -7,7 +8,7 @@ using SoftwareCentre.Core.Util;
 namespace SoftwareCentre.Core.Server;
 
 /// <summary>All server-side state and business rules. Thread-safe; persisted to ServerData\state.json.</summary>
-public sealed class ServerStore
+public sealed partial class ServerStore
 {
     readonly object _gate = new();
     readonly string _path;
@@ -352,6 +353,10 @@ public sealed class ServerStore
                 client.History.Insert(0, r);
                 AuditLog.Write(r.Success ? AuditLevel.Success : AuditLevel.Error, "Deployment",
                     $"{client.Hostname}: {r.Action} {r.Name} ({r.Source}) — {(r.Success ? "succeeded" : "failed")}. {r.Message}");
+                if (r.Name == "Restart" && r.Success)
+                    Notify?.Invoke(NotifyEvent.Restart, NotifySeverity.Info, $"{client.Hostname}: restart scheduled", r.Message, client.Hostname);
+                else if (!r.Success)
+                    Notify?.Invoke(NotifyEvent.UpdateFailed, NotifySeverity.Error, $"{client.Hostname}: {r.Action.ToString().ToLowerInvariant()} of {r.Name} failed", r.Message, client.Hostname);
             }
             if (client.History.Count > 300) client.History.RemoveRange(300, client.History.Count - 300);
             client.LastSeen = DateTimeOffset.Now;
@@ -462,6 +467,15 @@ public sealed class ServerStore
                 Policies = Clone(_state.Policies.OrderBy(p => p.Order).ThenBy(p => p.Name).ToList()),
                 Reviews = Clone(_state.Reviews.Take(500).ToList()),
                 HasNvdApiKey = !string.IsNullOrWhiteSpace(_state.NvdApiKey),
+                LinuxHosts = Clone(_state.LinuxHosts),
+                CredentialProfiles = _state.CredentialProfiles.Select(p => CredentialProfileView.From(p,
+                    _state.LinuxHosts.Count(h => h.AuthProfileId == p.Id) + _state.Policies.Count(n => n.IsLinux && n.Linux.AuthProfileId == p.Id))).ToList(),
+                Linux = Clone(_state.Linux),
+                Notifications = NotificationSettingsNoSecrets(),
+                HasSmtpPassword = _state.Notifications.Smtp.EncPassword != null,
+                HasNtfyToken = _state.Notifications.Ntfy.EncToken != null,
+                NotificationFeed = Clone(_state.NotificationFeed.Take(200).ToList()),
+                UnreadNotifications = _state.NotificationFeed.Count(n => !n.Read),
                 JoinKey = _state.JoinKey ?? "",
                 Clients = _state.Clients.Select(c =>
                 {
@@ -603,6 +617,31 @@ public sealed class ServerStore
                 if (n.ParentId != null) n.InheritFromPolicyId = null;
             }
 
+            // Platform is fixed when a policy is created; policies hold only their platform's software; a policy can't
+            // sit inside a policy of the other platform.
+            foreach (var n in nodes)
+            {
+                var old = _state.Policies.FirstOrDefault(o => o.Id == n.Id && o.IsPolicy);
+                if (old != null && n.IsPolicy) n.Platform = old.Platform;
+                if (n.IsFolder) n.Platform = PolicyPlatform.Windows;
+                n.Linux ??= new LinuxPolicySettings();
+                if (n.IsPolicy) n.Items = n.Items.Where(i => (i.Source == PackageSource.Linux) == n.IsLinux).ToList();
+                if (n.IsPolicy && n.ParentId != null)
+                {
+                    var above = PolicyTree.NearestPolicyAbove(nodes, n);
+                    var p = above == null ? null : byId.GetValueOrDefault(above);
+                    if (p != null && p.Platform != n.Platform && byId.GetValueOrDefault(n.ParentId!)?.IsPolicy == true)
+                        return $"\"{n.Name}\" is a {n.Platform} policy and can't sit inside the {p.Platform} policy \"{p.Name}\". Put it in a folder instead.";
+                }
+            }
+            foreach (var (id, target) in update.Placements)
+            {
+                if (string.IsNullOrWhiteSpace(target) || byId.GetValueOrDefault(target) is not { IsPolicy: true } t) continue;
+                var isLinuxHost = _state.LinuxHosts.Any(h => h.Id == id);
+                if (isLinuxHost != t.IsLinux)
+                    return isLinuxHost ? $"A Linux computer can't go in the Windows policy \"{t.Name}\"." : $"A Windows computer can't go in the Linux policy \"{t.Name}\".";
+            }
+
             var nameError = PolicyTree.ValidateNames(nodes);
             if (nameError != null) return nameError;
             foreach (var n in nodes) n.Name = n.Name.Trim();
@@ -612,6 +651,13 @@ public sealed class ServerStore
             var oldNodes = _state.Policies;
             var before = _state.Clients.Where(c => c.Status == ClientStatus.Approved)
                 .ToDictionary(c => c.Id, c => PolicyTree.EffectiveItems(oldNodes, c.PolicyNodeId));
+            var linuxBefore = _state.LinuxHosts.ToDictionary(h => h.Id, h => string.Join(",", PolicyTree.EffectiveItems(oldNodes, h.PolicyNodeId, linux: true).Select(e => e.Item.Key).OrderBy(k => k)));
+            foreach (var h in _state.LinuxHosts)
+            {
+                if (!update.Placements.TryGetValue(h.Id, out var placed)) continue;
+                var target = string.IsNullOrWhiteSpace(placed) || !byId.ContainsKey(placed) ? null : placed;
+                if (target != h.PolicyNodeId) { h.PolicyNodeId = target; }
+            }
 
             int moved = 0;
             foreach (var c in _state.Clients)
@@ -623,6 +669,10 @@ public sealed class ServerStore
                 if (target != c.PolicyNodeId) { moved++; c.PolicyNodeId = target; }
             }
             _state.Policies = nodes;
+            // Linux computers whose software changed are checked straight away (installs / removals happen then).
+            foreach (var h in _state.LinuxHosts)
+                if (linuxBefore.GetValueOrDefault(h.Id) != string.Join(",", PolicyTree.EffectiveItems(nodes, h.PolicyNodeId, linux: true).Select(e => e.Item.Key).OrderBy(k => k)))
+                    h.LastCheck = null;
 
             // Software removed from a policy is uninstalled from the computers that received it from that policy
             // (unless they still get it from somewhere else). Deleting a policy or moving a computer doesn't uninstall.

@@ -5,7 +5,9 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
-    <!-- Kestrel for the server role. No NuGet dependencies: everything ships with the .NET shared frameworks. -->
+    <!-- Kestrel for the server role. Plus SSH.NET for Linux management. -->
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <!-- SSH client for managing Linux computers without an agent. -->
+    <PackageReference Include="SSH.NET" Version="2024.2.0" />
   </ItemGroup>
 </Project>

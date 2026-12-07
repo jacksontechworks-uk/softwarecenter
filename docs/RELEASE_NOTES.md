@@ -1,3 +1,28 @@
+## Software Centre 1.0.7
+
+### Linux computers (new)
+- **Windows and Linux policies.** When you create a policy you choose Windows or Linux; it can't be changed later. Windows computers only go in Windows policies and Linux computers in Linux policies. Folders can hold both.
+- **Managed over SSH, no agent.** Add a computer with **+ Linux computer…**: the server connects, shows the SSH host key for you to confirm, checks it can get root through sudo, and then manages it. If the host key ever changes, it stops connecting and tells you.
+- **Supported**: Debian and Ubuntu (apt), Rocky, Alma, RHEL and Fedora (dnf / yum), and openSUSE / SLES (zypper).
+- **Updates**: each Linux policy checks its computers every 1–24 hours. It installs all updates or **security updates only**, automatically on the policy's schedule or **manually** when you approve them. You can also install selected updates on one computer. Hold an app to keep it at its version (apt-mark hold, dnf exclude, zypper locks).
+- **Packages**: list packages in a policy (with a different name for RPM systems if needed). They're installed on every computer in it, and removed when you take them out.
+- **Restarts**: the policy's restart setting applies (after a warning, or at a set time). Signed-in users are warned in their terminal (wall) before updates and restarts.
+- **Sign-ins** (Settings → Linux computers): SSH key, password, or **FreeIPA**. A policy can use one sign-in for all its computers ("global" sign-in), or each computer uses its own.
+- **FreeIPA**: **Import from FreeIPA…** lists the hosts (optionally from one host group) and adds them. SSH host keys are checked against IPA's record, so no fingerprints to confirm. The IPA server's certificate is pinned on first use.
+- **Package cache**: the server can act as an apt caching proxy (plain HTTP port, default 8532). Only computers you've added can use it, and apt still checks package signatures. Each package is downloaded from the internet once. HTTPS sources still go direct, and dnf / zypper aren't cached in this version.
+
+### Notifications (new)
+- A **Notifications** page with an unread count in the sidebar.
+- **Email (SMTP)** with STARTTLS and **ntfy** (ntfy.sh or your own server, optional access token). Choose which events go to each.
+- **Events**: daily summary of computers needing updates, new versions found, failed installs/updates, restarts, computers offline, and, for Linux, security updates waiting, restart needed, and can't connect.
+- Messages are **grouped** (every 15 minutes by default) so you get one email rather than one per computer. Failures are sent within a minute. **Test** buttons for email and ntfy.
+- The **Dashboard** shows Linux computers that can't be reached, have security updates waiting or need a restart.
+
+### Notes
+- The sign-in account needs root through sudo. Commands run as `sudo sh -c …`, so in practice it needs full sudo rights (passwordless recommended, or sudo with its password).
+- Secrets (passwords, keys, tokens) are encrypted on the server (AES-GCM, key in `ProgramData\SoftwareCentre\ServerData`) and are never sent back to the console.
+- SMTP on port 465 (implicit TLS) isn't supported; use 587 with STARTTLS.
+
 ## Software Centre 1.0.6
 
 ### Patch management

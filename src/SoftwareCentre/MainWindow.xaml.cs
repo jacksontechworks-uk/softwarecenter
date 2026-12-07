@@ -254,6 +254,7 @@ public partial class MainWindow : Window
             Nav("vulns", "\uE72E", "Vulnerabilities", () => new VulnerabilitiesPage());
             Nav("detect", "\uE968", "Detection & deploy", () => new DetectionPage());
             Nav("policy", "\uE713", "Agent settings", () => new PolicyPage());
+            Nav("notifications", "\uEA8F", "Notifications", () => new NotificationsPage());
         }
 
         Section("SYSTEM");
@@ -638,6 +639,7 @@ public partial class MainWindow : Window
         var unreachable = snap.Clients.Where(c => c.Record.Status == ClientStatus.Approved && !c.Online).ToList();
         SetBadge("clients", pendingClients);
         SetBadge("review", pendingReviews);
+        SetBadge("notifications", snap.UnreadNotifications);
 
         var agents = snap.Clients.Where(c => c.Record.Status == ClientStatus.Approved && !c.IsServer).ToList();
         AgentCounts.Visibility = Visibility.Visible;

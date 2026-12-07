@@ -48,6 +48,7 @@ public partial class DashboardPage : UserControl, IPage
             new Stat("Awaiting approval", clients.Count(c => c.Record.Status == ClientStatus.Pending).ToString(), "", B("WarningBrush")),
             new Stat("Requests to review", s.Reviews.Count(r => r.Status == ReviewStatus.Pending).ToString(), "", (Brush)FindResource("AccentBrush")),
             new Stat("Policy updates", updates.Count(u => !u.Hold).ToString(), "\uE896", updates.Any(u => !u.Hold) ? (Brush)FindResource("AccentBrush") : B("TextBrush")),
+            new Stat("Linux computers", s.LinuxHosts.Count.ToString(), "\uE756", s.LinuxHosts.Any(h => h.LastError != null) ? B("DangerBrush") : s.LinuxHosts.Any(h => h.Updates.Count > 0) ? B("WarningBrush") : B("TextBrush")),
             new Stat("Failed (24 h)", history.Count(x => !x.h.Success && x.h.Timestamp > since).ToString(), "", B("DangerBrush")),
         };
 
@@ -76,8 +77,22 @@ public partial class DashboardPage : UserControl, IPage
         }
         foreach (var x in history.Where(x => !x.h.Success && x.h.Timestamp > since).Take(10))
             attention.Add(new AttentionItem($"{x.h.Name} failed on {x.c.Hostname}", x.h.Message, "", B("DangerBrush")));
+        foreach (var h in s.LinuxHosts.Where(h => h.LastError != null || h.IdentityMismatch).OrderBy(h => h.Name))
+            attention.Add(new AttentionItem($"{h.Name} (Linux) can't be reached", h.IdentityMismatch ? "Its SSH host key changed — Software Centre won't connect until you check it." : h.LastError!, "\uE756", B("DangerBrush"), () => OpenPolicyItem(h.Id)));
+        var lxSecurity = s.LinuxHosts.Where(h => h.LastError == null && h.Updates.Any(u => u.Security)).ToList();
+        if (lxSecurity.Count > 0)
+            attention.Add(new AttentionItem($"{lxSecurity.Count} Linux computer(s) have security updates waiting", string.Join(", ", lxSecurity.Take(6).Select(h => $"{h.Name} ({h.Updates.Count(u => u.Security)})")) + ". Click to review.", "\uE756", B("WarningBrush"), () => OpenPolicyItem(lxSecurity[0].Id)));
+        var lxReboot = s.LinuxHosts.Where(h => h.RebootRequired).ToList();
+        if (lxReboot.Count > 0)
+            attention.Add(new AttentionItem($"{lxReboot.Count} Linux computer(s) need a restart", string.Join(", ", lxReboot.Take(6).Select(h => h.Name)), "\uE756", B("WarningBrush"), () => OpenPolicyItem(lxReboot[0].Id)));
         if (attention.Count == 0) attention.Add(new AttentionItem("All good", "Nothing needs your attention right now.", "", B("SuccessBrush")));
         Attention.ItemsSource = attention;
+    }
+
+    static void OpenPolicyItem(string id)
+    {
+        PoliciesPage.RequestSelect(id);
+        MainWindow.Current?.Navigate("policies");
     }
 
     void Attention_SelectionChanged(object sender, SelectionChangedEventArgs e)

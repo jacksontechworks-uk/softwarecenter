@@ -9,7 +9,7 @@ using SoftwareCentre.Dialogs;
 
 namespace SoftwareCentre.Views;
 
-public enum TreeKind { Unassigned, Policy, Folder, Computer }
+public enum TreeKind { Unassigned, Policy, Folder, Computer, LinuxComputer }
 
 public sealed class TreeNodeVm : ObservableObject
 {
@@ -27,15 +27,18 @@ public sealed class TreeNodeVm : ObservableObject
     public TreeNodeVm? Parent { get; init; }
     public ObservableCollection<TreeNodeVm> Children { get; } = new();
 
-    public bool IsComputer => Kind == TreeKind.Computer;
+    public bool IsComputer => Kind is TreeKind.Computer or TreeKind.LinuxComputer;
+    /// <summary>Linux policy (badge in the tree).</summary>
+    public bool IsLinux { get; init; }
     public string Glyph => Kind switch
     {
         TreeKind.Unassigned => "",
         TreeKind.Policy => "",
         TreeKind.Folder => Inherits ? "" : "",
+        TreeKind.LinuxComputer => "\uE756",
         _ => "",
     };
-    public string GlyphTone => Kind switch { TreeKind.Policy => Disabled ? "neutral" : "accent", TreeKind.Unassigned => "warning", TreeKind.Folder => Inherits ? "accent" : "neutral", _ => "neutral" };
+    public string GlyphTone => Kind switch { TreeKind.Policy => Disabled ? "neutral" : IsLinux ? "warning" : "accent", TreeKind.LinuxComputer => "warning", TreeKind.Unassigned => "warning", TreeKind.Folder => Inherits ? "accent" : "neutral", _ => "neutral" };
     public FontWeight Weight => Kind is TreeKind.Policy or TreeKind.Unassigned or TreeKind.Folder ? FontWeights.SemiBold : FontWeights.Normal;
 
     public bool IsExpanded { get => _expanded; set => Set(ref _expanded, value); }
@@ -46,7 +49,7 @@ public sealed class TreeNodeVm : ObservableObject
     public string? NodeId => Kind switch
     {
         TreeKind.Policy or TreeKind.Folder => Id,
-        TreeKind.Computer => Parent?.NodeId,
+        TreeKind.Computer or TreeKind.LinuxComputer => Parent?.NodeId,
         _ => null,
     };
 }
@@ -76,6 +79,8 @@ public partial class PoliciesPage : UserControl, IPage
     List<PolicyNode> _nodes = new();
     Dictionary<string, string?> _placements = new();
     List<ClientView> _clients = new();
+    List<Core.Linux.LinuxHost> _linux = new();
+    Dictionary<string, string> _linuxActivity = new();
     readonly HashSet<string> _expanded = new();
     bool _firstBuild = true;
     int _changes;
@@ -162,6 +167,7 @@ public partial class PoliciesPage : UserControl, IPage
         {
             p = s.Policies,
             c = s.Clients.Select(c => new { c.Id, c.Record.Hostname, c.Record.PolicyNodeId, c.Record.Status, c.Online, c.Record.Code, v = c.Record.Verification?.Detail, c.Record.InventoryAt }),
+            l = s.LinuxHosts.Select(h => new { h.Id, h.Name, h.PolicyNodeId, h.LastCheck, h.LastError, u = h.Updates.Count, h.RebootRequired, h.History.Count }),
         });
     }
 
@@ -200,6 +206,8 @@ public partial class PoliciesPage : UserControl, IPage
         // The server itself is never placed in a policy.
         _clients = s.Clients.Where(c => c.Record.Status != ClientStatus.Rejected && !c.IsServer).ToList();
         _placements = _clients.ToDictionary(c => c.Id, c => c.Record.PolicyNodeId);
+        _linux = s.LinuxHosts.ToList();
+        foreach (var h in _linux) _placements[h.Id] = h.PolicyNodeId;
         SetChanges(0);
         BuildTree();
     }
@@ -248,8 +256,10 @@ public partial class PoliciesPage : UserControl, IPage
         var roots = new ObservableCollection<TreeNodeVm>();
 
         var unassignedClients = _clients.Where(c => _placements.GetValueOrDefault(c.Id) == null).ToList();
-        var unassigned = new TreeNodeVm { Kind = TreeKind.Unassigned, Id = "__unassigned", Name = "Unassigned computers", Detail = unassignedClients.Count.ToString(), Tip = "Computers not yet placed in a policy or folder" };
+        var unassignedLinux = _linux.Where(h => _placements.GetValueOrDefault(h.Id) == null).ToList();
+        var unassigned = new TreeNodeVm { Kind = TreeKind.Unassigned, Id = "__unassigned", Name = "Unassigned computers", Detail = (unassignedClients.Count + unassignedLinux.Count).ToString(), Tip = "Computers not yet placed in a policy or folder" };
         AddComputers(unassigned, unassignedClients);
+        AddLinuxComputers(unassigned, unassignedLinux);
         roots.Add(unassigned);
 
         foreach (var p in ChildrenOf(null)) roots.Add(BuildNode(p, null));
@@ -308,7 +318,10 @@ public partial class PoliciesPage : UserControl, IPage
             new("\uEA18", "Policies", policies.Count.ToString(), policies.Count == enabled ? "all enabled" : $"{enabled} enabled · {policies.Count - enabled} disabled", policies.Count > enabled ? "warning" : "accent",
                 $"{policies.Count} policies, {folders} folder(s). {manualPolicies} policy(ies) deploy updates manually."),
             new("\uE8B7", "Folders", folders.ToString(), "for organising", "neutral", "Folders organise policies; they hold no software of their own."),
-            new("\uE7F4", "Computers", placed.ToString(), unassigned > 0 ? $"{unassigned} unassigned" : $"{online} online", unassigned > 0 ? "warning" : "success",
+            new("\uE756", "Linux", _linux.Count.ToString(), _linux.Count == 0 ? "add with + Linux computer" : $"{_linux.Count(h => h.Updates.Count > 0)} need updates · {_linux.Count(h => h.RebootRequired)} need restart",
+                _linux.Any(h => h.LastError != null) ? "danger" : _linux.Any(h => h.Updates.Count > 0) ? "warning" : "success",
+                $"{_linux.Count} Linux computer(s) managed over SSH. {_linux.Count(h => h.LastError != null)} can't be reached."),
+            new("\uE7F4", "Windows", placed.ToString(), unassigned > 0 ? $"{unassigned} unassigned" : $"{online} online", unassigned > 0 ? "warning" : "success",
                 $"{placed} placed in a policy or folder, {unassigned} unassigned, {online} online now." + (waiting > 0 ? $" {waiting} waiting for their policy to be imported." : "")),
             new("\uE71D", "Apps managed", apps.ToString(), "in enabled policies", "accent", "Distinct apps deployed by enabled policies."),
             new("\uE896", "Updates", updates.Count.ToString(), needApproval > 0 ? $"{needApproval} need approval" : updates.Count > 0 ? "installing on schedule" : "all up to date",
@@ -323,13 +336,14 @@ public partial class PoliciesPage : UserControl, IPage
     TreeNodeVm BuildNode(PolicyNode n, TreeNodeVm? parent)
     {
         var computers = _clients.Where(c => _placements.GetValueOrDefault(c.Id) == n.Id).ToList();
+        var linuxHere = _linux.Where(h => _placements.GetValueOrDefault(h.Id) == n.Id).ToList();
         var inherits = PolicyTree.Inherits(_nodes, n);
-        var pcs = computers.Count > 0 ? $"{computers.Count} PC(s)" : "";
+        var pcs = computers.Count + linuxHere.Count > 0 ? $"{computers.Count + linuxHere.Count} computer(s)" : "";
         string detail, tip;
         if (n.IsPolicy)
         {
-            detail = string.Join(" · ", new[] { n.Enabled ? "" : "DISABLED", $"{n.Items.Count} app(s)", inherits ? "+ inherited" : "", pcs }.Where(s => s.Length > 0));
-            tip = inherits ? $"Policy · also inherits from \"{Path(PolicyTree.NearestPolicyAbove(_nodes, n))}\"" : "Policy";
+            detail = string.Join(" · ", new[] { n.IsLinux ? "Linux" : "Windows", n.Enabled ? "" : "DISABLED", n.IsLinux ? $"{n.Items.Count} package(s)" : $"{n.Items.Count} app(s)", inherits ? "+ inherited" : "", pcs }.Where(s => s.Length > 0));
+            tip = (n.IsLinux ? "Linux policy" : "Windows policy") + (inherits ? $" · also inherits from \"{Path(PolicyTree.NearestPolicyAbove(_nodes, n))}\"" : "");
         }
         else
         {
@@ -338,9 +352,10 @@ public partial class PoliciesPage : UserControl, IPage
             var from = n.ParentId == null ? n.InheritFromPolicyId : PolicyTree.NearestPolicyAbove(_nodes, n);
             tip = inherits ? $"{(n.ParentId == null ? "Folder" : "Sub-folder")} · inherits software from \"{Path(from)}\"" : $"{(n.ParentId == null ? "Folder" : "Sub-folder")} · no inherited software";
         }
-        var vm = new TreeNodeVm { Kind = n.IsPolicy ? TreeKind.Policy : TreeKind.Folder, Id = n.Id, Name = n.Name, Detail = detail, Tip = n.Enabled ? tip : tip + " · disabled", Inherits = inherits, Disabled = n.IsPolicy && !n.Enabled, Parent = parent };
+        var vm = new TreeNodeVm { Kind = n.IsPolicy ? TreeKind.Policy : TreeKind.Folder, Id = n.Id, Name = n.Name, Detail = detail, Tip = n.Enabled ? tip : tip + " · disabled", Inherits = inherits, Disabled = n.IsPolicy && !n.Enabled, IsLinux = n.IsLinux, Parent = parent };
         foreach (var child in ChildrenOf(n.Id)) vm.Children.Add(BuildNode(child, vm));
         AddComputers(vm, computers);
+        AddLinuxComputers(vm, linuxHere);
         return vm;
     }
 
@@ -355,6 +370,21 @@ public partial class PoliciesPage : UserControl, IPage
                 _ => c.Online ? "success" : "danger",
             };
             parent.Children.Add(new TreeNodeVm { Kind = TreeKind.Computer, Id = c.Id, Name = c.Hostname, Detail = c.Record.Code, StatusTone = tone, Tip = c.StatusText, Parent = parent });
+        }
+    }
+
+    void AddLinuxComputers(TreeNodeVm parent, IEnumerable<Core.Linux.LinuxHost> hosts)
+    {
+        foreach (var h in hosts.OrderBy(h => h.Name, StringComparer.OrdinalIgnoreCase))
+        {
+            var busy = _linuxActivity.GetValueOrDefault(h.Id);
+            var tone = h.IdentityMismatch ? "danger" : h.LastError != null ? "danger" : h.LastContact == null ? "neutral" : h.Updates.Count > 0 || h.RebootRequired ? "warning" : "success";
+            var detail = h.Updates.Count > 0 ? $"{h.Code} · {h.Updates.Count} update(s)" : h.Code;
+            parent.Children.Add(new TreeNodeVm
+            {
+                Kind = TreeKind.LinuxComputer, Id = h.Id, Name = h.Name, Detail = detail, StatusTone = tone, Parent = parent,
+                Tip = $"{h.Os.PrettyName} · {h.Address}" + (busy != null ? $" · {busy}" : h.LastError != null ? $" · {h.LastError}" : h.RebootRequired ? " · restart needed" : ""),
+            });
         }
     }
 
@@ -411,8 +441,21 @@ public partial class PoliciesPage : UserControl, IPage
                     if (vm.Kind == TreeKind.Policy && Node(vm.Id) is { } pn)
                         Item(pn.Enabled ? "Disable policy" : "Enable policy", () => SetEnabled(pn, !pn.Enabled));
                     Item("Move to top level", () => MoveNode(vm.Id, null), Node(vm.Id)?.ParentId != null);
+                    if (Node(vm.Id) is { } ln && (ln.IsLinux || ln.IsFolder))
+                    {
+                        menu.Items.Add(new Separator());
+                        Item("Add Linux computer here…", () => _ = AddLinuxAsync(vm.Id));
+                    }
                     menu.Items.Add(new Separator());
                     Item(vm.Kind == TreeKind.Policy ? "Delete policy" : "Delete folder", () => DeleteNode(vm.Id));
+                    break;
+                case TreeKind.LinuxComputer:
+                    Item("Check now", () => _ = LinuxActionAsync("check", new List<string> { vm.Id }));
+                    Item("Install updates now", () => _ = LinuxActionAsync("update", new List<string> { vm.Id }));
+                    Item("Restart", () => _ = LinuxActionAsync("restart", new List<string> { vm.Id }));
+                    menu.Items.Add(new Separator());
+                    Item("Move to…", () => MoveComputers(new List<string> { vm.Id }));
+                    Item("Remove from Software Centre", () => _ = RemoveLinuxAsync(vm.Id));
                     break;
                 case TreeKind.Computer:
                     Item("Move to…", () => MoveComputers(new List<string> { vm.Id }));
@@ -447,7 +490,7 @@ public partial class PoliciesPage : UserControl, IPage
     void Tree_PreviewMouseMove(object sender, MouseEventArgs e)
     {
         if (e.LeftButton != MouseButtonState.Pressed || _dragItem == null) return;
-        if (_dragItem.Kind is not (TreeKind.Computer or TreeKind.Folder or TreeKind.Policy)) return;
+        if (_dragItem.Kind is not (TreeKind.Computer or TreeKind.LinuxComputer or TreeKind.Folder or TreeKind.Policy)) return;
         var pos = e.GetPosition(Tree);
         if (Math.Abs(pos.X - _dragStart.X) < SystemParameters.MinimumHorizontalDragDistance &&
             Math.Abs(pos.Y - _dragStart.Y) < SystemParameters.MinimumVerticalDragDistance) return;
@@ -463,20 +506,25 @@ public partial class PoliciesPage : UserControl, IPage
     /// </summary>
     string? DropTarget(TreeNodeVm dragged, TreeNodeVm? target)
     {
-        if (dragged.Kind == TreeKind.Computer)
+        if (dragged.IsComputer)
         {
             if (target == null) return null;
-            return target.Kind switch
+            var where = target.Kind switch
             {
                 TreeKind.Unassigned => "",
                 TreeKind.Policy or TreeKind.Folder => target.Id,
-                TreeKind.Computer => target.NodeId ?? "",
+                TreeKind.Computer or TreeKind.LinuxComputer => target.NodeId ?? "",
                 _ => null,
             };
+            // Windows computers only go in Windows policies, Linux computers only in Linux policies (folders take both).
+            if (where is { Length: > 0 } && Node(where) is { IsPolicy: true } p && p.IsLinux != (dragged.Kind == TreeKind.LinuxComputer)) return null;
+            return where;
         }
         // Policies and folders keep their kind wherever they go. Empty space / Unassigned = top level.
-        var into = target == null || target.Kind == TreeKind.Unassigned ? "" : target.Kind == TreeKind.Computer ? target.NodeId ?? "" : target.Id;
+        var into = target == null || target.Kind == TreeKind.Unassigned ? "" : target.IsComputer ? target.NodeId ?? "" : target.Id;
         if (into.Length > 0 && (into == dragged.Id || IsDescendant(into, dragged.Id))) return null;
+        // A policy can't sit directly inside a policy of the other platform.
+        if (into.Length > 0 && Node(dragged.Id) is { IsPolicy: true } d && Node(into) is { IsPolicy: true } t && t.IsLinux != d.IsLinux) return null;
         return into;
     }
 
@@ -486,7 +534,7 @@ public partial class PoliciesPage : UserControl, IPage
         var target = ItemAt(e.OriginalSource as DependencyObject);
         var into = dragged == null ? null : DropTarget(dragged, target);
         e.Effects = into != null ? DragDropEffects.Move : DragDropEffects.None;
-        var highlight = into is { Length: > 0 } ? (target!.Kind == TreeKind.Computer ? target.Parent : target)
+        var highlight = into is { Length: > 0 } ? (target!.IsComputer ? target.Parent : target)
             : into == "" && target?.Kind == TreeKind.Unassigned ? target : null;
         if (highlight != _dropHighlight)
         {
@@ -513,7 +561,7 @@ public partial class PoliciesPage : UserControl, IPage
         var nodeId = target.Length == 0 ? null : target;
         e.Handled = true;
 
-        if (dragged.Kind == TreeKind.Computer)
+        if (dragged.IsComputer)
         {
             if (_placements.GetValueOrDefault(dragged.Id) == nodeId) return;
             _placements[dragged.Id] = nodeId;
@@ -550,7 +598,8 @@ public partial class PoliciesPage : UserControl, IPage
 
     void ShowEditor(TreeNodeVm? vm)
     {
-        EmptyPanel.Visibility = FolderPanel.Visibility = PolicyPanel.Visibility = ComputerPanel.Visibility = UnassignedPanel.Visibility = UpdatesPanel.Visibility = Visibility.Collapsed;
+        EmptyPanel.Visibility = FolderPanel.Visibility = PolicyPanel.Visibility = ComputerPanel.Visibility = UnassignedPanel.Visibility = UpdatesPanel.Visibility =
+            LinuxPolicyPanel.Visibility = LinuxHostPanel.Visibility = Visibility.Collapsed;
         RenderUpdatesButton();
 
         if (vm == null && _selectedId == UpdatesId) { ShowUpdates(); return; }
@@ -561,13 +610,16 @@ public partial class PoliciesPage : UserControl, IPage
             return;
         }
         if (vm.Kind == TreeKind.Computer) { ShowComputer(vm); return; }
+        if (vm.Kind == TreeKind.LinuxComputer) { ShowLinuxHost(vm.Id); return; }
 
         var node = Node(vm.Id);
         if (node == null) { EmptyPanel.Visibility = Visibility.Visible; return; }
         _loadingEditor = true;
         try
         {
-            if (node.IsPolicy) ShowPolicy(node); else ShowFolder(node);
+            if (node.IsLinux) ShowLinuxPolicy(node);
+            else if (node.IsPolicy) ShowPolicy(node);
+            else ShowFolder(node);
         }
         finally { _loadingEditor = false; }
     }
@@ -622,9 +674,18 @@ public partial class PoliciesPage : UserControl, IPage
         return string.Join(" › ", parts);
     }
 
+    /// <summary>The update-settings box is shared by Windows and Linux policy editors; move it to the one shown.</summary>
+    void PlaceUpdateSettings(Panel host)
+    {
+        if (UpdateSettingsBox.Parent == host) return;
+        (UpdateSettingsBox.Parent as Panel)?.Children.Remove(UpdateSettingsBox);
+        host.Children.Add(UpdateSettingsBox);
+    }
+
     void ShowPolicy(PolicyNode node)
     {
         PolicyPanel.Visibility = Visibility.Visible;
+        PlaceUpdateSettings(WinSettingsHost);
         PolicyPathText.Text = $"{(string.IsNullOrEmpty(node.Code) ? "New" : node.Code)}   ·   {Path(node.Id)}";
         PolicyNameError.Visibility = Visibility.Collapsed;
         PolicyEnabled.IsChecked = node.Enabled;
@@ -784,7 +845,9 @@ public partial class PoliciesPage : UserControl, IPage
 
     List<ComputerLine> ComputersAt(string? nodeId) =>
         _clients.Where(c => _placements.GetValueOrDefault(c.Id) == nodeId).OrderBy(c => c.Hostname)
-            .Select(c => new ComputerLine(c.Id, $"{c.Hostname}   ·   {c.Record.Code}   ·   {c.StatusText}")).ToList();
+            .Select(c => new ComputerLine(c.Id, $"{c.Hostname}   ·   {c.Record.Code}   ·   {c.StatusText}"))
+            .Concat(_linux.Where(h => _placements.GetValueOrDefault(h.Id) == nodeId).OrderBy(h => h.Name)
+                .Select(h => new ComputerLine(h.Id, $"{h.Name}   ·   {h.Code}   ·   Linux ({h.Os.PrettyName})"))).ToList();
 
     void ShowUnassigned()
     {
@@ -856,7 +919,11 @@ public partial class PoliciesPage : UserControl, IPage
         {
             var caret = tb.CaretIndex;
             BuildTree();
-            tb = (tb.Name == nameof(FolderName) ? FolderName : tb.Name == nameof(PolicyName) ? PolicyName : tb.Name == nameof(FolderDesc) ? FolderDesc : PolicyDesc);
+            tb = tb.Name switch
+            {
+                nameof(FolderName) => FolderName, nameof(PolicyName) => PolicyName, nameof(FolderDesc) => FolderDesc,
+                nameof(LxName) => LxName, nameof(LxDesc) => LxDesc, _ => PolicyDesc,
+            };
             tb.Focus();
             tb.CaretIndex = Math.Min(caret, tb.Text.Length);
         }
@@ -873,7 +940,7 @@ public partial class PoliciesPage : UserControl, IPage
         if (_loadingEditor || SelectedNode is not { } node || node.Name == text) return;
         node.Name = text;
         var error = NameClash(node, text);
-        var box = node.IsPolicy ? PolicyNameError : FolderNameError;
+        var box = node.IsLinux ? LxNameError : node.IsPolicy ? PolicyNameError : FolderNameError;
         box.Text = error ?? "";
         box.Visibility = error == null ? Visibility.Collapsed : Visibility.Visible;
         MarkChanged();
@@ -1040,6 +1107,13 @@ public partial class PoliciesPage : UserControl, IPage
             new("1", "Automatically, at a set time (e.g. overnight)"),
             new("2", "Ask the user (they can postpone)"),
         };
+        if (node.IsLinux)
+        {
+            // Linux: no open-app prompts; restarts are announced with wall and scheduled with shutdown.
+            ((List<NodeLine>)RestartTimingCombo.ItemsSource).RemoveAt(2);
+            if (sc.RestartTiming == RestartTiming.AskUser) sc.RestartTiming = RestartTiming.AfterWarning;
+        }
+        OpenAppsSection.Visibility = node.IsLinux ? Visibility.Collapsed : Visibility.Visible;
         RestartTimingCombo.SelectedIndex = (int)sc.RestartTiming;
         RestartWarnRow.Visibility = sc.RestartTiming is RestartTiming.AfterWarning or RestartTiming.AskUser ? Visibility.Visible : Visibility.Collapsed;
         RebootDelayLabel.Text = sc.RestartTiming == RestartTiming.AskUser ? "Final warning" : "Warn users";
@@ -1071,7 +1145,7 @@ public partial class PoliciesPage : UserControl, IPage
                 UpdateTiming.Scheduled => $"Updates install {sc.DaysText().ToLowerInvariant()} at {sc.StartHour:00}:{sc.StartMinute:00} (or later that day if the computer was off)." + (sc.Days.Count == 0 ? " Pick at least one day." : ""),
                 _ => "Updates install as soon as agents find them.",
             });
-        lines.Add(sc.CloseApps switch
+        if (!node.IsLinux) lines.Add(sc.CloseApps switch
         {
             CloseAppsBehaviour.CloseAutomatically => "Open apps are closed automatically to update.",
             CloseAppsBehaviour.DoNotClose => "Open apps are never closed; they update once the user closes them.",
@@ -1169,7 +1243,7 @@ public partial class PoliciesPage : UserControl, IPage
 
     void MoveThisComputer_Click(object sender, RoutedEventArgs e)
     {
-        if (Selected is { Kind: TreeKind.Computer } vm) MoveComputers(new List<string> { vm.Id });
+        if (Selected is { IsComputer: true } vm) MoveComputers(new List<string> { vm.Id });
     }
 
     void MoveComputers(List<string> ids)
@@ -1215,6 +1289,14 @@ public partial class PoliciesPage : UserControl, IPage
         var probe = new PolicyNode { Kind = kind, ParentId = parentId };
         var form = new FormDialog(Window.GetWindow(this), title, intro, "Create").Text("name", "Name", "", example, required: true);
         form.Validate(f => NameClash(probe, f.S("name")));
+        // Policies are Windows or Linux, chosen now and never changed. Inside a policy, a new policy matches it.
+        var fixedPlatform = parent is { IsPolicy: true } ? parent.Platform : (Core.Linux.PolicyPlatform?)null;
+        if (isPolicy && fixedPlatform == null)
+            form.Choice("platform", "Platform", new[]
+            {
+                ("Windows — apps from winget / Chocolatey, managed by the agent", Core.Linux.PolicyPlatform.Windows),
+                ("Linux — packages from apt / dnf / zypper, managed over SSH", Core.Linux.PolicyPlatform.Linux),
+            }, Core.Linux.PolicyPlatform.Windows, "Can't be changed later. Windows computers only go in Windows policies and Linux computers in Linux policies; folders can hold both.");
         var above = parent == null ? null : parent.IsPolicy ? parent.Id : PolicyTree.NearestPolicyAbove(_nodes, new PolicyNode { ParentId = parent.Id });
         if (above != null)
             form.Check("inherit", isPolicy ? $"Also inherit software from \"{Node(above)?.Name}\"" : $"Inherit software from \"{Node(above)?.Name}\"",
@@ -1228,6 +1310,7 @@ public partial class PoliciesPage : UserControl, IPage
             ParentId = parentId,
             InheritParent = above != null && form.B("inherit"),
             Order = ChildrenOf(parentId).Count(),
+            Platform = isPolicy ? fixedPlatform ?? form.V<Core.Linux.PolicyPlatform>("platform") : Core.Linux.PolicyPlatform.Windows,
         };
         n.Code = PolicyTree.NewCode(n, _nodes);
         _nodes.Add(n);

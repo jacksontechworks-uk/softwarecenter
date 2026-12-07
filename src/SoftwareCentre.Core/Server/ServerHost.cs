@@ -27,6 +27,10 @@ public sealed class ServerHost : IAsyncDisposable
     public VulnerabilityScanner? Scanner { get; private set; }
     public Repository.LocalRepository? Repo { get; private set; }
     public Repository.UpdateCache? Cache { get; private set; }
+    public NotificationHub? Hub { get; private set; }
+    public Linux.LinuxManager? LinuxMgr { get; private set; }
+    Linux.AptCacheProxy? _aptProxy;
+    int? _proxyPort;
     CancellationTokenSource? _scanCts;
     readonly Dictionary<string, (int fails, DateTimeOffset since)> _joinFailures = new();
     string _selfSha = "";
@@ -64,6 +68,10 @@ public sealed class ServerHost : IAsyncDisposable
         if (config.BindAddress != null && _bind == null)
             AuditLog.Warn("Server", $"The configured network interface {config.BindAddress} is not available; listening on all interfaces instead.");
         var extraPort = config.PreviousPortActive && PortFree(config.PreviousPort!.Value) ? config.PreviousPort : null;
+        var linuxSettings = Store.LinuxSettings;
+        _proxyPort = linuxSettings.PackageCacheEnabled && linuxSettings.PackageCachePort != config.Port && PortFree(linuxSettings.PackageCachePort) ? linuxSettings.PackageCachePort : null;
+        if (linuxSettings.PackageCacheEnabled && _proxyPort == null)
+            AuditLog.Warn("Linux", $"The Linux package cache could not use port {linuxSettings.PackageCachePort} (in use). Choose another port in Settings.");
         builder.WebHost.ConfigureKestrel(k =>
         {
             k.Limits.MaxRequestBodySize = 20 * 1024 * 1024;
@@ -82,6 +90,12 @@ public sealed class ServerHost : IAsyncDisposable
                     k.Listen(System.Net.IPAddress.Loopback, port, Https);
                 }
             }
+            // Linux package cache: plain HTTP proxy for apt (packages are verified by apt's own signature checks).
+            if (_proxyPort is int pp)
+            {
+                if (_bind == null) k.ListenAnyIP(pp);
+                else k.Listen(System.Net.IPAddress.Parse(_bind), pp);
+            }
         });
 
         try { _selfSha = Updates.AppUpdater.Sha256(AppPaths.ExePath); } catch { }
@@ -91,10 +105,24 @@ public sealed class ServerHost : IAsyncDisposable
         _ = Task.Run(() => Repo.RunPeriodicAsync(_stop.Token));
         Cache = new Repository.UpdateCache(() => Store.UpdateCacheSettings, Store.UpdateTargets);
         _ = Task.Run(() => Cache.RunPeriodicAsync(_stop.Token));
+        Hub = new NotificationHub(() => Store.NotificationSettings, Store.AddNotification, Store.MarkNotificationSent);
+        Store.Notify = (ev, sev, title, body, computer) => Hub.Raise(ev, sev, title, body, computer);
+        Cache.OnNewVersions = found => Hub.Raise(NotifyEvent.NewVersions, NotifySeverity.Info, $"New versions available ({found.Count})", string.Join("\n", found));
+        _ = Task.Run(() => Hub.RunAsync(_stop.Token));
+        LinuxMgr = new Linux.LinuxManager(Store, Hub, () => _proxyPort);
+        _ = Task.Run(() => LinuxMgr.RunAsync(_stop.Token));
+        _aptProxy = new Linux.AptCacheProxy(() => Store.LinuxHostsSnapshot().Select(h => h.Address).ToList(), () => Store.UpdateCacheSettings);
+        _ = Task.Run(() => MonitorLoopAsync(_stop.Token));
         Store.WritePolicyFiles();
         _ = Task.Run(() => Util.TrayLauncher.RunAsync(_stop.Token));
 
         var app = builder.Build();
+        if (_proxyPort is int proxyPort)
+            app.Use(async (ctx, next) =>
+            {
+                if (ctx.Connection.LocalPort == proxyPort) { await _aptProxy!.HandleAsync(ctx); return; }
+                await next();
+            });
         Map(app, adminKey);
         _app = app;
         await app.StartAsync(ct);
@@ -128,6 +156,34 @@ public sealed class ServerHost : IAsyncDisposable
         Thumbprint = Thumbprint,
         ServerTime = DateTimeOffset.Now,
     };
+
+    /// <summary>Offline agents, the daily "needs updates" summary and Linux cache clean-up.</summary>
+    async Task MonitorLoopAsync(CancellationToken ct)
+    {
+        var lastCleanup = DateTimeOffset.MinValue;
+        try
+        {
+            await Task.Delay(TimeSpan.FromMinutes(2), ct);
+            while (!ct.IsCancellationRequested)
+            {
+                try
+                {
+                    var s = Store.NotificationSettings;
+                    var offline = Store.NewlyOfflineAgents(s.OfflineHours);
+                    if (offline.Count > 0)
+                        Hub!.Raise(NotifyEvent.ComputerOffline, NotifySeverity.Warning,
+                            offline.Count == 1 ? $"{offline[0].Split(' ')[0]} hasn't checked in for {s.OfflineHours} hours" : $"{offline.Count} computers haven't checked in for {s.OfflineHours} hours",
+                            string.Join("\n", offline));
+                    if (Store.DailySummary(s.SummaryHour) is { } summary)
+                        Hub!.Raise(NotifyEvent.UpdatesSummary, NotifySeverity.Info, summary.Title, summary.Body);
+                    if (DateTimeOffset.Now - lastCleanup > TimeSpan.FromHours(1)) { _aptProxy?.Cleanup(); lastCleanup = DateTimeOffset.Now; }
+                }
+                catch (Exception ex) { AuditLog.Debug("Server", $"Monitor: {ex.Message}"); }
+                await Task.Delay(TimeSpan.FromMinutes(5), ct);
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
 
     static string _brandingStamp = "";
 
@@ -404,6 +460,75 @@ public sealed class ServerHost : IAsyncDisposable
         string By(HttpRequest http) => http.Headers["X-Admin-User"].ToString() is { Length: > 0 } u ? u : "console";
         IResult Admin(HttpRequest http, Func<IResult> f) => IsAdmin(http) ? f() : Results.Unauthorized();
         IResult OkOr404(bool ok) => ok ? Results.Ok() : Results.NotFound();
+
+        // ---------------- Linux computers (agentless, over SSH)
+        app.MapGet("/api/admin/linux/activity", (HttpRequest h) => Admin(h, () => Results.Ok(LinuxMgr!.Activity.ToDictionary(k => k.Key, k => k.Value))));
+        app.MapPost("/api/admin/linux/probe", async (HttpRequest h, Linux.LinuxHostInput r) =>
+            IsAdmin(h) ? Results.Ok(await LinuxMgr!.ProbeAsync(r, _stop.Token)) : Results.Unauthorized());
+        app.MapPost("/api/admin/linux/hosts", async (HttpRequest h, Linux.LinuxHostInput r) =>
+        {
+            if (!IsAdmin(h)) return Results.Unauthorized();
+            var probe = await LinuxMgr!.ProbeAsync(r, _stop.Token);
+            var error = s.AddLinuxHost(r, probe, By(h));
+            if (error != null) return Results.BadRequest(error);
+            var added = s.LinuxHostsSnapshot().FirstOrDefault(x => x.Address.Equals(r.Address.Trim(), StringComparison.OrdinalIgnoreCase) && x.Port == r.Port);
+            if (added != null) _ = Task.Run(() => LinuxMgr.CheckAsync(added.Id, "First check", _stop.Token));
+            return Results.Ok();
+        });
+        app.MapPut("/api/admin/linux/hosts", (HttpRequest h, Linux.LinuxHostInput r) => Admin(h, () => s.EditLinuxHost(r, By(h)) is { } e ? Results.BadRequest(e) : Results.Ok()));
+        app.MapDelete("/api/admin/linux/hosts/{id}", (HttpRequest h, string id) => Admin(h, () => s.RemoveLinuxHost(id, By(h)) ? Results.Ok() : Results.NotFound()));
+        app.MapPost("/api/admin/linux/action", (HttpRequest h, Linux.LinuxActionRequest r) => Admin(h, () =>
+        {
+            var by = By(h);
+            foreach (var id in r.HostIds.Distinct())
+                _ = Task.Run(async () =>
+                {
+                    switch (r.Action)
+                    {
+                        case "update": await LinuxMgr!.UpdateAsync(id, r.Packages, $"Approved by {by}", _stop.Token); break;
+                        case "restart": await LinuxMgr!.RestartNowAsync(id, by, _stop.Token); break;
+                        default: await LinuxMgr!.CheckAsync(id, $"Checked by {by}", _stop.Token); break;
+                    }
+                });
+            AuditLog.Info("Linux", $"{by}: {r.Action} on {r.HostIds.Count} Linux computer(s){(r.Packages.Count > 0 ? $" ({string.Join(", ", r.Packages.Take(10))})" : "")}.");
+            return Results.Ok();
+        }));
+        app.MapGet("/api/admin/linux/ipa-hosts/{profileId}", async (HttpRequest h, string profileId) =>
+        {
+            if (!IsAdmin(h)) return Results.Unauthorized();
+            try { return Results.Ok(await LinuxMgr!.IpaHostsAsync(profileId, _stop.Token)); }
+            catch (Exception ex) { return Results.BadRequest(ex.Message); }
+        });
+        app.MapPost("/api/admin/linux/profiles", (HttpRequest h, Linux.CredentialProfileInput r) => Admin(h, () =>
+            s.SaveCredentialProfile(r, By(h), out var id) is { } e ? Results.BadRequest(e) : Results.Ok(id)));
+        app.MapDelete("/api/admin/linux/profiles/{id}", (HttpRequest h, string id) => Admin(h, () => s.DeleteCredentialProfile(id, By(h)) is { } e ? Results.BadRequest(e) : Results.Ok()));
+        app.MapPost("/api/admin/linux/profiles/{id}/test", async (HttpRequest h, string id) =>
+        {
+            if (!IsAdmin(h)) return Results.Unauthorized();
+            try { return Results.Ok(await LinuxMgr!.TestIpaAsync(id, _stop.Token)); }
+            catch (Exception ex) { return Results.BadRequest(ex.Message); }
+        });
+        app.MapPut("/api/admin/linux/settings", async (HttpRequest h, Linux.LinuxSettings r) =>
+        {
+            if (!IsAdmin(h)) return Results.Unauthorized();
+            s.SetLinuxSettings(r, By(h));
+            await ServiceControl.RemoveFirewallRuleAsync(ServerRoleInstaller.FirewallRuleName + " (Linux package cache)");
+            if (r.PackageCacheEnabled) await ServiceControl.AddFirewallRuleAsync(ServerRoleInstaller.FirewallRuleName + " (Linux package cache)", r.PackageCachePort);
+            return Results.Ok(new { RestartRequired = r.PackageCacheEnabled ? _proxyPort != r.PackageCachePort : _proxyPort != null });
+        });
+
+        // ---------------- Notifications
+        app.MapPut("/api/admin/notifications/settings", (HttpRequest h, NotificationSettingsInput r) => Admin(h, () => { s.SaveNotificationSettings(r, By(h)); return Results.Ok(); }));
+        app.MapPost("/api/admin/notifications/test/{channel}", async (HttpRequest h, string channel) =>
+        {
+            if (!IsAdmin(h)) return Results.Unauthorized();
+            var item = new NotificationItem { Event = NotifyEvent.Test, Title = $"Test from Software Centre ({Environment.MachineName})", Body = $"This is a test {channel} notification sent by {By(h)}. If you can read this, it works." };
+            s.AddNotification(item);
+            var error = await Hub!.SendNowAsync(item, channel == "email", channel == "ntfy", _stop.Token);
+            return error == null ? Results.Ok() : Results.BadRequest(error);
+        });
+        app.MapPost("/api/admin/notifications/read", (HttpRequest h) => Admin(h, () => { s.MarkNotificationsRead(); return Results.Ok(); }));
+        app.MapPost("/api/admin/notifications/clear", (HttpRequest h) => Admin(h, () => { s.ClearNotifications(); return Results.Ok(); }));
 
         app.MapGet("/api/admin/network", (HttpRequest h) => Admin(h, () => Results.Ok(NetworkSettings())));
         app.MapPut("/api/admin/network", async (HttpRequest h, ServerNetworkSettings r) =>

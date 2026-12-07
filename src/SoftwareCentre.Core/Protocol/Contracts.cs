@@ -32,7 +32,9 @@ public sealed class SoftwareItem
     public List<string> ExcludedVersions { get; set; } = new();
 
     [JsonIgnore] public string Key => PackageInfo.MakeKey(Source, Id);
-    [JsonIgnore] public string SourceLabel => Source == PackageSource.Winget ? "winget" : "choco";
+    [JsonIgnore] public string SourceLabel => Source switch { PackageSource.Winget => "winget", PackageSource.Linux => "linux", _ => "choco" };
+    /// <summary>Linux packages: the name on RPM-based systems (dnf/zypper) when it differs from the Debian/apt name in <see cref="Id"/>.</summary>
+    public string? RpmName { get; set; }
     [JsonIgnore] public string DisplayName => string.IsNullOrWhiteSpace(Name) ? Id : Name;
     public SoftwareItem Clone()
     {

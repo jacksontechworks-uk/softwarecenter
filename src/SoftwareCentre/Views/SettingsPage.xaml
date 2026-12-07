@@ -226,6 +226,128 @@
                 </StackPanel>
             </Border>
 
+            <!-- ============ Linux computers (server) ============ -->
+            <Border x:Name="LinuxCard" Style="{StaticResource Card}" Margin="0,0,0,16">
+                <StackPanel>
+                    <TextBlock Text="Linux computers" Style="{StaticResource H2}" />
+                    <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,12" LineHeight="20"
+                               Text="Linux computers are managed over SSH — nothing is installed on them. A sign-in says how the server connects: an SSH key, a password, or a FreeIPA service account (which also lets you import hosts and checks their SSH host keys against IPA). The account needs root through sudo (passwordless, or with its password). Policies choose a sign-in for all their computers, or each computer uses its own." />
+                    <TextBlock Text="Sign-ins" FontWeight="SemiBold" Margin="0,0,0,4" />
+                    <DataGrid x:Name="ProfilesGrid" MaxHeight="220" RowHeight="30" SelectionMode="Single" IsReadOnly="True" MouseDoubleClick="ProfileEdit_Click">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="*" />
+                            <DataGridTextColumn Header="Type" Binding="{Binding TypeText}" Width="110" />
+                            <DataGridTextColumn Header="User" Binding="{Binding Username}" Width="140" />
+                            <DataGridTextColumn Header="Root access" Binding="{Binding SudoText}" Width="160" />
+                            <DataGridTextColumn Header="Used by" Binding="{Binding UsedBy}" Width="70" />
+                        </DataGrid.Columns>
+                    </DataGrid>
+                    <WrapPanel Margin="0,8,0,0">
+                        <Button Content="New sign-in…" Style="{StaticResource PrimaryButton}" Click="ProfileNew_Click" Margin="0,0,8,8" />
+                        <Button Content="Edit…" Click="ProfileEdit_Click" Margin="0,0,8,8" />
+                        <Button Content="Test FreeIPA" Click="ProfileTest_Click" Margin="0,0,8,8" ToolTip="Signs in to FreeIPA with the selected sign-in" />
+                        <Button Content="Delete" Style="{StaticResource DangerButton}" Click="ProfileDelete_Click" Margin="0,0,8,8" />
+                    </WrapPanel>
+
+                    <TextBlock Text="Package cache" FontWeight="SemiBold" Margin="0,10,0,4" />
+                    <StackPanel Orientation="Horizontal" Margin="0,2">
+                        <CheckBox x:Name="LinuxCacheEnabled" Content="Cache apt packages on this server, on port" VerticalAlignment="Center" />
+                        <TextBox x:Name="LinuxCachePort" Width="70" Margin="8,0" />
+                        <TextBlock Text="(plain HTTP; only computers you've added can use it)" VerticalAlignment="Center" Style="{StaticResource Muted}" />
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Margin="0,6">
+                        <TextBlock Text="Work on up to" VerticalAlignment="Center" Style="{StaticResource Muted}" />
+                        <TextBox x:Name="LinuxParallel" Width="56" Margin="8,0" />
+                        <TextBlock Text="computers at once" VerticalAlignment="Center" Style="{StaticResource Muted}" />
+                    </StackPanel>
+                    <TextBlock x:Name="LinuxCacheInfo" Style="{StaticResource Caption}" TextWrapping="Wrap" LineHeight="18" Margin="0,4,0,0" />
+                    <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                        <Button Content="Save" Style="{StaticResource PrimaryButton}" Click="LinuxSave_Click" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- ============ Notifications (server) ============ -->
+            <Border x:Name="NotifyCard" Style="{StaticResource Card}" Margin="0,0,0,16">
+                <StackPanel>
+                    <TextBlock Text="Notifications" Style="{StaticResource H2}" />
+                    <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,12" LineHeight="20"
+                               Text="Everything appears under Notifications in the app. Choose what is also sent by email and to ntfy (phone push). Messages are grouped so you don't get one per computer; failures are sent straight away. Linux users are also told in their terminal before updates and restarts (set per policy)." />
+                    <TextBlock Text="Email (SMTP)" FontWeight="SemiBold" Margin="0,0,0,4" />
+                    <CheckBox x:Name="SmtpEnabled" Content="Send email" Margin="0,2" />
+                    <Grid Margin="22,4,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="150" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition />
+                        </Grid.RowDefinitions>
+                        <TextBlock Text="Server and port" Style="{StaticResource Muted}" VerticalAlignment="Center" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="0,3">
+                            <TextBox x:Name="SmtpHost" Width="260" ToolTip="e.g. smtp.office365.com, smtp.gmail.com" />
+                            <TextBox x:Name="SmtpPort" Width="60" Margin="8,0" />
+                            <CheckBox x:Name="SmtpTls" Content="STARTTLS" VerticalAlignment="Center" ToolTip="Port 587 with STARTTLS is recommended. Port 465 (implicit TLS) isn't supported." />
+                        </StackPanel>
+                        <TextBlock Grid.Row="1" Text="Username" Style="{StaticResource Muted}" VerticalAlignment="Center" />
+                        <TextBox x:Name="SmtpUser" Grid.Row="1" Grid.Column="1" Width="260" HorizontalAlignment="Left" Margin="0,3" ToolTip="Leave empty for a relay that doesn't need a sign-in" />
+                        <TextBlock Grid.Row="2" Text="Password" Style="{StaticResource Muted}" VerticalAlignment="Center" />
+                        <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" Margin="0,3">
+                            <PasswordBox x:Name="SmtpPassword" Width="260" />
+                            <TextBlock x:Name="SmtpPasswordNote" Style="{StaticResource Caption}" VerticalAlignment="Center" Margin="8,0,0,0" />
+                        </StackPanel>
+                        <TextBlock Grid.Row="3" Text="From" Style="{StaticResource Muted}" VerticalAlignment="Center" />
+                        <TextBox x:Name="SmtpFrom" Grid.Row="3" Grid.Column="1" Width="260" HorizontalAlignment="Left" Margin="0,3" />
+                        <TextBlock Grid.Row="4" Text="To" Style="{StaticResource Muted}" VerticalAlignment="Center" />
+                        <TextBox x:Name="SmtpTo" Grid.Row="4" Grid.Column="1" Width="420" HorizontalAlignment="Left" Margin="0,3" ToolTip="One or more addresses, separated by commas or semicolons" />
+                        <Button Grid.Row="5" Grid.Column="1" Content="Send test email" Click="TestEmail_Click" HorizontalAlignment="Left" Margin="0,6,0,0" ToolTip="Saves first, then sends" />
+                    </Grid>
+
+                    <TextBlock Text="ntfy" FontWeight="SemiBold" Margin="0,14,0,4" />
+                    <CheckBox x:Name="NtfyEnabled" Content="Send to ntfy" Margin="0,2" />
+                    <Grid Margin="22,4,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="150" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition />
+                        </Grid.RowDefinitions>
+                        <TextBlock Text="Server" Style="{StaticResource Muted}" VerticalAlignment="Center" />
+                        <TextBox x:Name="NtfyUrl" Grid.Column="1" Width="320" HorizontalAlignment="Left" Margin="0,3" ToolTip="https://ntfy.sh or your own ntfy server" />
+                        <TextBlock Grid.Row="1" Text="Topic" Style="{StaticResource Muted}" VerticalAlignment="Center" />
+                        <TextBox x:Name="NtfyTopic" Grid.Row="1" Grid.Column="1" Width="320" HorizontalAlignment="Left" Margin="0,3" ToolTip="On public ntfy.sh, anyone who knows the topic can read it: use a long random name or an access token" />
+                        <TextBlock Grid.Row="2" Text="Access token" Style="{StaticResource Muted}" VerticalAlignment="Center" />
+                        <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" Margin="0,3">
+                            <PasswordBox x:Name="NtfyToken" Width="320" />
+                            <TextBlock x:Name="NtfyTokenNote" Style="{StaticResource Caption}" VerticalAlignment="Center" Margin="8,0,0,0" />
+                        </StackPanel>
+                        <Button Grid.Row="3" Grid.Column="1" Content="Send test notification" Click="TestNtfy_Click" HorizontalAlignment="Left" Margin="0,6,0,0" ToolTip="Saves first, then sends" />
+                    </Grid>
+
+                    <TextBlock Text="What to send" FontWeight="SemiBold" Margin="0,14,0,4" />
+                    <Grid x:Name="EventGrid" Margin="0,2">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="80" />
+                            <ColumnDefinition Width="80" />
+                        </Grid.ColumnDefinitions>
+                    </Grid>
+                    <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                        <TextBlock Text="Group messages for" VerticalAlignment="Center" Style="{StaticResource Muted}" />
+                        <TextBox x:Name="NotifyBatch" Width="50" Margin="8,0" />
+                        <TextBlock Text="minutes · daily summary at" VerticalAlignment="Center" Style="{StaticResource Muted}" />
+                        <TextBox x:Name="NotifySummaryHour" Width="40" Margin="8,0" />
+                        <TextBlock Text=":00 · computer offline after" VerticalAlignment="Center" Style="{StaticResource Muted}" />
+                        <TextBox x:Name="NotifyOffline" Width="40" Margin="8,0" />
+                        <TextBlock Text="hours" VerticalAlignment="Center" Style="{StaticResource Muted}" />
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                        <Button Content="Save" Style="{StaticResource PrimaryButton}" Click="NotifySave_Click" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
             <!-- ============ Package managers ============ -->
             <Border Style="{StaticResource Card}" Margin="0,0,0,16">
                 <StackPanel>

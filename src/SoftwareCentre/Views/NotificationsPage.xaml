@@ -1,0 +1,54 @@
+<UserControl x:Class="SoftwareCentre.Views.NotificationsPage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:SoftwareCentre">
+    <UserControl.Resources>
+        <local:ToneBrushConverter x:Key="Tone" />
+        <local:ToneBrushConverter x:Key="ToneSoft" Soft="True" />
+    </UserControl.Resources>
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <DockPanel Margin="0,0,0,12">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <Button Content="Mark all read" Click="MarkRead_Click" Margin="0,0,8,0" />
+                <Button Content="Clear" Click="Clear_Click" Margin="0,0,8,0" />
+                <Button Content="Email and ntfy settings…" Click="Settings_Click" />
+            </StackPanel>
+            <StackPanel Orientation="Horizontal">
+                <ComboBox x:Name="Filter" Width="200" SelectionChanged="Filter_Changed">
+                    <ComboBoxItem Content="All notifications" IsSelected="True" />
+                    <ComboBoxItem Content="Unread" />
+                    <ComboBoxItem Content="Warnings and errors" />
+                    <ComboBoxItem Content="Linux computers" />
+                </ComboBox>
+                <TextBlock x:Name="Summary" Style="{StaticResource Muted}" VerticalAlignment="Center" Margin="14,0,0,0" />
+            </StackPanel>
+        </DockPanel>
+        <DataGrid x:Name="Table" Grid.Row="1" RowHeight="34" SelectionMode="Extended" RowDetailsVisibilityMode="VisibleWhenSelected">
+            <DataGrid.Columns>
+                <DataGridTextColumn Header="Time" Binding="{Binding At, StringFormat='dd MMM HH:mm'}" Width="110" />
+                <DataGridTemplateColumn Header="Level" Width="90">
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <Border Style="{StaticResource Badge}" Background="{Binding Tone, Converter={StaticResource ToneSoft}}">
+                                <TextBlock Text="{Binding Level}" FontSize="11" Foreground="{Binding Tone, Converter={StaticResource Tone}}" />
+                            </Border>
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+                <DataGridTextColumn Header="" Binding="{Binding Dot}" Width="22" />
+                <DataGridTextColumn Header="Notification" Binding="{Binding Title}" Width="*" />
+                <DataGridTextColumn Header="Computer" Binding="{Binding Computer}" Width="170" />
+                <DataGridTextColumn Header="Sent to" Binding="{Binding SentTo}" Width="150" />
+            </DataGrid.Columns>
+            <DataGrid.RowDetailsTemplate>
+                <DataTemplate>
+                    <TextBox Text="{Binding Body, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" Margin="12,0,12,8" BorderThickness="0" Background="{DynamicResource SurfaceAltBrush}" />
+                </DataTemplate>
+            </DataGrid.RowDetailsTemplate>
+        </DataGrid>
+    </Grid>
+</UserControl>

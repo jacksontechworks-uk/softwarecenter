@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using SoftwareCentre.Core.Linux;
 using SoftwareCentre.Core.Packages;
 using SoftwareCentre.Core.Protocol;
 using SoftwareCentre.Core.Util;
@@ -10,6 +11,7 @@ public sealed class ClientRecord
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     /// <summary>Short, human-friendly identifier (SC-XXXX-XXXX). Survives Windows reinstalls and hardware replacement.</summary>
     public string Code { get; set; } = "";
+    public bool OfflineNotified { get; set; }
     /// <summary>Policy identifier this computer had on its previous server; it waits here until that policy is imported.</summary>
     public string? AwaitingPolicyCode { get; set; }
     public string Hostname { get; set; } = "";
@@ -118,6 +120,10 @@ public sealed class PolicyNode
     /// <summary>Disabled policies keep their settings but deploy nothing (no installs, no updates) until enabled again.</summary>
     public bool Enabled { get; set; } = true;
     public PolicyUpdateMode UpdateMode { get; set; } = PolicyUpdateMode.Automatic;
+    /// <summary>Windows or Linux; chosen when the policy is created and never changed. Folders ignore it.</summary>
+    public PolicyPlatform Platform { get; set; } = PolicyPlatform.Windows;
+    public LinuxPolicySettings Linux { get; set; } = new();
+    [JsonIgnore] public bool IsLinux => IsPolicy && Platform == PolicyPlatform.Linux;
     /// <summary>When automatic updates run (immediately or in a maintenance window) and the restart behaviour.</summary>
     public UpdateSchedule Schedule { get; set; } = new();
     public string? ParentId { get; set; }
@@ -139,6 +145,7 @@ public sealed class PolicyNode
         var c = (PolicyNode)MemberwiseClone();
         c.Items = Items.Select(i => i.Clone()).ToList();
         c.Schedule = (Schedule ?? new UpdateSchedule()).Clone();
+        c.Linux = (Linux ?? new LinuxPolicySettings()).Clone();
         return c;
     }
 }
@@ -149,11 +156,47 @@ public static class PolicyTree
     public sealed record Effective(SoftwareItem Item, string FromNodeId);
 
     /// <summary>Software that computers placed in <paramref name="nodeId"/> receive, with the node each item comes from.</summary>
-    public static List<Effective> EffectiveItems(IReadOnlyList<PolicyNode> nodes, string? nodeId)
+    /// <summary>
+    /// Software a computer placed at <paramref name="nodeId"/> receives. Windows computers get winget/Chocolatey apps
+    /// from Windows policies; with <paramref name="linux"/> the Linux packages from Linux policies are returned instead.
+    /// </summary>
+    public static List<Effective> EffectiveItems(IReadOnlyList<PolicyNode> nodes, string? nodeId, bool linux = false)
     {
         var result = new List<Effective>();
         Collect(nodes, nodeId, result, 0, new HashSet<string>());
-        return result.GroupBy(e => e.Item.Key).Select(g => g.First()).ToList();
+        return result.Where(e => (e.Item.Source == PackageSource.Linux) == linux)
+            .GroupBy(e => e.Item.Key).Select(g => g.First()).ToList();
+    }
+
+    /// <summary>Policies a computer at this node gets software from (whether or not they currently have items).</summary>
+    public static HashSet<string> PolicyChain(IReadOnlyList<PolicyNode> nodes, string? nodeId)
+    {
+        var ids = new HashSet<string>();
+        var n = nodes.FirstOrDefault(x => x.Id == nodeId);
+        var guard = 0;
+        while (n != null && guard++ < 64)
+        {
+            if (n.IsPolicy) ids.Add(n.Id);
+            var above = n.IsPolicy ? (n.InheritParent ? NearestPolicyAbove(nodes, n) : null)
+                : n.ParentId == null ? n.InheritFromPolicyId : n.InheritParent ? n.ParentId : null;
+            n = nodes.FirstOrDefault(x => x.Id == above);
+        }
+        return ids;
+    }
+
+    /// <summary>The nearest Linux policy that applies at a node (its update, restart and sign-in settings).</summary>
+    public static PolicyNode? GoverningLinuxPolicy(IReadOnlyList<PolicyNode> nodes, string? nodeId)
+    {
+        var n = nodes.FirstOrDefault(x => x.Id == nodeId);
+        var guard = 0;
+        while (n != null && guard++ < 64)
+        {
+            if (n.IsPolicy && n.Platform == PolicyPlatform.Linux) return n;
+            var above = n.IsPolicy ? (n.InheritParent ? NearestPolicyAbove(nodes, n) : null)
+                : n.ParentId == null ? n.InheritFromPolicyId : n.InheritParent ? n.ParentId : null;
+            n = nodes.FirstOrDefault(x => x.Id == above);
+        }
+        return null;
     }
 
     static void Collect(IReadOnlyList<PolicyNode> nodes, string? nodeId, List<Effective> into, int depth, HashSet<string> seen)
@@ -364,6 +407,12 @@ public sealed class EnrolmentToken
 public sealed class ServerState
 {
     public List<ClientRecord> Clients { get; set; } = new();
+    public List<LinuxHost> LinuxHosts { get; set; } = new();
+    public List<CredentialProfile> CredentialProfiles { get; set; } = new();
+    public LinuxSettings Linux { get; set; } = new();
+    public NotificationSettings Notifications { get; set; } = new();
+    public List<NotificationItem> NotificationFeed { get; set; } = new();
+    public DateTimeOffset? LastSummaryAt { get; set; }
     public List<PolicyNode> Policies { get; set; } = new();
     public List<ReviewItem> Reviews { get; set; } = new();
     public AgentPolicy Policy { get; set; } = new();
@@ -423,6 +472,15 @@ public sealed class AdminSnapshot
     public bool HasNvdApiKey { get; set; }
     public string JoinKey { get; set; } = "";
     public Repository.UpdateCacheStatus? Cache { get; set; }
+    public List<LinuxHost> LinuxHosts { get; set; } = new();
+    public List<CredentialProfileView> CredentialProfiles { get; set; } = new();
+    public LinuxSettings Linux { get; set; } = new();
+    /// <summary>Notification settings with secrets removed (HasSmtpPassword / HasNtfyToken tell whether they're set).</summary>
+    public NotificationSettings Notifications { get; set; } = new();
+    public bool HasSmtpPassword { get; set; }
+    public bool HasNtfyToken { get; set; }
+    public List<NotificationItem> NotificationFeed { get; set; } = new();
+    public int UnreadNotifications { get; set; }
     /// <summary>Size of the local winget repository folder (0 when not used).</summary>
     public long RepositoryBytes { get; set; }
     public bool RepositoryEnabled { get; set; }

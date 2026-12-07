@@ -96,6 +96,25 @@ public sealed class AdminClient : IDisposable
     public Task SetPolicyAsync(AgentPolicy p) => Send<object>(HttpMethod.Put, "api/admin/policy", p);
     public Task<EnrolmentTokenResponse?> CreateEnrolmentTokenAsync(EnrolmentTokenRequest r) => Send<EnrolmentTokenResponse>(HttpMethod.Post, "api/admin/enrolment-tokens", r);
     public Task ReloadBrandingAsync() => Post("api/admin/branding/reload");
+
+    // Linux
+    public Task<Dictionary<string, string>> LinuxActivityAsync() => Get<Dictionary<string, string>>("api/admin/linux/activity");
+    public Task<Linux.LinuxProbeResult?> ProbeLinuxAsync(Linux.LinuxHostInput r) => Send<Linux.LinuxProbeResult>(HttpMethod.Post, "api/admin/linux/probe", r);
+    public Task AddLinuxHostAsync(Linux.LinuxHostInput r) => Send<object>(HttpMethod.Post, "api/admin/linux/hosts", r);
+    public Task EditLinuxHostAsync(Linux.LinuxHostInput r) => Send<object>(HttpMethod.Put, "api/admin/linux/hosts", r);
+    public Task RemoveLinuxHostAsync(string id) => Send<object>(HttpMethod.Delete, $"api/admin/linux/hosts/{Uri.EscapeDataString(id)}", null);
+    public Task LinuxActionAsync(Linux.LinuxActionRequest r) => Send<object>(HttpMethod.Post, "api/admin/linux/action", r);
+    public Task<List<Linux.IpaHost>> IpaHostsAsync(string profileId) => Get<List<Linux.IpaHost>>($"api/admin/linux/ipa-hosts/{Uri.EscapeDataString(profileId)}");
+    public Task<string?> SaveCredentialProfileAsync(Linux.CredentialProfileInput r) => Send<string>(HttpMethod.Post, "api/admin/linux/profiles", r);
+    public Task DeleteCredentialProfileAsync(string id) => Send<object>(HttpMethod.Delete, $"api/admin/linux/profiles/{Uri.EscapeDataString(id)}", null);
+    public Task<string?> TestCredentialProfileAsync(string id) => Send<string>(HttpMethod.Post, $"api/admin/linux/profiles/{Uri.EscapeDataString(id)}/test", new { });
+    public Task SaveLinuxSettingsAsync(Linux.LinuxSettings r) => Send<object>(HttpMethod.Put, "api/admin/linux/settings", r);
+
+    // Notifications
+    public Task SaveNotificationSettingsAsync(NotificationSettingsInput r) => Send<object>(HttpMethod.Put, "api/admin/notifications/settings", r);
+    public Task TestNotificationAsync(string channel) => Send<object>(HttpMethod.Post, $"api/admin/notifications/test/{channel}", new { });
+    public Task MarkNotificationsReadAsync() => Post("api/admin/notifications/read");
+    public Task ClearNotificationsAsync() => Post("api/admin/notifications/clear");
     public Task<Repository.UpdateCacheStatus> CacheAsync() => Get<Repository.UpdateCacheStatus>("api/admin/cache");
     public Task<Repository.UpdateCacheStatus?> SaveCacheSettingsAsync(Repository.UpdateCacheSettings s) => Send<Repository.UpdateCacheStatus>(HttpMethod.Put, "api/admin/cache/settings", s);
     public Task ScanUpdatesAsync() => Post("api/admin/cache/scan");

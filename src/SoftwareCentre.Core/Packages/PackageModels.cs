@@ -1,6 +1,7 @@
 namespace SoftwareCentre.Core.Packages;
 
-public enum PackageSource { Winget, Chocolatey }
+/// <summary>Linux = a distro package (apt/dnf/zypper) managed over SSH by a Linux policy.</summary>
+public enum PackageSource { Winget, Chocolatey, Linux }
 public enum InstallScope { User, Machine }
 public enum PackageAction { Install, Upgrade, Uninstall }
 

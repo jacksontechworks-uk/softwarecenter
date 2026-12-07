@@ -83,6 +83,8 @@ public sealed class UpdateCache
     static readonly HttpClient Web = new() { Timeout = TimeSpan.FromMinutes(30) };
 
     public static string Root => Path.Combine(AppPaths.MachineData, "Updates");
+    /// <summary>Called with "App 1.2.3" entries when a scan finds new versions.</summary>
+    public Action<List<string>>? OnNewVersions { get; set; }
     static string IndexPath => Path.Combine(Root, "index.json");
     static string ScanPath => Path.Combine(Root, "scan.json");
 
@@ -245,7 +247,11 @@ public sealed class UpdateCache
         _status.LastScan = DateTimeOffset.Now;
         if (s.Enabled) Cleanup(log: true);
         Persist();
-        if (found.Count > 0) AuditLog.Warn("Updates", $"New versions available for policy software: {string.Join(", ", found)}.");
+        if (found.Count > 0)
+        {
+            AuditLog.Warn("Updates", $"New versions available for policy software: {string.Join(", ", found)}.");
+            OnNewVersions?.Invoke(found);
+        }
         AuditLog.Success("Updates", $"Update scan finished: {targets.Count} app(s) checked{(s.Enabled ? $", {downloaded} new version(s) cached" : "")}.");
     }
 
@@ -413,7 +419,7 @@ public sealed class UpdateCache
     {
         lock (_gate)
         {
-            foreach (var sub in new[] { "winget", "choco", ".tmp" })
+            foreach (var sub in new[] { "winget", "choco", "linux", ".tmp" })
                 try { Directory.Delete(Path.Combine(Root, sub), true); } catch { }
             _index.Clear();
         }

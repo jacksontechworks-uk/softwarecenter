@@ -62,6 +62,8 @@ public partial class SettingsPage : UserControl, IPage
         if (_mode == AppMode.Server) await RefreshRepoAsync(loadSettings: !_repoLoaded);
         if (_mode == AppMode.Server && ServerRoleInstaller.IsInstalled) await LoadNetworkAsync();
         CacheCard.Visibility = _mode == AppMode.Server ? Visibility.Visible : Visibility.Collapsed;
+        LinuxCard.Visibility = NotifyCard.Visibility = CacheCard.Visibility;
+        if (_mode == AppMode.Server) LoadServerExtras();
         if (_mode == AppMode.Server) await RefreshCacheAsync(loadSettings: !_cacheLoaded);
         UpdateInfo.Text = $"You are running {SystemInfo.AppVersion}. Updates come from github.com/{AppSettings.Current.UpdateRepository}. Installing an update stops the Software Centre services, replaces the program, restarts the services and relaunches the app. Agents follow the server's agent update setting.";
         AutoCheck.IsChecked = AppSettings.Current.CheckForAppUpdates;

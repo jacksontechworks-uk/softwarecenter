@@ -38,7 +38,9 @@ Requires Windows 10 1809+, Windows 11, or Windows Server 2019+ (x64).
 ## Features
 
 **Policies (server)**
-- A tree of **policies** and **folders**, with drag and drop. See [How policies and folders work](#how-policies-and-folders-work).
+- A tree of **policies** and **folders**, with drag and drop. Policies are **Windows** or **Linux**.
+- **Linux computers** managed over SSH (apt, dnf, zypper), with FreeIPA sign-in and import, and an optional apt package cache. See [Linux computers](#linux-computers).
+- **Notifications** in the app, by email (SMTP) and ntfy. See [Notifications](#notifications). See [How policies and folders work](#how-policies-and-folders-work).
 - Approved self-service requests can be added to a policy, or to individual computers.
 - **Policy files & backup**: every policy (with its folders, software and member computers) is saved as a file in `%ProgramData%\SoftwareCentre\Policies`. **Export / Import** in the Policies window saves or restores everything, optionally with the **server identity** (certificate and join key). After reinstalling the server, existing agents then reconnect by themselves, keeping their identifiers and policies. If the server starts with no policies but finds policy files, it restores them automatically.
 - **Verification**: after an import (or on demand with *Verify agents*), each agent reports the policy and software it has, and the server shows ✓ or a mismatch per computer.
@@ -141,6 +143,31 @@ Policies handle installs **and** updates for their software. Open a policy to se
 - The sidebar card shows how much space the update cache and the local repository use.
 
 Policies from earlier versions are converted automatically: top-level policies stay policies, folders with software become policies that inherit, and empty folders stay folders.
+
+## Linux computers
+
+Linux computers are managed by the server **over SSH, with no agent installed**. Windows and Linux are kept apart: when you create a policy you choose **Windows** or **Linux** (this can't be changed), and each kind of computer only goes in policies of its own platform. Folders can contain both.
+
+**Setting up**
+1. **Settings → Linux computers → New sign-in…**: an SSH key (recommended), a password, or a **FreeIPA** service account. The SSH account needs root through sudo. Commands run as `sudo sh -c …`, so in practice it needs full sudo rights (`NOPASSWD` recommended, or sudo with its password), or sign in as root.
+2. **Policies → New policy → Linux**: choose the sign-in used for all its computers (or let each computer use its own), how often to check (1–24 h), all updates or security only, packages to install, and the usual update mode, schedule and restart settings.
+3. **+ Linux computer…**: enter the address. The server connects and shows the **SSH host key** for you to confirm (compare it with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the computer), and checks sudo. From then on it refuses to connect if the key changes. With FreeIPA, **Import from FreeIPA…** adds hosts from IPA, verifying their host keys against IPA's record.
+
+**Supported**: apt (Debian, Ubuntu), dnf / yum (Rocky, Alma, RHEL, Fedora) and zypper (openSUSE, SLES). Security-only updates use each package manager's security metadata. Held apps are kept at their version with apt-mark hold, dnf `--exclude` or zypper locks. Before updates and restarts, signed-in users are warned with `wall`.
+
+**Package cache**: optionally, the server acts as an **apt caching proxy** on a plain-HTTP port (default 8532, opened in the Windows Firewall). Only Linux computers you've added may use it. Packages are still verified by apt's signatures. Policies with *Use the package cache* ticked get `/etc/apt/apt.conf.d/90softwarecentre-proxy` pointing at the server. HTTPS sources still download directly, and dnf / zypper aren't cached yet.
+
+## Notifications
+
+Everything appears on the **Notifications** page (with an unread count in the sidebar). Under **Settings → Notifications** you can also send events by **email** (SMTP with STARTTLS, usually port 587; port 465 isn't supported) and to **ntfy** (ntfy.sh or self-hosted; on public ntfy.sh use a hard-to-guess topic or an access token). Choose per event:
+- the daily summary of computers needing updates;
+- new versions;
+- failures;
+- restarts;
+- offline computers;
+- Linux security updates, restarts needed and unreachable computers.
+
+Messages are grouped (15 minutes by default) and failures are sent within a minute. Passwords and tokens are stored encrypted on the server.
 
 ## Command line
 
