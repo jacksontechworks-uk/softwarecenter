@@ -186,6 +186,14 @@ public sealed class CredentialProfileInput
     public bool VerifyHostKeysWithIpa { get; set; } = true;
 }
 
+/// <summary>Editable details of a Linux computer.</summary>
+public sealed class LinuxHostDetails
+{
+    public string Name { get; set; } = "";
+    public string Address { get; set; } = "";
+    public int Port { get; set; } = 22;
+}
+
 /// <summary>Add (or test) a Linux computer.</summary>
 public sealed class LinuxHostInput
 {

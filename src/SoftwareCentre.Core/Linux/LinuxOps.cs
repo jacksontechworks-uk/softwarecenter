@@ -61,6 +61,27 @@ public static class LinuxOps
         _ => "true",
     };
 
+    /// <summary>Refreshes the package lists (its output is shown live).</summary>
+    public static string RefreshCommand(PackageFamily f) => f switch
+    {
+        PackageFamily.Apt => "apt-get update",
+        PackageFamily.Dnf => "dnf makecache --refresh",
+        PackageFamily.Yum => "yum makecache",
+        PackageFamily.Zypper => "zypper -n refresh",
+        _ => "true",
+    };
+
+    /// <summary>Lists updates from the package lists already refreshed.</summary>
+    public static string ListUpdatesCommand(PackageFamily f) =>
+        CheckUpdatesCommand(f).Replace("apt-get update -q 1>&2; ", "").Replace(" --refresh", "").Replace("zypper -n refresh 1>&2; ", "");
+
+    /// <summary>Compares versions as package managers print them, ignoring an epoch prefix ("1:").</summary>
+    public static bool SameVersion(string? a, string? b)
+    {
+        static string Norm(string? v) { v = (v ?? "").Trim(); var i = v.IndexOf(':'); return i is > 0 and < 4 && v[..i].All(char.IsDigit) ? v[(i + 1)..] : v; }
+        return a != null && b != null && Norm(a) == Norm(b);
+    }
+
     public static List<LinuxUpdate> ParseUpdates(PackageFamily f, string output)
     {
         var list = new List<LinuxUpdate>();

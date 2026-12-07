@@ -15,6 +15,10 @@ public sealed class ClientRecord
     /// <summary>Policy identifier this computer had on its previous server; it waits here until that policy is imported.</summary>
     public string? AwaitingPolicyCode { get; set; }
     public string Hostname { get; set; } = "";
+    /// <summary>Name shown in the console instead of the host name (set by an administrator).</summary>
+    public string? DisplayName { get; set; }
+    /// <summary>The display name, or the host name when none is set.</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public string Name => string.IsNullOrWhiteSpace(DisplayName) ? Hostname : DisplayName!;
     public string? Domain { get; set; }
     public List<string> Macs { get; set; } = new();
     public List<string> IpAddresses { get; set; } = new();
@@ -512,6 +516,8 @@ public sealed class ClientView
 
     [JsonIgnore] public string Id => Record.Id;
     [JsonIgnore] public string Hostname => Record.Hostname;
+    /// <summary>Display name or host name, for showing in the console.</summary>
+    [JsonIgnore] public string Name => Record.Name;
     [JsonIgnore] public string StatusText => Record.Status switch
     {
         ClientStatus.Pending => "Awaiting approval",
@@ -580,4 +586,9 @@ public sealed class EnrolmentTokenResponse
 public sealed class NvdKeyRequest
 {
     public string? ApiKey { get; set; }
+}
+
+public sealed class ClientDetails
+{
+    public string? DisplayName { get; set; }
 }

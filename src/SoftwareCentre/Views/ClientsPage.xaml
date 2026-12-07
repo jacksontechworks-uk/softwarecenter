@@ -106,7 +106,8 @@
                         </DataTemplate>
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
-                <DataGridTextColumn Header="Hostname" Binding="{Binding Hostname}" Width="1.1*" FontWeight="SemiBold" />
+                <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="1.1*" FontWeight="SemiBold" />
+                <DataGridTextColumn Header="Host name / address" Binding="{Binding Hostname}" Width="1*" />
                 <DataGridTextColumn Header="OS" Binding="{Binding OsText}" Width="1.1*" SortMemberPath="OsSort" />
                 <DataGridTextColumn Header="Identifier" Binding="{Binding Code}" Width="115" FontFamily="Consolas" />
                 <DataGridTextColumn Header="Policy" Binding="{Binding PolicyPath}" Width="1.4*" />
@@ -126,6 +127,7 @@
                     <StackPanel Margin="18">
                         <TextBlock x:Name="DHost" Style="{StaticResource H2}" />
                         <TextBlock x:Name="DSummary" Style="{StaticResource Muted}" LineHeight="20" />
+                        <local:ComputerDetailsEditor x:Name="DEditor" />
                         <TextBlock Text="ASSIGNED SOFTWARE" Style="{StaticResource Caption}" FontWeight="SemiBold" Margin="0,16,0,6" />
                         <TextBlock x:Name="DRules" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,6" />
                         <ItemsControl x:Name="DDesired">

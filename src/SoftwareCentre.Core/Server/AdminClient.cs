@@ -114,6 +114,8 @@ public sealed class AdminClient : IDisposable
     public Task<Linux.LinuxPackageSearchResult> SearchLinuxPackagesAsync(string q, IEnumerable<Linux.RepoFamily> families) =>
         Get<Linux.LinuxPackageSearchResult>($"api/admin/linux/packages/search?q={Uri.EscapeDataString(q)}&f={string.Join(",", families.Select(f => (int)f))}");
     public Task<WindowsAccount> WindowsDeployAccountAsync(string profileId) => Get<WindowsAccount>($"api/admin/credentials/{Uri.EscapeDataString(profileId)}/windows");
+    public Task EditLinuxHostDetailsAsync(string id, Linux.LinuxHostDetails d) => Send<object>(HttpMethod.Put, $"api/admin/linux/hosts/{Uri.EscapeDataString(id)}/details", d);
+    public Task SetClientDetailsAsync(string id, ClientDetails d) => Send<object>(HttpMethod.Put, $"api/admin/clients/{Uri.EscapeDataString(id)}/details", d);
     public Task SaveLinuxSettingsAsync(Linux.LinuxSettings r) => Send<object>(HttpMethod.Put, "api/admin/linux/settings", r);
 
     // Notifications

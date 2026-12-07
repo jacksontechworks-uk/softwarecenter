@@ -95,8 +95,25 @@ public sealed class SshSession : IDisposable
         return new SshResult(Exit(cmd), output, cmd.Error);
     }, ct);
 
-    /// <summary>Receives every line the root commands print (stdout and stderr), for the live terminal view.</summary>
-    public Action<string>? Output { get; set; }
+    /// <summary>Receives every line the root commands print (stdout and stderr separately), for the live output view.</summary>
+    public Action<TaskStream, string>? Output { get; set; }
+
+    /// <summary>Checks the computer accepts TCP connections on the SSH port (before signing in), to tell network problems from sign-in ones.</summary>
+    public static async Task TcpCheckAsync(string host, int port, TimeSpan timeout, CancellationToken ct)
+    {
+        using var tcp = new System.Net.Sockets.TcpClient();
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(timeout);
+        try { await tcp.ConnectAsync(host, port, cts.Token); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new TimeoutException($"No answer from {host} on port {port} within {timeout.TotalSeconds:0} seconds. Check the computer is on and its address is right.");
+        }
+        catch (System.Net.Sockets.SocketException ex)
+        {
+            throw new InvalidOperationException($"Can't reach {host} on port {port}: {ex.Message}");
+        }
+    }
 
     string Wrap(string command) => _sudo switch
     {
@@ -128,14 +145,14 @@ public sealed class SshSession : IDisposable
             var bytes = Encoding.UTF8.GetBytes(_sudoPassword + "\n");
             input.Write(bytes, 0, bytes.Length);
         }
-        var pumps = Task.WhenAll(Pump(cmd.OutputStream, stdout), Pump(cmd.ExtendedOutputStream, stderr));
+        var pumps = Task.WhenAll(Pump(cmd.OutputStream, stdout, TaskStream.Stdout), Pump(cmd.ExtendedOutputStream, stderr, TaskStream.Stderr));
         var cancelled = false;
         using (ct.Register(() =>
                {
                    cancelled = true;
                    _ = Task.Run(async () =>
                    {
-                       Output?.Invoke("^C Stopping…");
+                       Output?.Invoke(TaskStream.Info, "Stopping the command and everything it started…");
                        var kill = $"f={sidFile}; if [ -s $f ]; then s=$(tr -d ' ' < $f); if [ \"$s\" -gt 1 ] 2>/dev/null; then pkill -TERM -s \"$s\"; sleep 4; pkill -KILL -s \"$s\"; fi; fi; rm -f $f";
                        try { await RunRawRootAsync(kill, TimeSpan.FromSeconds(30)); } catch { }
                        try { cmd.CancelAsync(forceKill: true, millisecondsTimeout: 2000); } catch { }
@@ -146,7 +163,7 @@ public sealed class SshSession : IDisposable
             catch (OperationCanceledException) when (cancelled) { }
             catch (SshOperationTimeoutException)
             {
-                Output?.Invoke($"Timed out after {timeout.TotalMinutes:0} minutes.");
+                Output?.Invoke(TaskStream.Info, $"Timed out after {timeout.TotalMinutes:0} minutes.");
                 throw;
             }
             await Task.WhenAny(pumps, Task.Delay(TimeSpan.FromSeconds(10)));
@@ -155,14 +172,14 @@ public sealed class SshSession : IDisposable
         return new SshResult(Exit(cmd), stdout.ToString(), stderr.ToString());
     }
 
-    Task Pump(Stream stream, StringBuilder into) => Task.Run(() =>
+    Task Pump(Stream stream, StringBuilder into, TaskStream kind) => Task.Run(() =>
     {
         using var reader = new StreamReader(stream, Encoding.UTF8);
         string? line;
         while ((line = reader.ReadLine()) != null)
         {
             lock (into) into.Append(line).Append('\n');
-            if (line.Length > 0) Output?.Invoke(line);
+            if (line.Length > 0) Output?.Invoke(kind, line);
         }
     });
 

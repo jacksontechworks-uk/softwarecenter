@@ -1,3 +1,34 @@
+## Software Centre 1.0.8.1
+
+Revision of 1.0.8: bug fixes and clearer deployment status.
+
+### Deployment status in stages
+- Linux tasks now show their **stages** instead of just "Installing". For example: establishing SSH connection → authenticating → checking administrative permissions → refreshing package repositories → identifying available updates → downloading packages → installing packages → verifying installed versions → reporting results to server.
+  - The current stage has a spinner, finished stages a ✓, failed ones a ✗, and unneeded ones a –. Each shows how long it took.
+  - The stages are real steps. The SSH port is tested before signing in, so a network problem and a sign-in problem show up separately.
+- **No made-up percentages.** Package managers don't report reliable progress, so each task shows the elapsed time and **last activity** instead. A warning appears when there has been no output for a while, so a slow download can be told apart from a stalled session.
+- **Success is never judged from output alone.**
+  - Every command's **exit code** is recorded.
+  - After installing, the **installed versions are checked** against what was expected, for example "12 of 12 updates verified".
+  - Packages that the package manager keeps back are reported as such.
+- The **connection status** is shown: connecting, connected, disconnected or failed.
+
+### Output in the Tasks bar (instead of a terminal)
+- The terminal panel is gone. Each task's **stdout and stderr** appear in the **Tasks bar** at the bottom of the window, with timestamps; stderr is shown in red. Choose a task to see its computer, OS, connection, stages, timing, exit code and output. **Show output** hides or shows the output; **Follow** keeps the newest line in view.
+- **Copy** and **Export…** save the whole task (stages, result and output) as a log.
+- **History is kept.** Finished tasks are saved on the server for 30 days, so you can reopen them after a restart.
+- **Tasks keep running when you leave.** They run on the server, so you can go to another page or close the console and come back to them from the Tasks bar.
+- **Details and output** on a Linux computer opens its latest task. Filter the bar by running or failed tasks.
+
+### Editing computers
+- On the **Computers** page and in **Policies**, selecting a computer now lets you edit its details in place.
+  - **Linux:** display name, **address** (host name or IP) and **SSH port**. Saving a new address reconnects straight away; you no longer need to remove and re-add the computer. The pinned SSH host key must still match, so a different machine at the new address is refused.
+  - **Windows:** **display name**. It's shown on the Computers page, in the policy tree, on the Dashboard and in notifications; the real host name is kept and shown too.
+- **Windows IP changes**: agents already report their IP addresses at every check-in. They now also check in straight away when their network changes (and drop old connections), so the console shows a new IP within seconds. Agents always connect to the server, so nothing has to be re-established from the server's side.
+
+### Other
+- The agent MSI now upgrades between revisions with the same first three numbers (for example 1.0.8 → 1.0.8.1).
+
 ## Software Centre 1.0.8
 
 Tidy-up of 1.0.7 after testing.

@@ -59,16 +59,16 @@ public partial class DashboardPage : UserControl, IPage
 
         // Windows agents' and Linux computers' results together, newest first.
         var linuxHistory = s.LinuxHosts.SelectMany(h => h.History.Select(x => (Host: h.Name + " (Linux)", x)));
-        Deployments.ItemsSource = history.Select(x => (Host: x.c.Hostname, x: x.h)).Concat(linuxHistory)
+        Deployments.ItemsSource = history.Select(x => (Host: x.c.Name, x: x.h)).Concat(linuxHistory)
             .OrderByDescending(x => x.x.Timestamp).Take(200).Select(x => new Deployment(
                 x.x.Timestamp.LocalDateTime.ToString("dd MMM HH:mm"), x.Host, string.IsNullOrEmpty(x.x.Name) ? x.x.Id : x.x.Name,
                 x.x.Action.ToString(), x.x.Success ? "Success" : "Failed", x.x.Trigger)).ToList();
 
         var attention = new List<AttentionItem>();
         foreach (var c in approved.Where(c => !c.Online))
-            attention.Add(new AttentionItem($"{c.Hostname} is not reachable", $"Last seen {Ui.Relative(c.Record.LastSeen)}. Check the PC is on and the agent service is running.", "", B("DangerBrush")));
+            attention.Add(new AttentionItem($"{c.Name} is not reachable", $"Last seen {Ui.Relative(c.Record.LastSeen)}. Check the PC is on and the agent service is running.", "", B("DangerBrush")));
         foreach (var c in clients.Where(c => c.Record.Status == ClientStatus.Pending))
-            attention.Add(new AttentionItem($"{c.Hostname} is waiting for approval", $"{c.Record.MacSummary} · registered {Ui.Relative(c.Record.RegisteredAt)}", "", B("WarningBrush")));
+            attention.Add(new AttentionItem($"{c.Name} is waiting for approval", $"{c.Record.MacSummary} · registered {Ui.Relative(c.Record.RegisteredAt)}", "", B("WarningBrush")));
         foreach (var r in s.Reviews.Where(r => r.Status == ReviewStatus.Pending).Take(10))
             attention.Add(new AttentionItem($"{r.Item.DisplayName} requested on {r.Hostname}", $"by {r.RequestedBy} · {Ui.Relative(r.RequestedAt)}{(r.InstalledBeforeReview ? " · already installed" : "")}", "", (Brush)FindResource("AccentBrush")));
         foreach (var g in updates.Where(u => !u.Hold).GroupBy(u => u.PolicyId).Take(10))
@@ -80,11 +80,11 @@ public partial class DashboardPage : UserControl, IPage
                 "\uE896", (Brush)FindResource("AccentBrush"), () => { PoliciesPage.RequestSelect("__updates"); MainWindow.Current?.Navigate("policies"); }));
         }
         foreach (var op in LinuxOpsMonitor.Running)
-            attention.Add(new AttentionItem($"{op.HostName}: {op.Title}", $"{op.Step}… · started {op.Started:HH:mm}. Click to watch it in the terminal.", "\uE895", (Brush)FindResource("AccentBrush"), () => MainWindow.Current?.Activity?.Show(op.Id)));
+            attention.Add(new AttentionItem($"{op.HostName}: {op.Title}", $"{op.Step}… · started {op.Started:HH:mm}. Click to see its stages and output.", "\uE895", (Brush)FindResource("AccentBrush"), () => MainWindow.Current?.Activity?.Show(op.Id)));
         foreach (var x in s.LinuxHosts.SelectMany(h => h.History.Where(x => !x.Success && x.Timestamp > since).Select(x => (h, x))).OrderByDescending(x => x.x.Timestamp).Take(5))
             attention.Add(new AttentionItem($"{x.x.Name} failed on {x.h.Name} (Linux)", x.x.Message, "\uE783", B("DangerBrush"), () => OpenPolicyItem(x.h.Id)));
         foreach (var x in history.Where(x => !x.h.Success && x.h.Timestamp > since).Take(10))
-            attention.Add(new AttentionItem($"{x.h.Name} failed on {x.c.Hostname}", x.h.Message, "", B("DangerBrush")));
+            attention.Add(new AttentionItem($"{x.h.Name} failed on {x.c.Name}", x.h.Message, "", B("DangerBrush")));
         foreach (var h in s.LinuxHosts.Where(h => h.LastError != null || h.IdentityMismatch).OrderBy(h => h.Name))
             attention.Add(new AttentionItem($"{h.Name} (Linux) can't be reached", h.IdentityMismatch ? "Its SSH host key changed — Software Centre won't connect until you check it." : h.LastError!, "\uE756", B("DangerBrush"), () => OpenPolicyItem(h.Id)));
         var lxSecurity = s.LinuxHosts.Where(h => h.LastError == null && h.Updates.Any(u => u.Security)).ToList();

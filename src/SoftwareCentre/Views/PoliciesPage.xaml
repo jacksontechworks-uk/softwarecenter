@@ -496,15 +496,10 @@
 
                 <!-- Linux computer -->
                 <Grid x:Name="LinuxHostPanel" Visibility="Collapsed">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" MinWidth="380" />
-                        <ColumnDefinition x:Name="LhTermColumn" Width="0" />
-                    </Grid.ColumnDefinitions>
                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0,0,6,0">
                     <StackPanel>
                         <DockPanel>
                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                                <CheckBox x:Name="LhShowTerminal" Content="Show terminal" VerticalAlignment="Center" Margin="0,0,12,0" Click="LhShowTerminal_Click" ToolTip="Show the commands and their output live, to the right" />
                                 <Button Content="Refresh" Click="LhRefresh_Click" Margin="0,0,12,0" Padding="10,3" ToolTip="Reload this computer's details from the server (they also refresh by themselves when a task finishes)" />
                                 <Border Style="{StaticResource Badge}" Background="{DynamicResource WarningSoftBrush}" VerticalAlignment="Center">
                                     <TextBlock Text="LINUX" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource WarningBrush}" />
@@ -513,10 +508,11 @@
                             <TextBlock x:Name="LhName" Style="{StaticResource H2}" />
                         </DockPanel>
                         <TextBlock x:Name="LhInfo" Style="{StaticResource Muted}" LineHeight="20" TextWrapping="Wrap" />
+                        <local:ComputerDetailsEditor x:Name="LhEditor" />
                         <Border x:Name="LhStatusBorder" CornerRadius="6" Padding="10,7" Margin="0,10,0,0">
                             <DockPanel>
                                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Button x:Name="LhOutputButton" Content="Output" Click="LhOutput_Click" Padding="10,2" Margin="8,0,0,0" ToolTip="Show the terminal output of the latest task" />
+                                    <Button x:Name="LhOutputButton" Content="Details and output" Click="LhOutput_Click" Padding="10,2" Margin="8,0,0,0" ToolTip="Open the latest task in the Tasks bar: its stages, timing and stdout / stderr" />
                                     <Button x:Name="LhStopButton" Content="Stop" Style="{StaticResource DangerButton}" Click="LhStop_Click" Padding="10,2" Margin="8,0,0,0" Visibility="Collapsed" />
                                 </StackPanel>
                                 <ContentControl x:Name="LhSpin" Focusable="False" Margin="0,0,8,0" VerticalAlignment="Center" />
@@ -575,7 +571,6 @@
                         </DataGrid>
                     </StackPanel>
                 </ScrollViewer>
-                <local:LinuxConsoleView x:Name="LhConsole" Grid.Column="1" Margin="12,0,0,0" Visibility="Collapsed" />
                 </Grid>
 
                 <!-- Updates -->
@@ -643,6 +638,7 @@
                 <StackPanel x:Name="ComputerPanel" Visibility="Collapsed">
                     <TextBlock x:Name="CompName" Style="{StaticResource H2}" />
                     <TextBlock x:Name="CompInfo" Style="{StaticResource Muted}" LineHeight="20" />
+                    <local:ComputerDetailsEditor x:Name="CompEditor" />
                     <Border x:Name="VerifyBorder" CornerRadius="6" Padding="10,7" Margin="0,10,0,0">
                         <TextBlock x:Name="VerifyText" TextWrapping="Wrap" />
                     </Border>

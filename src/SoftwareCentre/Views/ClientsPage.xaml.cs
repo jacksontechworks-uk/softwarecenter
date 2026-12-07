@@ -21,7 +21,10 @@ public sealed class ClientRow
     public bool IsLinux => Lx != null;
     public ClientRecord R => View!.Record;
     public string Id => Lx?.Id ?? R.Id;
-    public string Hostname => Lx?.Name ?? R.Hostname;
+    /// <summary>Real host name (Windows) or address (Linux): used to connect.</summary>
+    public string Hostname => Lx?.Address ?? R.Hostname;
+    /// <summary>Name shown in the console: the display name, or the host name.</summary>
+    public string Name => Lx?.Name ?? R.Name;
     public string Code => Lx?.Code ?? R.Code;
     public string PolicyPath => _policyPath ?? View!.PolicyPath;
     public string OsText => Lx != null
@@ -110,7 +113,7 @@ public partial class ClientsPage : UserControl, IPage
         };
         if (!ok) return false;
         var f = Filter?.Text.Trim() ?? "";
-        return f.Length == 0 || r.Hostname.Contains(f, StringComparison.OrdinalIgnoreCase) || r.Ip.Contains(f) || r.OsText.Contains(f, StringComparison.OrdinalIgnoreCase) ||
+        return f.Length == 0 || r.Name.Contains(f, StringComparison.OrdinalIgnoreCase) || r.Hostname.Contains(f, StringComparison.OrdinalIgnoreCase) || r.Ip.Contains(f) || r.OsText.Contains(f, StringComparison.OrdinalIgnoreCase) ||
                (!r.IsLinux && r.R.Macs.Any(m => m.Contains(f, StringComparison.OrdinalIgnoreCase))) || r.User.Contains(f, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -220,7 +223,7 @@ public partial class ClientsPage : UserControl, IPage
                     _view.SortDescriptions.Add(new SortDescription(nameof(ClientRow.StatusRank), ListSortDirection.Ascending));
                     break;
             }
-            _view.SortDescriptions.Add(new SortDescription(nameof(ClientRow.Hostname), ListSortDirection.Ascending));
+            _view.SortDescriptions.Add(new SortDescription(nameof(ClientRow.Name), ListSortDirection.Ascending));
         }
     }
 
@@ -233,7 +236,7 @@ public partial class ClientsPage : UserControl, IPage
         if (await ServerContext.RunAsync(c => c.LinuxActionAsync(new LinuxActionRequest { Action = action, HostIds = list })))
         {
             LinuxOpsMonitor.Kick();
-            MainWindow.Current?.Activity?.Show();
+            MainWindow.Current?.Activity?.Show(hostId: list.Count == 1 ? list[0] : null, starting: true);
         }
     }
 
@@ -243,7 +246,7 @@ public partial class ClientsPage : UserControl, IPage
     {
         var sel = SelectedLinux();
         if (sel.Count == 0) return;
-        if (!Ui.Confirm("Install updates", $"Install updates on {string.Join(", ", sel.Select(r => r.Hostname))} now? The policy's restart setting applies afterwards.", "Install")) return;
+        if (!Ui.Confirm("Install updates", $"Install updates on {string.Join(", ", sel.Select(r => r.Name))} now? The policy's restart setting applies afterwards.", "Install")) return;
         await LinuxActionAsync("update", sel.Select(r => r.Id));
     }
 
@@ -251,7 +254,7 @@ public partial class ClientsPage : UserControl, IPage
     {
         var sel = SelectedLinux();
         if (sel.Count == 0) return;
-        if (!Ui.Confirm("Restart", $"Restart {string.Join(", ", sel.Select(r => r.Hostname))} in 1 minute? Signed-in users are told in their terminal.", "Restart", danger: true)) return;
+        if (!Ui.Confirm("Restart", $"Restart {string.Join(", ", sel.Select(r => r.Name))} in 1 minute? Signed-in users are told in their terminal.", "Restart", danger: true)) return;
         await LinuxActionAsync("restart", sel.Select(r => r.Id));
     }
 
@@ -266,7 +269,7 @@ public partial class ClientsPage : UserControl, IPage
     {
         var sel = SelectedLinux();
         if (sel.Count == 0) return;
-        if (!Ui.Confirm("Remove Linux computers", $"Stop managing {string.Join(", ", sel.Select(r => r.Hostname))}? Nothing is changed or uninstalled on the computers.", "Remove", danger: true)) return;
+        if (!Ui.Confirm("Remove Linux computers", $"Stop managing {string.Join(", ", sel.Select(r => r.Name))}? Nothing is changed or uninstalled on the computers.", "Remove", danger: true)) return;
         await ServerContext.RunAsync(async c => { foreach (var r in sel) await c.RemoveLinuxHostAsync(r.Id); });
         await ServerContext.RefreshAsync();
     }
@@ -279,7 +282,8 @@ public partial class ClientsPage : UserControl, IPage
         var all = Table.SelectedItems.OfType<ClientRow>().ToList();
         LinuxDetailButtons.Visibility = all.Count > 0 && all.All(r => r.IsLinux) ? Visibility.Visible : Visibility.Collapsed;
         WindowsDetailButtons.Visibility = all.Count == 1 && !all[0].IsLinux ? Visibility.Visible : Visibility.Collapsed;
-        if (all.Count == 1 && all[0].IsLinux) { RenderLinuxDetails(all[0].Lx!, all[0].PolicyPath); return; }
+        DEditor.Visibility = all.Count == 1 ? Visibility.Visible : Visibility.Collapsed;
+        if (all.Count == 1 && all[0].IsLinux) { DEditor.ShowLinux(all[0].Lx!); RenderLinuxDetails(all[0].Lx!, all[0].PolicyPath); return; }
         var sel = Selected();
         if (sel.Count != 1)
         {
@@ -293,9 +297,11 @@ public partial class ClientsPage : UserControl, IPage
         var r = c.R;
         Details.Visibility = Visibility.Visible;
         NoSelection.Visibility = Visibility.Collapsed;
-        DHost.Text = r.Hostname;
+        DHost.Text = r.Name;
+        DEditor.ShowWindows(r);
         DSummary.Text =
             $"Identifier {r.Code} · {c.StatusText}{(r.Busy ? " · installing" : "")}\n" +
+            $"Host name: {r.Hostname}\n" +
             $"{r.OsVersion}\n" +
             $"Domain: {(string.IsNullOrEmpty(r.Domain) ? "workgroup" : r.Domain)}\n" +
             $"IP: {string.Join(", ", r.IpAddresses)}\n" +
@@ -343,7 +349,7 @@ public partial class ClientsPage : UserControl, IPage
     {
         var sel = RequireSelection();
         if (sel.Count == 0) return;
-        if (!Ui.Confirm("Reject clients", $"Reject {string.Join(", ", sel.Select(s => s.Hostname))}? Their agents will stop receiving software.", "Reject", danger: true)) return;
+        if (!Ui.Confirm("Reject clients", $"Reject {string.Join(", ", sel.Select(s => s.Name))}? Their agents will stop receiving software.", "Reject", danger: true)) return;
         await ServerContext.RunAsync(async c => { foreach (var r in sel) await c.RejectClientAsync(r.Id); });
     }
 
@@ -351,7 +357,7 @@ public partial class ClientsPage : UserControl, IPage
     {
         var sel = RequireSelection();
         if (sel.Count == 0) return;
-        if (!Ui.Confirm("Remove clients", $"Remove {string.Join(", ", sel.Select(s => s.Hostname))} from the server? If the agent is still installed it will register again and wait for approval.", "Remove", danger: true)) return;
+        if (!Ui.Confirm("Remove clients", $"Remove {string.Join(", ", sel.Select(s => s.Name))} from the server? If the agent is still installed it will register again and wait for approval.", "Remove", danger: true)) return;
         await ServerContext.RunAsync(async c => { foreach (var r in sel) await c.DeleteClientAsync(r.Id); });
     }
 
@@ -367,7 +373,7 @@ public partial class ClientsPage : UserControl, IPage
     {
         var sel = RequireSelection();
         if (sel.Count == 0) return;
-        var form = new FormDialog(Window.GetWindow(this), sel.Count == 1 ? $"Move {sel[0].Hostname}" : $"Move {sel.Count} computers",
+        var form = new FormDialog(Window.GetWindow(this), sel.Count == 1 ? $"Move {sel[0].Name}" : $"Move {sel.Count} computers",
                 "Computers receive the software of the policy or folder they are in. You can also drag computers on the Policies page.", "Move")
             .Choice("node", "Policy or folder", NodeOptions(), sel[0].R.PolicyNodeId ?? "");
         if (!form.ShowForm()) return;

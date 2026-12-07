@@ -170,8 +170,8 @@ public partial class PoliciesPage : UserControl, IPage
         return Core.Util.Json.Serialize(new
         {
             p = s.Policies,
-            c = s.Clients.Select(c => new { c.Id, c.Record.Hostname, c.Record.PolicyNodeId, c.Record.Status, c.Online, c.Record.Code, v = c.Record.Verification?.Detail, c.Record.InventoryAt }),
-            l = s.LinuxHosts.Select(h => new { h.Id, h.Name, h.PolicyNodeId, h.LastCheck, h.LastError, u = h.Updates.Count, h.RebootRequired, h.History.Count, h.AuthProfileId, h.RestartScheduledFor, p = string.Join(",", h.Packages.Select(x => x.Name + x.Version)) }),
+            c = s.Clients.Select(c => new { c.Id, c.Record.Hostname, c.Record.DisplayName, ip = string.Join(",", c.Record.IpAddresses), c.Record.PolicyNodeId, c.Record.Status, c.Online, c.Record.Code, v = c.Record.Verification?.Detail, c.Record.InventoryAt }),
+            l = s.LinuxHosts.Select(h => new { h.Id, h.Name, h.Address, h.Port, h.PolicyNodeId, h.LastCheck, h.LastError, u = h.Updates.Count, h.RebootRequired, h.History.Count, h.AuthProfileId, h.RestartScheduledFor, p = string.Join(",", h.Packages.Select(x => x.Name + x.Version)) }),
             cp = s.CredentialProfiles.Select(p => p.Id + p.Name),
         });
     }
@@ -366,7 +366,7 @@ public partial class PoliciesPage : UserControl, IPage
 
     static void AddComputers(TreeNodeVm parent, IEnumerable<ClientView> clients)
     {
-        foreach (var c in clients.OrderBy(c => c.Hostname, StringComparer.OrdinalIgnoreCase))
+        foreach (var c in clients.OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase))
         {
             var tone = c.Record.Status switch
             {
@@ -374,7 +374,7 @@ public partial class PoliciesPage : UserControl, IPage
                 ClientStatus.PreStaged => "neutral",
                 _ => c.Online ? "success" : "danger",
             };
-            parent.Children.Add(new TreeNodeVm { Kind = TreeKind.Computer, Id = c.Id, Name = c.Hostname, Detail = c.Record.Code, StatusTone = tone, Tip = c.StatusText, Parent = parent });
+            parent.Children.Add(new TreeNodeVm { Kind = TreeKind.Computer, Id = c.Id, Name = c.Name, Detail = c.Record.Code, StatusTone = tone, Tip = $"{c.Hostname} · {string.Join(", ", c.Record.IpAddresses)} · {c.StatusText}", Parent = parent });
         }
     }
 
@@ -850,8 +850,8 @@ public partial class PoliciesPage : UserControl, IPage
     }
 
     List<ComputerLine> ComputersAt(string? nodeId) =>
-        _clients.Where(c => _placements.GetValueOrDefault(c.Id) == nodeId).OrderBy(c => c.Hostname)
-            .Select(c => new ComputerLine(c.Id, $"{c.Hostname}   ·   {c.Record.Code}   ·   {c.StatusText}"))
+        _clients.Where(c => _placements.GetValueOrDefault(c.Id) == nodeId).OrderBy(c => c.Name)
+            .Select(c => new ComputerLine(c.Id, $"{c.Name}   ·   {c.Record.Code}   ·   {c.StatusText}"))
             .Concat(_linux.Where(h => _placements.GetValueOrDefault(h.Id) == nodeId).OrderBy(h => h.Name)
                 .Select(h => new ComputerLine(h.Id, $"{h.Name}   ·   {h.Code}   ·   Linux ({h.Os.PrettyName})"))).ToList();
 
@@ -870,7 +870,8 @@ public partial class PoliciesPage : UserControl, IPage
         ComputerPanel.Visibility = Visibility.Visible;
         var r = c.Record;
         var nodeId = _placements.GetValueOrDefault(c.Id);
-        CompName.Text = r.Hostname;
+        CompName.Text = r.Name;
+        CompEditor.ShowWindows(r);
         CompInfo.Text = $"Identifier: {r.Code}\nStatus: {c.StatusText}\nPlaced in: {Path(nodeId)}{(nodeId != r.PolicyNodeId ? "  (not applied yet)" : "")}\n" +
                         $"IP: {string.Join(", ", r.IpAddresses)} · MAC: {string.Join(", ", r.Macs)}\n{r.OsVersion}";
         var lines = Effective(nodeId);

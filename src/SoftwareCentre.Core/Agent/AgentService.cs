@@ -28,6 +28,7 @@ public sealed class AgentService
     readonly Dictionary<string, (int Count, DateTimeOffset Last)> _failures = new();
     readonly SemaphoreSlim _workSignal = new(0);
     readonly SemaphoreSlim _checkInSignal = new(0);
+    volatile bool _networkChanged;
     DateTimeOffset _lastInventory = DateTimeOffset.MinValue;
     DateTimeOffset _lastUpdateCheck = DateTimeOffset.MinValue;
     readonly string _requestsPath = Path.Combine(AppPaths.AgentData, "requests.json");
@@ -44,6 +45,18 @@ public sealed class AgentService
         AuditLog.Info("Agent", $"Agent {SystemInfo.AppVersion} starting on {SystemInfo.Hostname}.");
         var pipe = Task.Run(() => AgentPipe.ServeAsync(HandlePipeAsync, ct), ct);
         var worker = Task.Run(() => WorkerLoopAsync(ct), ct);
+        // When this computer's IP address changes (new network, DHCP), drop old connections and check in soon so the
+        // server shows the new address straight away instead of at the next scheduled check-in.
+        System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged += (_, _) =>
+        {
+            _networkChanged = true;
+            _ = Task.Run(async () =>
+            {
+                try { await Task.Delay(TimeSpan.FromSeconds(8), ct); } catch { return; }
+                AuditLog.Info("Agent", $"Network address changed ({string.Join(", ", SystemInfo.IPv4Addresses())}); checking in with the server.");
+                try { _checkInSignal.Release(); } catch { }
+            });
+        };
         _ = Task.Run(() => TrayLauncher.RunAsync(ct), ct);
 
         while (!ct.IsCancellationRequested)
@@ -94,9 +107,11 @@ public sealed class AgentService
     HttpClient Http()
     {
         var key = _cfg.ServerUrl + "|" + _cfg.Thumbprint;
-        if (_http == null || _httpFor != key)
+        if (_http == null || _httpFor != key || _networkChanged)
         {
-            _http?.Dispose();
+            // After a network change, requests may still be using the old client: let it go rather than disposing it.
+            if (!_networkChanged) _http?.Dispose();
+            _networkChanged = false;
             _http = ServerCertificate.CreatePinnedClient(_cfg.ServerUrl!, _cfg.Thumbprint);
             _httpFor = key;
         }

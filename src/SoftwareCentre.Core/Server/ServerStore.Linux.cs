@@ -85,6 +85,60 @@ public sealed partial class ServerStore
         }
     }
 
+    /// <summary>
+    /// Changes a Linux computer's display name, address or SSH port (e.g. after its IP address changed). The pinned host
+    /// key stays, so a different machine at the new address is refused. Returns an error, or null.
+    /// </summary>
+    public string? EditLinuxHostDetails(string id, LinuxHostDetails d, string by, out bool addressChanged)
+    {
+        addressChanged = false;
+        lock (_gate)
+        {
+            var h = _state.LinuxHosts.FirstOrDefault(x => x.Id == id);
+            if (h == null) return "Computer not found.";
+            var name = (d.Name ?? "").Trim();
+            var address = (d.Address ?? "").Trim();
+            if (name.Length == 0) return "Enter a name.";
+            if (address.Length == 0 || address.Any(char.IsWhiteSpace) || address.Contains('/')) return "Enter a host name or IP address.";
+            if (d.Port is < 1 or > 65535) return "Enter a valid SSH port.";
+            if (_state.LinuxHosts.Any(x => x != h && x.Name.Equals(name, StringComparison.OrdinalIgnoreCase))) return $"Another Linux computer is called {name}.";
+            if (_state.LinuxHosts.Any(x => x != h && x.Address.Equals(address, StringComparison.OrdinalIgnoreCase) && x.Port == d.Port)) return $"{address}:{d.Port} is already added as another computer.";
+            var changes = new List<string>();
+            if (h.Name != name) { changes.Add($"name {h.Name} → {name}"); h.Name = name; }
+            if (!h.Address.Equals(address, StringComparison.OrdinalIgnoreCase) || h.Port != d.Port)
+            {
+                changes.Add($"address {h.Address}:{h.Port} → {address}:{d.Port}");
+                h.Address = address;
+                h.Port = d.Port;
+                h.LastError = null;
+                h.OfflineNotified = false;
+                h.LastCheck = null;   // check again now
+                addressChanged = true;
+            }
+            if (changes.Count == 0) return null;
+            Save();
+            AuditLog.Info("Linux", $"{h.Code} edited by {by}: {string.Join("; ", changes)}.");
+            return null;
+        }
+    }
+
+    /// <summary>Sets the name shown for a Windows computer (its real host name is kept and still reported by the agent).</summary>
+    public string? SetClientDisplayName(string id, string? displayName, string by)
+    {
+        lock (_gate)
+        {
+            var c = _state.Clients.FirstOrDefault(x => x.Id == id);
+            if (c == null) return "Computer not found.";
+            var name = string.IsNullOrWhiteSpace(displayName) ? null : displayName.Trim();
+            if (name != null && name.Length > 64) return "Keep the name under 64 characters.";
+            if (c.DisplayName == name) return null;
+            AuditLog.Info("Computers", $"{c.Hostname} ({c.Code}) display name {(name == null ? "cleared" : $"set to \"{name}\"")} by {by}.");
+            c.DisplayName = name;
+            Save();
+            return null;
+        }
+    }
+
     public bool RemoveLinuxHost(string id, string by)
     {
         lock (_gate)

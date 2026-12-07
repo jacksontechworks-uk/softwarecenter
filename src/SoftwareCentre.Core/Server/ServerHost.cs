@@ -495,6 +495,16 @@ public sealed class ServerHost : IAsyncDisposable
             if (added != null) _ = Task.Run(() => LinuxMgr.CheckAsync(added.Id, "First check", _stop.Token));
             return Results.Ok();
         });
+        app.MapPut("/api/admin/linux/hosts/{id}/details", (HttpRequest h, string id, Linux.LinuxHostDetails d) => Admin(h, () =>
+        {
+            var error = s.EditLinuxHostDetails(id, d, By(h), out var moved);
+            if (error != null) return Results.BadRequest(error);
+            // New address: reconnect straight away (the pinned host key still has to match).
+            if (moved && !LinuxMgr!.Ops.IsRunningOn(id)) _ = Task.Run(() => LinuxMgr.CheckAsync(id, $"Address changed by {By(h)}", _stop.Token));
+            return Results.Ok();
+        }));
+        app.MapPut("/api/admin/clients/{id}/details", (HttpRequest h, string id, ClientDetails d) => Admin(h, () =>
+            s.SetClientDisplayName(id, d.DisplayName, By(h)) is { } e ? Results.BadRequest(e) : Results.Ok()));
         app.MapPut("/api/admin/linux/hosts", (HttpRequest h, Linux.LinuxHostInput r) => Admin(h, () => s.EditLinuxHost(r, By(h)) is { } e ? Results.BadRequest(e) : Results.Ok()));
         app.MapDelete("/api/admin/linux/hosts/{id}", (HttpRequest h, string id) => Admin(h, () => s.RemoveLinuxHost(id, By(h)) ? Results.Ok() : Results.NotFound()));
         app.MapPost("/api/admin/linux/action", (HttpRequest h, Linux.LinuxActionRequest r) => Admin(h, () =>

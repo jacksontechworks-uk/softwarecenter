@@ -98,143 +98,291 @@ public sealed class Spinner : TextBlock
 }
 
 /// <summary>
-/// Live terminal for a Linux task: the commands the server runs and their output, with the task's state and a Stop
-/// button. Follows the latest task on a computer (<see cref="HostId"/>) or one task (<see cref="OpId"/>).
+/// One task in detail: computer, connection, stages (with a spinner on the current one), elapsed time, last activity,
+/// exit code, and the commands' stdout / stderr. Copy or export the output. No percentages — package managers don't
+/// give reliable ones, so progress is shown as stages and time.
 /// </summary>
-public sealed class LinuxConsoleView : Border
+public sealed class TaskDetailView : Grid
 {
-    readonly TextBox _text;
-    readonly TextBlock _title = new() { FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
-    readonly TextBlock _state = new() { FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
-    readonly ContentControl _spin = new() { Margin = new Thickness(0, 0, 8, 0), Focusable = false };
-    readonly Button _stop = new() { Content = "Stop", Padding = new Thickness(10, 3, 10, 3), Margin = new Thickness(8, 0, 0, 0) };
+    sealed record LineVm(string Text, string Brush);
+
+    readonly TextBlock _host = new() { FontWeight = FontWeights.SemiBold, FontSize = 14, TextTrimming = TextTrimming.CharacterEllipsis };
+    readonly TextBlock _hostInfo = new() { FontSize = 11.5, TextTrimming = TextTrimming.CharacterEllipsis };
+    readonly Border _connBadge = new() { CornerRadius = new CornerRadius(9), Padding = new Thickness(8, 1, 8, 1), Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+    readonly TextBlock _conn = new() { FontSize = 11, FontWeight = FontWeights.SemiBold };
+    readonly TextBlock _title = new() { FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 8, 0, 0), TextWrapping = TextWrapping.Wrap };
+    readonly TextBlock _timing = new() { FontSize = 11.5, Margin = new Thickness(0, 2, 0, 0), TextWrapping = TextWrapping.Wrap };
+    readonly TextBlock _result = new() { FontSize = 12, Margin = new Thickness(0, 6, 0, 0), TextWrapping = TextWrapping.Wrap };
+    readonly StackPanel _stages = new() { Margin = new Thickness(0, 8, 0, 0) };
+    readonly ListBox _output = new() { BorderThickness = new Thickness(0), FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 11.5 };
+    readonly ObservableCollection<LineVm> _lines = new();
+    readonly Button _stop = new() { Content = "Stop", Padding = new Thickness(10, 2, 10, 2), Margin = new Thickness(6, 0, 0, 0) };
+    readonly CheckBox _showOutput = new() { Content = "Show output (stdout / stderr)", IsChecked = true, VerticalAlignment = VerticalAlignment.Center };
+    readonly CheckBox _follow = new() { Content = "Follow", IsChecked = true, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0), ToolTip = "Keep scrolling to the newest output" };
+    readonly Border _outputBorder = new() { CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(1), Margin = new Thickness(12, 0, 0, 0) };
+    readonly ColumnDefinition _outputColumn = new() { Width = new GridLength(1, GridUnitType.Star) };
     readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(1) };
-    string? _currentOp;
+    readonly TextBlock _empty = new() { Text = "Select a task to see its stages and output.", HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+    readonly Grid _content = new();
+    LinuxOperationView? _op;
+    string? _shownOp;
     int _next;
     bool _fetching;
 
-    /// <summary>Follow the latest task on this computer.</summary>
-    public string? HostId { get; set; }
-    /// <summary>Show this task (takes precedence over <see cref="HostId"/>).</summary>
-    public string? OpId { get; set; }
+    public string? OpId { get; private set; }
 
-    public LinuxConsoleView()
+    public TaskDetailView()
     {
-        CornerRadius = new CornerRadius(8);
-        Background = new SolidColorBrush(Color.FromRgb(0x12, 0x14, 0x18));
-        Padding = new Thickness(0);
-        _title.Foreground = _state.Foreground = Brushes.Gainsboro;
+        _empty.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
+        _hostInfo.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
+        _timing.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
+        _connBadge.Child = _conn;
         _stop.SetResourceReference(StyleProperty, "DangerButton");
-        _stop.Click += async (_, _) => { if (Current is { IsRunning: true } op) await LinuxOpsMonitor.StopAsync(op); };
-        var copy = new Button { Content = "Copy", Padding = new Thickness(10, 3, 10, 3), Margin = new Thickness(8, 0, 0, 0) };
-        copy.Click += (_, _) => { try { Clipboard.SetText(_text?.Text ?? ""); } catch { } };
+        _stop.Click += async (_, _) => { if (_op is { IsRunning: true } op) await LinuxOpsMonitor.StopAsync(op); };
+        _showOutput.Click += (_, _) => LayoutOutput();
 
-        var header = new DockPanel { Margin = new Thickness(12, 8, 8, 8) };
-        var right = new StackPanel { Orientation = Orientation.Horizontal };
-        right.Children.Add(_state);
-        right.Children.Add(copy);
-        right.Children.Add(_stop);
-        DockPanel.SetDock(right, Dock.Right);
-        header.Children.Add(right);
-        header.Children.Add(_spin);
-        header.Children.Add(_title);
+        // Left: summary and stages
+        var left = new StackPanel();
+        var hostRow = new DockPanel();
+        DockPanel.SetDock(_connBadge, Dock.Right);
+        hostRow.Children.Add(_connBadge);
+        hostRow.Children.Add(_host);
+        left.Children.Add(hostRow);
+        left.Children.Add(_hostInfo);
+        left.Children.Add(_title);
+        left.Children.Add(_timing);
+        left.Children.Add(_stages);
+        left.Children.Add(_result);
+        var leftScroll = new ScrollViewer { Content = left, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
 
-        _text = new TextBox
-        {
-            IsReadOnly = true, FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 12, TextWrapping = TextWrapping.Wrap,
-            Background = Brushes.Transparent, Foreground = new SolidColorBrush(Color.FromRgb(0xD8, 0xDE, 0xE6)), BorderThickness = new Thickness(0),
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(10, 0, 10, 10), CaretBrush = Brushes.Gainsboro,
-        };
-        var dock = new DockPanel();
-        DockPanel.SetDock(header, Dock.Top);
-        dock.Children.Add(header);
-        dock.Children.Add(_text);
-        Child = dock;
+        // Right: output
+        var copy = new Button { Content = "Copy", Padding = new Thickness(10, 2, 10, 2), Margin = new Thickness(6, 0, 0, 0) };
+        copy.Click += (_, _) => Ui.CopyToClipboard(OutputText());
+        var export = new Button { Content = "Export…", Padding = new Thickness(10, 2, 10, 2), Margin = new Thickness(6, 0, 0, 0) };
+        export.Click += (_, _) => Export();
+        var bar = new DockPanel { Margin = new Thickness(12, 0, 0, 6) };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal };
+        buttons.Children.Add(copy);
+        buttons.Children.Add(export);
+        buttons.Children.Add(_stop);
+        DockPanel.SetDock(buttons, Dock.Right);
+        bar.Children.Add(buttons);
+        var toggles = new StackPanel { Orientation = Orientation.Horizontal };
+        toggles.Children.Add(_showOutput);
+        toggles.Children.Add(_follow);
+        bar.Children.Add(toggles);
+        _outputBorder.SetResourceReference(Border.BorderBrushProperty, "LineBrush");
+        _outputBorder.SetResourceReference(Border.BackgroundProperty, "SurfaceAltBrush");
+        _output.Background = Brushes.Transparent;
+        _output.ItemsSource = _lines;
+        _output.ItemTemplate = LineTemplate();
+        VirtualizingPanel.SetIsVirtualizing(_output, true);
+        VirtualizingPanel.SetScrollUnit(_output, ScrollUnit.Pixel);
+        ScrollViewer.SetHorizontalScrollBarVisibility(_output, ScrollBarVisibility.Disabled);
+        _outputBorder.Child = _output;
+        var right = new DockPanel();
+        DockPanel.SetDock(bar, Dock.Top);
+        right.Children.Add(bar);
+        right.Children.Add(_outputBorder);
+
+        _content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(300) });
+        _content.ColumnDefinitions.Add(_outputColumn);
+        Grid.SetColumn(right, 1);
+        _content.Children.Add(leftScroll);
+        _content.Children.Add(right);
+        Children.Add(_content);
+        Children.Add(_empty);
 
         _timer.Tick += async (_, _) => await TickAsync();
         IsVisibleChanged += (_, _) => { if (IsVisible) { _timer.Start(); _ = TickAsync(); } else _timer.Stop(); };
-        Unloaded += (_, _) => _timer.Stop();
-        Render(null);
+        Show(null);
     }
 
-    LinuxOperationView? Current =>
-        OpId != null ? LinuxOpsMonitor.Ops.FirstOrDefault(o => o.Id == OpId) : HostId != null ? LinuxOpsMonitor.LatestFor(HostId) : null;
-
-    /// <summary>Start following again (after the host or task changes).</summary>
-    public void Reset()
+    static DataTemplate LineTemplate()
     {
-        _currentOp = null;
-        _next = 0;
-        _text.Clear();
+        var f = new FrameworkElementFactory(typeof(TextBlock));
+        f.SetBinding(TextBlock.TextProperty, new System.Windows.Data.Binding(nameof(LineVm.Text)));
+        f.SetValue(TextBlock.TextWrappingProperty, TextWrapping.Wrap);
+        f.SetValue(TextBlock.MarginProperty, new Thickness(6, 0, 6, 0));
+        f.SetBinding(TextBlock.ForegroundProperty, new System.Windows.Data.Binding(nameof(LineVm.Brush)) { Converter = new ResourceBrushConverter() });
+        return new DataTemplate { VisualTree = f };
+    }
+
+    /// <summary>Looks a brush up by resource key (so light and dark themes both work).</summary>
+    sealed class ResourceBrushConverter : System.Windows.Data.IValueConverter
+    {
+        public object? Convert(object value, Type t, object p, System.Globalization.CultureInfo c) => Application.Current.TryFindResource(value as string ?? "TextBrush") as Brush;
+        public object ConvertBack(object value, Type t, object p, System.Globalization.CultureInfo c) => throw new NotSupportedException();
+    }
+
+    void LayoutOutput()
+    {
+        var on = _showOutput.IsChecked == true;
+        _outputBorder.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+        _follow.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    public void Show(string? opId)
+    {
+        OpId = opId;
+        _op = opId == null ? null : LinuxOpsMonitor.Ops.FirstOrDefault(o => o.Id == opId);
+        _content.Visibility = opId == null ? Visibility.Collapsed : Visibility.Visible;
+        _empty.Visibility = opId == null ? Visibility.Visible : Visibility.Collapsed;
+        if (opId != _shownOp)
+        {
+            _shownOp = opId;
+            _next = 0;
+            _lines.Clear();
+        }
+        Render();
         _ = TickAsync();
     }
 
-    void Render(LinuxOperationView? op)
+    void Render()
     {
-        _title.Text = op == null ? "Terminal — nothing has run on this computer recently" : $"{op.HostName}: {op.Title}";
-        _state.Text = op == null ? "" : op.IsRunning ? op.Step : $"{LinuxOpsMonitor.StateText(op)} {op.Finished:HH:mm}";
-        _state.Foreground = op?.State switch
+        var op = _op;
+        if (op == null) return;
+        _host.Text = op.HostName;
+        _hostInfo.Text = op.HostInfo ?? $"{op.Platform} · managed over SSH";
+        _conn.Text = op.Connection;
+        var (bg, fg) = op.Connection switch
         {
-            LinuxOperationState.Failed => Brushes.IndianRed,
-            LinuxOperationState.Stopped => Brushes.Orange,
-            LinuxOperationState.Succeeded => Brushes.LightGreen,
-            _ => Brushes.Gainsboro,
+            "Connected" => ("SuccessSoftBrush", "SuccessBrush"),
+            "Connecting" => ("AccentSoftBrush", "AccentBrush"),
+            "Failed" => ("DangerSoftBrush", "DangerBrush"),
+            _ => ("NeutralSoftBrush", "TextSecondaryBrush"),
         };
-        _stop.Visibility = op is { IsRunning: true } ? Visibility.Visible : Visibility.Collapsed;
-        if (op is { IsRunning: true }) { if (_spin.Content == null) _spin.Content = new Spinner(); }
-        else _spin.Content = null;
+        _connBadge.SetResourceReference(Border.BackgroundProperty, bg);
+        _conn.SetResourceReference(TextBlock.ForegroundProperty, fg);
+        _title.Text = $"{op.Title}  ·  {op.Trigger}";
+        var elapsed = LinuxOperations.Elapsed(op);
+        var quiet = DateTimeOffset.Now - op.LastActivity;
+        _timing.Text = op.IsRunning
+            ? $"Elapsed {elapsed}  ·  last activity {(quiet.TotalSeconds < 5 ? "just now" : quiet.TotalMinutes < 1 ? $"{quiet.TotalSeconds:0} s ago" : $"{quiet.TotalMinutes:0} min ago")}" +
+              (quiet.TotalMinutes >= 2 ? "  ⚠ no output for a while — it may be waiting on a slow download or a prompt" : "")
+            : $"Took {elapsed}  ·  finished {op.Finished:ddd HH:mm:ss}{(op.ExitCode is int code ? $"  ·  exit code {code}" : "")}";
+        _timing.SetResourceReference(TextBlock.ForegroundProperty, op.IsRunning && quiet.TotalMinutes >= 2 ? "WarningBrush" : "TextSecondaryBrush");
+        _result.Text = op.IsRunning ? "" : (op.State == LinuxOperationState.Succeeded ? "✓ " : op.State == LinuxOperationState.Failed ? "✗ " : "■ ") + op.Result;
+        _result.SetResourceReference(TextBlock.ForegroundProperty, op.State switch
+        {
+            LinuxOperationState.Succeeded => "SuccessBrush", LinuxOperationState.Failed => "DangerBrush", LinuxOperationState.Stopped => "WarningBrush", _ => "TextBrush",
+        });
+        _stop.Visibility = op.IsRunning ? Visibility.Visible : Visibility.Collapsed;
+        RenderStages(op);
+    }
+
+    void RenderStages(LinuxOperationView op)
+    {
+        _stages.Children.Clear();
+        foreach (var s in op.Stages)
+        {
+            var row = new DockPanel { Margin = new Thickness(0, 2, 0, 2) };
+            FrameworkElement icon = s.State == TaskStageState.Running
+                ? new Spinner(12)
+                : new TextBlock
+                {
+                    Text = s.State switch { TaskStageState.Done => "✓", TaskStageState.Failed => "✗", TaskStageState.Skipped => "–", _ => "○" },
+                    FontWeight = FontWeights.Bold, TextAlignment = TextAlignment.Center,
+                };
+            icon.Width = 16;
+            icon.Margin = new Thickness(0, 0, 8, 0);
+            if (icon is TextBlock it)
+                it.SetResourceReference(TextBlock.ForegroundProperty, s.State switch
+                {
+                    TaskStageState.Done => "SuccessBrush", TaskStageState.Failed => "DangerBrush", _ => "TextMutedBrush",
+                });
+            DockPanel.SetDock(icon, Dock.Left);
+            row.Children.Add(icon);
+            var timing = s.State == TaskStageState.Running && s.Started is { } st ? $"{(DateTimeOffset.Now - st):mm\\:ss}"
+                : s is { State: TaskStageState.Done or TaskStageState.Failed, Started: { } a, Finished: { } b } && (b - a).TotalSeconds >= 1 ? $"{(b - a):mm\\:ss}" : "";
+            if (timing.Length > 0)
+            {
+                var t = new TextBlock { Text = timing, FontSize = 11, Margin = new Thickness(6, 0, 0, 0) };
+                t.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
+                DockPanel.SetDock(t, Dock.Right);
+                row.Children.Add(t);
+            }
+            var text = new TextBlock { TextWrapping = TextWrapping.Wrap };
+            text.Inlines.Add(new System.Windows.Documents.Run(s.Title) { FontWeight = s.State == TaskStageState.Running ? FontWeights.SemiBold : FontWeights.Normal });
+            if (!string.IsNullOrEmpty(s.Detail)) text.Inlines.Add(new System.Windows.Documents.Run($"  · {s.Detail}") { FontSize = 11 });
+            if (s.State is TaskStageState.Pending or TaskStageState.Skipped) text.SetResourceReference(TextBlock.ForegroundProperty, "TextMutedBrush");
+            else if (s.State == TaskStageState.Failed) text.SetResourceReference(TextBlock.ForegroundProperty, "DangerBrush");
+            row.Children.Add(text);
+            _stages.Children.Add(row);
+        }
     }
 
     async Task TickAsync()
     {
-        if (_fetching || !IsVisible) return;
-        var op = Current;
-        Render(op);
-        if (op == null) return;
-        if (op.Id != _currentOp)
-        {
-            _currentOp = op.Id;
-            _next = 0;
-            _text.Clear();
-        }
-        if (_next >= op.LineCount && !op.IsRunning) return;
+        if (OpId == null || !IsVisible) return;
+        var fresh = LinuxOpsMonitor.Ops.FirstOrDefault(o => o.Id == OpId);
+        if (fresh != null) _op = fresh;
+        Render();
+        if (_fetching || _op == null || _showOutput.IsChecked != true) return;
+        if (_next >= _op.LineCount && !_op.IsRunning && _lines.Count > 0) return;
         _fetching = true;
         try
         {
             using var client = AdminClient.TryCreate();
             if (client == null) return;
-            var output = await client.LinuxOpOutputAsync(op.Id, _next);
-            if (op.Id != _currentOp) return;
-            if (output.Lines.Count > 0)
+            var id = OpId;
+            for (var page = 0; page < 5; page++)
             {
-                var atEnd = _text.VerticalOffset + _text.ViewportHeight >= _text.ExtentHeight - 4;
-                _text.AppendText(string.Join("\n", output.Lines) + "\n");
-                if (_text.Text.Length > 400_000) _text.Text = _text.Text[^300_000..];
-                if (atEnd || _next == 0) _text.ScrollToEnd();
+                var output = await client.LinuxOpOutputAsync(id, _next);
+                if (id != OpId) return;
+                if (output.Operation != null) { _op = output.Operation; Render(); }
+                foreach (var l in output.Lines)
+                    _lines.Add(new LineVm($"[{l.T.LocalDateTime:HH:mm:ss}] {l.Text}", l.S switch { TaskStream.Stderr => "DangerBrush", TaskStream.Info => "AccentBrush", _ => "TextBrush" }));
+                while (_lines.Count > 6000) _lines.RemoveAt(0);
+                var more = output.Next > _next && output.Lines.Count >= 2000;
+                _next = output.Next;
+                if (output.Lines.Count > 0 && _follow.IsChecked == true) _output.ScrollIntoView(_lines[^1]);
+                if (!more) break;
             }
-            _next = output.Next;
-            if (output.Operation != null) Render(output.Operation);
         }
         catch { }
         finally { _fetching = false; }
     }
+
+    string OutputText()
+    {
+        var op = _op;
+        var head = op == null ? "" :
+            $"Software Centre task: {op.Title}\nComputer: {op.HostName} ({op.HostInfo})\nTrigger: {op.Trigger}\nStarted: {op.Started:yyyy-MM-dd HH:mm:ss}  Finished: {op.Finished:yyyy-MM-dd HH:mm:ss}  Elapsed: {LinuxOperations.Elapsed(op)}\n" +
+            $"State: {op.State}{(op.ExitCode is int c ? $"  Exit code: {c}" : "")}\nResult: {op.Result}\n\nStages:\n" +
+            string.Join("\n", op.Stages.Select(s => $"  [{s.State}] {s.Title}{(string.IsNullOrEmpty(s.Detail) ? "" : " — " + s.Detail)}")) + "\n\nOutput:\n";
+        return head + string.Join("\n", _lines.Select(l => (l.Brush == "DangerBrush" ? "stderr " : l.Brush == "AccentBrush" ? "info   " : "stdout ") + l.Text));
+    }
+
+    void Export()
+    {
+        if (_op == null) return;
+        var dlg = new Microsoft.Win32.SaveFileDialog
+        {
+            Filter = "Log file|*.log|Text file|*.txt",
+            FileName = $"{_op.HostName}-{_op.Title.Replace(' ', '-')}-{_op.Started:yyyyMMdd-HHmm}.log".Replace(':', '-'),
+        };
+        if (dlg.ShowDialog() != true) return;
+        System.IO.File.WriteAllText(dlg.FileName, OutputText());
+    }
 }
 
 /// <summary>
-/// The pull-up task bar at the bottom of the console: what's running on Linux computers (with a spinner and Stop),
-/// recent results, and a terminal. Alerts when a computer needs a restart after updates.
+/// The pull-up Tasks bar at the bottom of the console: running and recent tasks (Linux computers for now; the model is
+/// shared so agents can report into it later), each with stages, timing and output. Tasks run on the server, so you
+/// can go elsewhere in the app (or close it) and come back. Alerts when a computer needs a restart.
 /// </summary>
 public sealed class ActivityBar
 {
     readonly Border _drawer;
     readonly ListBox _list = new() { BorderThickness = new Thickness(0), Background = Brushes.Transparent };
-    readonly LinuxConsoleView _console = new();
-    readonly ToggleButton _toggle = new() { Padding = new Thickness(10, 2, 10, 2), Margin = new Thickness(12, 0, 0, 0), ToolTip = "Show running and recent tasks on Linux computers" };
-    readonly CheckBox _showTerminal = new() { Content = "Show terminal", IsChecked = true, Margin = new Thickness(0, 0, 0, 6) };
+    readonly TaskDetailView _detail = new();
+    readonly ToggleButton _toggle = new() { Padding = new Thickness(10, 2, 10, 2), Margin = new Thickness(12, 0, 0, 0), ToolTip = "Show running and recent tasks" };
     readonly StackPanel _toggleContent = new() { Orientation = Orientation.Horizontal };
     readonly TextBlock _toggleText = new() { VerticalAlignment = VerticalAlignment.Center, FontSize = 12 };
     readonly ContentControl _toggleSpin = new() { Focusable = false, Margin = new Thickness(0, 0, 6, 0) };
-    readonly Grid _body = new();
+    readonly ComboBox _filter = new() { Width = 120, Margin = new Thickness(8, 0, 0, 0) };
+    bool _rendering;
 
     public ActivityBar(Panel buttonHost, Decorator drawerHost)
     {
@@ -245,11 +393,14 @@ public sealed class ActivityBar
         _toggle.Unchecked += (_, _) => Open(false);
         buttonHost.Children.Add(_toggle);
 
+        foreach (var f in new[] { "All tasks", "Running", "Failed" }) _filter.Items.Add(f);
+        _filter.SelectedIndex = 0;
+        _filter.SelectionChanged += (_, _) => Refresh();
         _list.SelectionChanged += (_, _) =>
         {
-            if (_list.SelectedItem is FrameworkElement { Tag: LinuxOperationView op } && op.Id != _console.OpId) { _console.OpId = op.Id; _console.Reset(); }
+            if (_rendering) return;
+            if (_list.SelectedItem is FrameworkElement { Tag: LinuxOperationView op } && op.Id != _detail.OpId) _detail.Show(op.Id);
         };
-        _showTerminal.Click += (_, _) => Layout();
 
         var left = new DockPanel { Margin = new Thickness(0, 0, 12, 0) };
         var head = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
@@ -258,20 +409,26 @@ public sealed class ActivityBar
         close.Click += (_, _) => _toggle.IsChecked = false;
         DockPanel.SetDock(close, Dock.Right);
         head.Children.Add(close);
-        head.Children.Add(new TextBlock { Text = "Linux tasks", FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
+        var title = new StackPanel { Orientation = Orientation.Horizontal };
+        title.Children.Add(new TextBlock { Text = "Tasks", FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
+        title.Children.Add(_filter);
+        head.Children.Add(title);
         DockPanel.SetDock(head, Dock.Top);
-        DockPanel.SetDock(_showTerminal, Dock.Bottom);
         left.Children.Add(head);
-        left.Children.Add(_showTerminal);
+        var note = new TextBlock { Text = "Tasks run on the server: you can leave this page or close the app, and come back to them.", FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0) };
+        note.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
+        DockPanel.SetDock(note, Dock.Bottom);
+        left.Children.Add(note);
         left.Children.Add(_list);
 
-        _body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(340) });
-        _body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        Grid.SetColumn(_console, 1);
-        _body.Children.Add(left);
-        _body.Children.Add(_console);
+        var body = new Grid();
+        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(320) });
+        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        Grid.SetColumn(_detail, 1);
+        body.Children.Add(left);
+        body.Children.Add(_detail);
 
-        _drawer = new Border { Height = 300, Padding = new Thickness(0, 4, 0, 10), Child = _body, Visibility = Visibility.Collapsed };
+        _drawer = new Border { Height = 380, Padding = new Thickness(0, 4, 0, 10), Child = body, Visibility = Visibility.Collapsed };
         drawerHost.Child = _drawer;
 
         LinuxOpsMonitor.Changed += Refresh;
@@ -280,25 +437,24 @@ public sealed class ActivityBar
         Refresh();
     }
 
-    /// <summary>Opens the drawer on a task (e.g. right after starting one).</summary>
-    public void Show(string? opId = null)
+    /// <summary>Opens the bar on a task (e.g. right after starting one), or the latest one on a computer.</summary>
+    /// <param name="starting">A task was just started on <paramref name="hostId"/>: switch to it when it appears.</param>
+    public void Show(string? opId = null, string? hostId = null, bool starting = false)
     {
         _toggle.IsChecked = true;
-        if (opId != null) { _console.OpId = opId; _console.Reset(); }
+        if (starting && hostId != null) { _pendingHost = hostId; _pendingSince = DateTimeOffset.Now.AddSeconds(-5); }
+        opId ??= hostId != null ? LinuxOpsMonitor.LatestFor(hostId)?.Id : null;
+        if (opId != null) _detail.Show(opId);
+        Refresh();
     }
+
+    string? _pendingHost;
+    DateTimeOffset _pendingSince;
 
     void Open(bool open)
     {
         _drawer.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
         if (open) LinuxOpsMonitor.Kick();
-        Layout();
-    }
-
-    void Layout()
-    {
-        var terminal = _showTerminal.IsChecked == true;
-        _console.Visibility = terminal ? Visibility.Visible : Visibility.Collapsed;
-        _body.ColumnDefinitions[0].Width = terminal ? new GridLength(340) : new GridLength(1, GridUnitType.Star);
     }
 
     void Refresh()
@@ -306,21 +462,31 @@ public sealed class ActivityBar
         var ops = LinuxOpsMonitor.Ops;
         var running = ops.Count(o => o.IsRunning);
         _toggle.Visibility = ops.Count > 0 || _toggle.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-        _toggleText.Text = running > 0 ? $"▲ {running} task(s) running" : $"▲ Tasks ({ops.Count})";
+        _toggleText.Text = running > 0 ? $"▲ Tasks · {running} running" : $"▲ Tasks ({ops.Count})";
         if (running > 0) { if (_toggleSpin.Content == null) _toggleSpin.Content = new Spinner(12); }
         else _toggleSpin.Content = null;
 
-        var selected = _console.OpId;
-        var rows = ops.OrderByDescending(o => o.IsRunning).ThenByDescending(o => o.Started).Take(60).Select(o => (object)Item(o)).ToList();
-        _list.ItemsSource = rows;
-        var sel = rows.OfType<FrameworkElement>().FirstOrDefault(r => (r.Tag as LinuxOperationView)?.Id == selected);
-        if (sel != null) _list.SelectedItem = sel;
-        if (_console.OpId == null && ops.FirstOrDefault() is { } first) { _console.OpId = first.Id; _console.Reset(); }
+        if (_pendingHost != null && LinuxOpsMonitor.LatestFor(_pendingHost) is { } started && started.Started >= _pendingSince)
+        {
+            _detail.Show(started.Id);
+            _pendingHost = null;
+        }
+        var shown = ops.Where(o => _filter.SelectedIndex switch { 1 => o.IsRunning, 2 => o.State == LinuxOperationState.Failed, _ => true })
+            .OrderByDescending(o => o.IsRunning).ThenByDescending(o => o.Started).Take(150).ToList();
+        _rendering = true;
+        try
+        {
+            var rows = shown.Select(Item).ToList();
+            _list.ItemsSource = rows;
+            if (_detail.OpId == null && shown.FirstOrDefault() is { } first) _detail.Show(first.Id);
+            _list.SelectedItem = rows.FirstOrDefault(r => (r.Tag as LinuxOperationView)?.Id == _detail.OpId);
+        }
+        finally { _rendering = false; }
     }
 
     FrameworkElement Item(LinuxOperationView o)
     {
-        var panel = new DockPanel { Margin = new Thickness(2, 4, 2, 4), Tag = o, Cursor = Cursors.Hand };
+        var panel = new DockPanel { Margin = new Thickness(2, 4, 2, 4), Tag = o };
         var icon = o.IsRunning ? (FrameworkElement)new Spinner(13) : new TextBlock
         {
             Text = o.State switch { LinuxOperationState.Succeeded => "✓", LinuxOperationState.Failed => "✗", _ => "■" },
@@ -331,17 +497,18 @@ public sealed class ActivityBar
         icon.Margin = new Thickness(0, 2, 8, 0);
         DockPanel.SetDock(icon, Dock.Left);
         panel.Children.Add(icon);
-        if (o.IsRunning)
-        {
-            var stop = new Button { Content = "Stop", Padding = new Thickness(8, 1, 8, 1), Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Top };
-            stop.SetResourceReference(FrameworkElement.StyleProperty, "DangerButton");
-            stop.Click += async (_, e) => { e.Handled = true; await LinuxOpsMonitor.StopAsync(o); };
-            DockPanel.SetDock(stop, Dock.Right);
-            panel.Children.Add(stop);
-        }
+        var time = new TextBlock { Text = o.IsRunning ? LinuxOperations.Elapsed(o) : $"{o.Started:ddd HH:mm}", FontSize = 11, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(6, 2, 0, 0) };
+        time.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
+        DockPanel.SetDock(time, Dock.Right);
+        panel.Children.Add(time);
         var text = new StackPanel();
         text.Children.Add(new TextBlock { Text = $"{o.HostName}: {o.Title}", FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
-        var detail = new TextBlock { Text = o.IsRunning ? $"{o.Step} · started {o.Started:HH:mm:ss}" : $"{o.Result} · {o.Finished:HH:mm}", TextWrapping = TextWrapping.Wrap, FontSize = 11.5 };
+        var done = o.Stages.Count(s => s.State is TaskStageState.Done or TaskStageState.Skipped);
+        var detail = new TextBlock
+        {
+            Text = o.IsRunning ? $"{o.Step} · stage {Math.Min(done + 1, Math.Max(1, o.Stages.Count))} of {o.Stages.Count}" : o.Result ?? "",
+            TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 11.5,
+        };
         detail.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
         text.Children.Add(detail);
         panel.Children.Add(text);
@@ -357,9 +524,12 @@ public sealed class ActivityBar
                 MainWindow.Current?.HideBanner();
                 if (!Ui.Confirm("Restart", $"Restart {op.HostName} in 1 minute? Signed-in users are told in their terminal.", "Restart", danger: true)) return;
                 if (await ServerContext.RunAsync(c => c.LinuxActionAsync(new LinuxActionRequest { Action = "restart", HostIds = new() { op.HostId } })))
+                {
                     LinuxOpsMonitor.Kick();
+                    Show(hostId: op.HostId);
+                }
             });
         else if (op.State == LinuxOperationState.Failed)
-            MainWindow.Current?.ShowBanner("danger", $"{op.HostName}: {op.Title} failed — {op.Result}", "Show output", () => { MainWindow.Current?.HideBanner(); Show(op.Id); });
+            MainWindow.Current?.ShowBanner("danger", $"{op.HostName}: {op.Title} failed — {op.Result}", "Show details", () => { MainWindow.Current?.HideBanner(); Show(op.Id); });
     }
 }

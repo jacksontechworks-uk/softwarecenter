@@ -152,7 +152,7 @@ public partial class PoliciesPage
         if (ids.Count == 0) { Ui.Info("No computers", "Add a computer to this policy first."); return; }
         var sc = n.Schedule;
         var restart = sc.Reboot == RebootBehaviour.Never ? "never restarts" : sc.Reboot == RebootBehaviour.Always ? "restarts after updates" : "restarts only if an update needs it";
-        if (!Ui.Confirm("Test automatic updates", $"Run the automatic update on {ids.Count} computer(s) now, outside the schedule: check, install {(n.Linux.Scope == LinuxUpdateScope.SecurityOnly ? "security" : "all")} updates, and apply the restart setting (this policy {restart}).\n\nYou can watch it in the terminal and stop it from the task bar.", "Run now")) return;
+        if (!Ui.Confirm("Test automatic updates", $"Run the automatic update on {ids.Count} computer(s) now, outside the schedule: check, install {(n.Linux.Scope == LinuxUpdateScope.SecurityOnly ? "security" : "all")} updates, and apply the restart setting (this policy {restart}).\n\nYou can follow its stages and output, or stop it, in the Tasks bar at the bottom.", "Run now")) return;
         await LinuxActionAsync("test-auto", ids);
     }
 
@@ -289,13 +289,8 @@ public partial class PoliciesPage
             _ => $"✓ Checking {ids.Count} computer(s)",
         });
         LinuxOpsMonitor.Kick();
-        // Show the progress: the terminal beside a computer, or the task bar for several.
-        if (LinuxHostPanel.Visibility == Visibility.Visible && ids.Count == 1 && ids[0] == SelectedHostId)
-        {
-            if (LhShowTerminal.IsChecked != true) { LhShowTerminal.IsChecked = _terminalPref = true; ApplyTerminalVisibility(); }
-            LhConsole.Reset();
-        }
-        else MainWindow.Current?.Activity?.Show();
+        // Show the progress in the Tasks bar (stages, timing, output).
+        MainWindow.Current?.Activity?.Show(hostId: ids.Count == 1 ? ids[0] : null, starting: true);
     }
 
     // ------------------------------------------------------------------ Linux computer
@@ -312,8 +307,6 @@ public partial class PoliciesPage
         public Visibility ActionVisibility => ActionText.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    static bool _terminalPref;
-
     void ShowLinuxHost(string id)
     {
         if (CurrentHost(id) is not { } h) return;
@@ -323,6 +316,7 @@ public partial class PoliciesPage
         var profileId = policy?.Linux.AuthProfileId ?? h.AuthProfileId;
         var profile = profiles.FirstOrDefault(p => p.Id == profileId);
         LhName.Text = h.Name;
+        LhEditor.ShowLinux(h);
         LhInfo.Text =
             $"{h.Code} · {h.Address}:{h.Port} · {(h.Os.PrettyName.Length > 0 ? h.Os.PrettyName : "OS not read yet")}{(h.Os.Kernel.Length > 0 ? $" (kernel {h.Os.Kernel})" : "")}\n" +
             $"Policy: {Path(_placements.GetValueOrDefault(h.Id))}{(policy == null ? " (no Linux policy: checked only)" : "")}\n" +
@@ -344,14 +338,6 @@ public partial class PoliciesPage
             Update = h.Updates.FirstOrDefault(u => u.Name == n)?.Available,
         }).ToList();
         LhHistory.ItemsSource = h.History.Take(100).ToList();
-        if (LhConsole.HostId != h.Id)
-        {
-            LhConsole.HostId = h.Id;
-            LhConsole.OpId = null;
-            LhConsole.Reset();
-        }
-        LhShowTerminal.IsChecked = _terminalPref;
-        ApplyTerminalVisibility();
     }
 
     /// <summary>The status box: what's running now (spinner, Stop) or the state and the last task's result.</summary>
@@ -363,7 +349,8 @@ public partial class PoliciesPage
         LhStatusBorder.SetResourceReference(Border.BackgroundProperty, tone + "SoftBrush");
         if (running)
         {
-            LhStatus.Text = $"{op!.Step}…  (started {op.Started:HH:mm:ss}, {op.Trigger})";
+            var done = op!.Stages.Count(x => x.State is TaskStageState.Done or TaskStageState.Skipped);
+            LhStatus.Text = $"{op.Title}: {op.Step}…  (stage {Math.Min(done + 1, Math.Max(1, op.Stages.Count))} of {op.Stages.Count}, {LinuxOperations.Elapsed(op)} elapsed, {op.Connection.ToLowerInvariant()})";
             if (LhSpin.Content == null) LhSpin.Content = new Spinner(15);
         }
         else
@@ -380,24 +367,9 @@ public partial class PoliciesPage
         LhOutputButton.Visibility = op != null ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    void ApplyTerminalVisibility()
-    {
-        var on = LhShowTerminal.IsChecked == true;
-        LhConsole.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
-        LhTermColumn.Width = on ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
-    }
-
-    void LhShowTerminal_Click(object sender, RoutedEventArgs e)
-    {
-        _terminalPref = LhShowTerminal.IsChecked == true;
-        ApplyTerminalVisibility();
-    }
-
     void LhOutput_Click(object sender, RoutedEventArgs e)
     {
-        LhShowTerminal.IsChecked = _terminalPref = true;
-        ApplyTerminalVisibility();
-        LhConsole.Reset();
+        if (SelectedHostId is { } id) MainWindow.Current?.Activity?.Show(hostId: id);
     }
 
     async void LhStop_Click(object sender, RoutedEventArgs e)

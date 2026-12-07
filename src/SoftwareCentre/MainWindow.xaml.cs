@@ -650,7 +650,7 @@ public partial class MainWindow : Window
         OnlineCount.Text = $"{agents.Count(c => c.Online)} connected";
         OfflineCount.Text = $"{unreachable.Count(c => !c.IsServer)} disconnected";
         AgentCounts.ToolTip = unreachable.Count > 0
-            ? "Disconnected:\n" + string.Join("\n", unreachable.Take(15).Select(c => $"{c.Hostname} (last seen {Ui.Relative(c.Record.LastSeen)})")) + (unreachable.Count > 15 ? "\n…" : "") + "\n\nClick to open Computers."
+            ? "Disconnected:\n" + string.Join("\n", unreachable.Take(15).Select(c => $"{c.Name} (last seen {Ui.Relative(c.Record.LastSeen)})")) + (unreachable.Count > 15 ? "\n…" : "") + "\n\nClick to open Computers."
             : "All agents are connected. Click to open Computers.";
 
         // Space used on this server by the update cache and the local repository.

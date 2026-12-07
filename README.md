@@ -158,7 +158,14 @@ With FreeIPA, **Import from FreeIPA…** on the Policies page adds hosts from IP
 
 Sign-ins are managed on each **Linux policy** (Connection → Sign-in → New… / Edit…) and on each computer (**Sign-in…**). A Linux policy also sets how often to check (1–24 h), all updates or security only, packages to install, and the usual update mode, schedule and restart settings.
 
-**Watching tasks**: on a Linux computer, **Show terminal** shows the commands and their output live. The **task bar** at the bottom of the console lists running and recent tasks on all Linux computers, with **Stop** and the terminal. When updates need a restart, a banner offers **Restart now**.
+**Watching tasks**: the **Tasks** bar at the bottom of the console lists running and recent tasks (kept for 30 days). Each task shows:
+- its **stages** (connection, sign-in, permissions, refresh, identify, download, install, verify, report);
+- the connection status, elapsed time, last activity and exit code;
+- the commands' **stdout / stderr**, which you can copy or export.
+
+Running tasks have **Stop**. There are no percentages, because package managers don't report reliable progress. Success is judged by exit codes and by checking the installed versions afterwards, not by the output text. When updates need a restart, a banner offers **Restart now**.
+
+**Editing a computer**: select it on the Computers page or in Policies to change its display name. For a Linux computer you can also change its address and SSH port, for example after its IP changes; it reconnects straight away and its pinned host key must still match. Windows agents report their own IP addresses and check in as soon as their network changes.
 
 **Packages**: when you add a package, its name is checked against the repositories of your managed computers (or public indexes: Debian sources, Fedora, Arch). **Discover → Linux** searches in the same way. On a computer, **Install now** installs a policy package straight away, and **Install another package…** installs one on that computer only. Either way, packages are kept up to date by the policy's updates.
 
