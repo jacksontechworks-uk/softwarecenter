@@ -19,6 +19,7 @@ public partial class DashboardPage : UserControl, IPage
     {
         InitializeComponent();
         ServerContext.Changed += () => Dispatcher.BeginInvoke(Render);
+        LinuxOpsMonitor.Finished += _ => Dispatcher.BeginInvoke(Render);
     }
 
     public async Task OnShownAsync()
@@ -49,16 +50,19 @@ public partial class DashboardPage : UserControl, IPage
             new Stat("Requests to review", s.Reviews.Count(r => r.Status == ReviewStatus.Pending).ToString(), "", (Brush)FindResource("AccentBrush")),
             new Stat("Policy updates", updates.Count(u => !u.Hold).ToString(), "\uE896", updates.Any(u => !u.Hold) ? (Brush)FindResource("AccentBrush") : B("TextBrush")),
             new Stat("Linux computers", s.LinuxHosts.Count.ToString(), "\uE756", s.LinuxHosts.Any(h => h.LastError != null) ? B("DangerBrush") : s.LinuxHosts.Any(h => h.Updates.Count > 0) ? B("WarningBrush") : B("TextBrush")),
-            new Stat("Failed (24 h)", history.Count(x => !x.h.Success && x.h.Timestamp > since).ToString(), "", B("DangerBrush")),
+            new Stat("Failed (24 h)", (history.Count(x => !x.h.Success && x.h.Timestamp > since) + s.LinuxHosts.Sum(h => h.History.Count(x => !x.Success && x.Timestamp > since))).ToString(), "", B("DangerBrush")),
         };
 
         UrlRun.Text = $"https://{s.Info.ServerName}:{ServerHost.LoadConfig().Port}";
         ThumbRun.Text = ServerCertificate.Format(s.Info.Thumbprint);
         JoinKeyText.Text = FormatKey(s.JoinKey);
 
-        Deployments.ItemsSource = history.Take(200).Select(x => new Deployment(
-            x.h.Timestamp.LocalDateTime.ToString("dd MMM HH:mm"), x.c.Hostname, string.IsNullOrEmpty(x.h.Name) ? x.h.Id : x.h.Name,
-            x.h.Action.ToString(), x.h.Success ? "Success" : "Failed", x.h.Trigger)).ToList();
+        // Windows agents' and Linux computers' results together, newest first.
+        var linuxHistory = s.LinuxHosts.SelectMany(h => h.History.Select(x => (Host: h.Name + " (Linux)", x)));
+        Deployments.ItemsSource = history.Select(x => (Host: x.c.Hostname, x: x.h)).Concat(linuxHistory)
+            .OrderByDescending(x => x.x.Timestamp).Take(200).Select(x => new Deployment(
+                x.x.Timestamp.LocalDateTime.ToString("dd MMM HH:mm"), x.Host, string.IsNullOrEmpty(x.x.Name) ? x.x.Id : x.x.Name,
+                x.x.Action.ToString(), x.x.Success ? "Success" : "Failed", x.x.Trigger)).ToList();
 
         var attention = new List<AttentionItem>();
         foreach (var c in approved.Where(c => !c.Online))
@@ -75,6 +79,10 @@ public partial class DashboardPage : UserControl, IPage
             attention.Add(new AttentionItem($"{g.Count()} update(s) for policy \"{first.PolicyPath}\"", $"{apps} · {pcs} computer(s) · {(first.Mode == PolicyUpdateMode.Manual ? "waiting for you to deploy" : "agents update automatically")}. Click to review.",
                 "\uE896", (Brush)FindResource("AccentBrush"), () => { PoliciesPage.RequestSelect("__updates"); MainWindow.Current?.Navigate("policies"); }));
         }
+        foreach (var op in LinuxOpsMonitor.Running)
+            attention.Add(new AttentionItem($"{op.HostName}: {op.Title}", $"{op.Step}… · started {op.Started:HH:mm}. Click to watch it in the terminal.", "\uE895", (Brush)FindResource("AccentBrush"), () => MainWindow.Current?.Activity?.Show(op.Id)));
+        foreach (var x in s.LinuxHosts.SelectMany(h => h.History.Where(x => !x.Success && x.Timestamp > since).Select(x => (h, x))).OrderByDescending(x => x.x.Timestamp).Take(5))
+            attention.Add(new AttentionItem($"{x.x.Name} failed on {x.h.Name} (Linux)", x.x.Message, "\uE783", B("DangerBrush"), () => OpenPolicyItem(x.h.Id)));
         foreach (var x in history.Where(x => !x.h.Success && x.h.Timestamp > since).Take(10))
             attention.Add(new AttentionItem($"{x.h.Name} failed on {x.c.Hostname}", x.h.Message, "", B("DangerBrush")));
         foreach (var h in s.LinuxHosts.Where(h => h.LastError != null || h.IdentityMismatch).OrderBy(h => h.Name))

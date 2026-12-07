@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
+using SoftwareCentre.Core.Linux;
 using SoftwareCentre.Core.Packages;
 using SoftwareCentre.Core.Protocol;
 using SoftwareCentre.Core.Server;
@@ -12,27 +13,53 @@ namespace SoftwareCentre.Views;
 public sealed class ClientRow
 {
     public ClientRow(ClientView v) => View = v;
-    public ClientView View { get; }
-    public ClientRecord R => View.Record;
-    public string Id => R.Id;
-    public string Hostname => R.Hostname;
-    public string Code => R.Code;
-    public string PolicyPath => View.PolicyPath;
-    public string Disk => R.DiskTotalGb > 0 ? $"{R.DiskFreeGb:0} GB" : "—";
-    public string VerifiedText => R.Verification switch { null => "—", { Ok: true } => "✓", { Ok: false } => "✗ mismatch", _ => "pending" };
-    public string StatusText => View.StatusText;
-    public string Tone => R.Status switch
-    {
-        ClientStatus.Pending => "warning",
-        ClientStatus.PreStaged => "neutral",
-        ClientStatus.Rejected => "danger",
-        _ => View.Online ? "success" : "danger",
-    };
-    public string Ip => R.IpAddresses.FirstOrDefault() ?? "";
-    public string Mac => R.Macs.FirstOrDefault() ?? "";
-    public string User => R.LoggedOnUser ?? "";
-    public string LastSeen => Ui.Relative(R.LastSeen);
-    public string SoftwareText => View.Desired.Count == 0 ? "—" : View.OutstandingCount == 0 ? $"{View.Desired.Count} ✓" : $"{View.Desired.Count - View.OutstandingCount}/{View.Desired.Count}";
+    public ClientRow(LinuxHost h, string policyPath) { Lx = h; _policyPath = policyPath; }
+    readonly string? _policyPath;
+    public ClientView? View { get; }
+    /// <summary>Set for Linux computers (managed over SSH, no agent).</summary>
+    public LinuxHost? Lx { get; }
+    public bool IsLinux => Lx != null;
+    public ClientRecord R => View!.Record;
+    public string Id => Lx?.Id ?? R.Id;
+    public string Hostname => Lx?.Name ?? R.Hostname;
+    public string Code => Lx?.Code ?? R.Code;
+    public string PolicyPath => _policyPath ?? View!.PolicyPath;
+    public string OsText => Lx != null
+        ? $"Linux{(Lx.Os.PrettyName.Length > 0 ? " · " + Lx.Os.PrettyName : "")}"
+        : string.IsNullOrWhiteSpace(R.OsVersion) ? "Windows" : R.OsVersion.Replace("Microsoft ", "");
+    public string OsSort => (IsLinux ? "2 " : "1 ") + OsText;
+    public string Disk => Lx != null || R.DiskTotalGb <= 0 ? "—" : $"{R.DiskFreeGb:0} GB";
+    public string VerifiedText => Lx != null ? "—" : R.Verification switch { null => "—", { Ok: true } => "✓", { Ok: false } => "✗ mismatch", _ => "pending" };
+    public string StatusText => Lx is { } h
+        ? (LinuxOpsMonitor.Running.Any(o => o.HostId == h.Id) ? "Working…"
+            : h.IdentityMismatch ? "Host key changed"
+            : h.LastError != null ? "Unreachable"
+            : h.LastCheck == null ? "Not checked yet"
+            : h.RebootRequired ? "Restart needed"
+            : h.Updates.Count > 0 ? $"{h.Updates.Count} update(s)"
+            : "Up to date")
+        : View!.StatusText;
+    public string Tone => Lx is { } h
+        ? (LinuxOpsMonitor.Running.Any(o => o.HostId == h.Id) ? "accent"
+            : h.IdentityMismatch || h.LastError != null ? "danger"
+            : h.LastCheck == null ? "neutral"
+            : h.RebootRequired || h.Updates.Count > 0 ? "warning" : "success")
+        : R.Status switch
+        {
+            ClientStatus.Pending => "warning",
+            ClientStatus.PreStaged => "neutral",
+            ClientStatus.Rejected => "danger",
+            _ => View!.Online ? "success" : "danger",
+        };
+    /// <summary>Problems first when sorting by status.</summary>
+    public int StatusRank => Tone switch { "danger" => 0, "warning" => 1, "accent" => 2, "neutral" => 3, _ => 4 };
+    public string Ip => Lx?.Address ?? R.IpAddresses.FirstOrDefault() ?? "";
+    public string Mac => Lx != null ? "—" : R.Macs.FirstOrDefault() ?? "";
+    public string User => Lx != null ? "" : R.LoggedOnUser ?? "";
+    public string LastSeen => Ui.Relative(Lx != null ? Lx.LastContact : R.LastSeen);
+    public string SoftwareText => Lx is { } h
+        ? (h.Packages.Count == 0 ? "—" : $"{h.Packages.Count(p => p.Version != null)}/{h.Packages.Count}")
+        : View!.Desired.Count == 0 ? "—" : View.OutstandingCount == 0 ? $"{View.Desired.Count} ✓" : $"{View.Desired.Count - View.OutstandingCount}/{View.Desired.Count}";
 }
 
 public partial class ClientsPage : UserControl, IPage
@@ -41,7 +68,7 @@ public partial class ClientsPage : UserControl, IPage
     readonly ICollectionView _view;
 
     public string Title => "Computers";
-    public string Subtitle => "Every agent has its own identifier. Approve new agents, see who is online, and place computers into policies.";
+    public string Subtitle => "All managed computers — Windows (agent) and Linux (SSH). Add computers, approve new agents, see what needs attention, and place computers into policies.";
 
     public ClientsPage()
     {
@@ -50,6 +77,8 @@ public partial class ClientsPage : UserControl, IPage
         _view.Filter = o => o is ClientRow r && Matches(r);
         Table.ItemsSource = _view;
         ServerContext.Changed += () => Dispatcher.BeginInvoke(Render);
+        LinuxOpsMonitor.Changed += () => Dispatcher.BeginInvoke(() => { if (_rows.Any(r => r.IsLinux)) { try { _view.Refresh(); } catch (InvalidOperationException) { } } });
+        ApplySort();
     }
 
     public async Task OnShownAsync()
@@ -62,25 +91,29 @@ public partial class ClientsPage : UserControl, IPage
     {
         var ok = StatusFilter?.SelectedIndex switch
         {
-            1 => r.R.Status == ClientStatus.Pending,
-            2 => r.R.Status == ClientStatus.Approved && !r.View.Online,
-            3 => r.R.Status == ClientStatus.Approved && r.View.Online,
-            4 => r.R.Status == ClientStatus.PreStaged,
+            1 => !r.IsLinux && r.R.Status == ClientStatus.Pending,
+            2 => r.IsLinux ? r.Lx!.LastError != null || r.Lx.IdentityMismatch : r.R.Status == ClientStatus.Approved && !r.View!.Online,
+            3 => r.IsLinux ? r.Lx!.LastError == null && r.Lx.LastContact != null : r.R.Status == ClientStatus.Approved && r.View!.Online,
+            4 => !r.IsLinux && r.R.Status == ClientStatus.PreStaged,
+            5 => !r.IsLinux,
+            6 => r.IsLinux,
+            7 => r.Tone is "warning" or "danger",
             _ => true,
         };
         if (!ok) return false;
         var f = Filter?.Text.Trim() ?? "";
-        return f.Length == 0 || r.Hostname.Contains(f, StringComparison.OrdinalIgnoreCase) || r.Ip.Contains(f) ||
-               r.R.Macs.Any(m => m.Contains(f, StringComparison.OrdinalIgnoreCase)) || r.User.Contains(f, StringComparison.OrdinalIgnoreCase);
+        return f.Length == 0 || r.Hostname.Contains(f, StringComparison.OrdinalIgnoreCase) || r.Ip.Contains(f) || r.OsText.Contains(f, StringComparison.OrdinalIgnoreCase) ||
+               (!r.IsLinux && r.R.Macs.Any(m => m.Contains(f, StringComparison.OrdinalIgnoreCase))) || r.User.Contains(f, StringComparison.OrdinalIgnoreCase);
     }
 
     void Render()
     {
         var s = ServerContext.Snapshot;
         if (s == null) return;
-        var selected = Selected().Select(r => r.Id).ToHashSet();
+        var selected = Table.SelectedItems.OfType<ClientRow>().Select(r => r.Id).ToHashSet();
         _rows.Clear();
         foreach (var c in s.Clients.Where(c => !c.IsServer)) _rows.Add(new ClientRow(c));
+        foreach (var h in s.LinuxHosts) _rows.Add(new ClientRow(h, h.PolicyNodeId == null ? "Unassigned" : ServerStore.PolicyPathOf(s.Policies, h.PolicyNodeId)));
         RenderSelf(s);
         foreach (var r in _rows.Where(r => selected.Contains(r.Id))) Table.SelectedItems.Add(r);
         RenderDetails();
@@ -131,13 +164,103 @@ public partial class ClientsPage : UserControl, IPage
     void Filter_Changed(object sender, SelectionChangedEventArgs e) => _view?.Refresh();
     void Table_SelectionChanged(object sender, SelectionChangedEventArgs e) => RenderDetails();
 
-    List<ClientRow> Selected() => Table.SelectedItems.OfType<ClientRow>().ToList();
+    /// <summary>Selected Windows computers (agent actions apply to these).</summary>
+    List<ClientRow> Selected() => Table.SelectedItems.OfType<ClientRow>().Where(r => !r.IsLinux).ToList();
+    List<ClientRow> SelectedLinux() => Table.SelectedItems.OfType<ClientRow>().Where(r => r.IsLinux).ToList();
 
     List<ClientRow> RequireSelection()
     {
         var s = Selected();
-        if (s.Count == 0) Ui.Info("No client selected", "Select one or more clients first.");
+        if (s.Count == 0)
+            Ui.Info("No Windows computer selected", SelectedLinux().Count > 0
+                ? "That's for Windows computers (agents). For Linux computers use the buttons in the details panel, or open them in Policies."
+                : "Select one or more computers first.");
         return s;
+    }
+
+    // ------------------------------------------------------------------ add computer, sorting, Linux
+
+    void AddComputer_Click(object sender, RoutedEventArgs e)
+    {
+        AddButton.ContextMenu.PlacementTarget = AddButton;
+        AddButton.ContextMenu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+        AddButton.ContextMenu.IsOpen = true;
+    }
+
+    async void AddWindows_Click(object sender, RoutedEventArgs e) => await AddComputerFlow.AddWindowsAsync(Window.GetWindow(this));
+    async void AddLinux_Click(object sender, RoutedEventArgs e) => await AddComputerFlow.AddLinuxAsync(Window.GetWindow(this));
+
+    void Sort_Changed(object sender, SelectionChangedEventArgs e) => ApplySort();
+
+    void ApplySort()
+    {
+        if (_view == null) return;
+        using (_view.DeferRefresh())
+        {
+            _view.SortDescriptions.Clear();
+            switch (SortBox?.SelectedIndex ?? 0)
+            {
+                case 1:
+                    _view.SortDescriptions.Add(new SortDescription(nameof(ClientRow.OsSort), ListSortDirection.Ascending));
+                    break;
+                case 2:
+                    break;
+                case 3:
+                    _view.SortDescriptions.Add(new SortDescription(nameof(ClientRow.PolicyPath), ListSortDirection.Ascending));
+                    break;
+                default:
+                    _view.SortDescriptions.Add(new SortDescription(nameof(ClientRow.StatusRank), ListSortDirection.Ascending));
+                    break;
+            }
+            _view.SortDescriptions.Add(new SortDescription(nameof(ClientRow.Hostname), ListSortDirection.Ascending));
+        }
+    }
+
+    ClientRow? SingleLinux => Table.SelectedItems.Count == 1 && Table.SelectedItem is ClientRow { IsLinux: true } r ? r : null;
+
+    async Task LinuxActionAsync(string action, IEnumerable<string> ids)
+    {
+        var list = ids.ToList();
+        if (list.Count == 0) return;
+        if (await ServerContext.RunAsync(c => c.LinuxActionAsync(new LinuxActionRequest { Action = action, HostIds = list })))
+        {
+            LinuxOpsMonitor.Kick();
+            MainWindow.Current?.Activity?.Show();
+        }
+    }
+
+    async void LxCheck_Click(object sender, RoutedEventArgs e) => await LinuxActionAsync("check", SelectedLinux().Select(r => r.Id));
+
+    async void LxUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        var sel = SelectedLinux();
+        if (sel.Count == 0) return;
+        if (!Ui.Confirm("Install updates", $"Install updates on {string.Join(", ", sel.Select(r => r.Hostname))} now? The policy's restart setting applies afterwards.", "Install")) return;
+        await LinuxActionAsync("update", sel.Select(r => r.Id));
+    }
+
+    async void LxRestart_Click(object sender, RoutedEventArgs e)
+    {
+        var sel = SelectedLinux();
+        if (sel.Count == 0) return;
+        if (!Ui.Confirm("Restart", $"Restart {string.Join(", ", sel.Select(r => r.Hostname))} in 1 minute? Signed-in users are told in their terminal.", "Restart", danger: true)) return;
+        await LinuxActionAsync("restart", sel.Select(r => r.Id));
+    }
+
+    void LxOpen_Click(object sender, RoutedEventArgs e)
+    {
+        if (SingleLinux is not { } r) return;
+        PoliciesPage.RequestSelect(r.Id);
+        MainWindow.Current?.Navigate("policies");
+    }
+
+    async void LxRemove_Click(object sender, RoutedEventArgs e)
+    {
+        var sel = SelectedLinux();
+        if (sel.Count == 0) return;
+        if (!Ui.Confirm("Remove Linux computers", $"Stop managing {string.Join(", ", sel.Select(r => r.Hostname))}? Nothing is changed or uninstalled on the computers.", "Remove", danger: true)) return;
+        await ServerContext.RunAsync(async c => { foreach (var r in sel) await c.RemoveLinuxHostAsync(r.Id); });
+        await ServerContext.RefreshAsync();
     }
 
     sealed record DesiredLine(string Name, string State);
@@ -145,12 +268,17 @@ public partial class ClientsPage : UserControl, IPage
 
     void RenderDetails()
     {
+        var all = Table.SelectedItems.OfType<ClientRow>().ToList();
+        LinuxDetailButtons.Visibility = all.Count > 0 && all.All(r => r.IsLinux) ? Visibility.Visible : Visibility.Collapsed;
+        WindowsDetailButtons.Visibility = all.Count == 1 && !all[0].IsLinux ? Visibility.Visible : Visibility.Collapsed;
+        if (all.Count == 1 && all[0].IsLinux) { RenderLinuxDetails(all[0].Lx!, all[0].PolicyPath); return; }
         var sel = Selected();
         if (sel.Count != 1)
         {
             Details.Visibility = Visibility.Collapsed;
             NoSelection.Visibility = Visibility.Visible;
-            NoSelection.Text = sel.Count == 0 ? "Select a client to see details" : $"{sel.Count} clients selected";
+            NoSelection.Text = all.Count == 0 ? "Select a computer to see details" : $"{all.Count} computers selected";
+            if (all.Count > 1 && all.All(r => r.IsLinux)) { Details.Visibility = Visibility.Visible; NoSelection.Visibility = Visibility.Collapsed; DHost.Text = $"{all.Count} Linux computers"; DSummary.Text = ""; DRules.Text = ""; DDesired.ItemsSource = null; DHistory.ItemsSource = null; }
             return;
         }
         var c = sel[0];
@@ -175,6 +303,25 @@ public partial class ClientsPage : UserControl, IPage
         DDesired.ItemsSource = c.View.Desired.Select(d => new DesiredLine($"{d.DisplayName} ({d.SourceLabel})", managed.Contains(d.Key) ? "installed ✓" : "pending")).ToList();
         DHistory.ItemsSource = r.History.Take(15).Select(h => new HistoryLine(
             $"{(h.Success ? "✓" : "✗")} {h.Action} {h.Name}", $"{h.Timestamp.LocalDateTime:dd MMM HH:mm} · {h.Trigger} · {h.Message}")).ToList();
+    }
+
+    void RenderLinuxDetails(LinuxHost h, string policyPath)
+    {
+        Details.Visibility = Visibility.Visible;
+        NoSelection.Visibility = Visibility.Collapsed;
+        DHost.Text = h.Name;
+        var busy = LinuxOpsMonitor.Running.FirstOrDefault(o => o.HostId == h.Id);
+        DSummary.Text =
+            $"{h.Code} · Linux, managed over SSH (no agent)\n" +
+            $"{(h.Os.PrettyName.Length > 0 ? h.Os.PrettyName : "OS not read yet")}{(h.Os.Kernel.Length > 0 ? $" · kernel {h.Os.Kernel}" : "")}\n" +
+            $"Address: {h.Address}:{h.Port}\n" +
+            $"Last contact: {Ui.Relative(h.LastContact)} · last check {Ui.Relative(h.LastCheck)}\n" +
+            $"Updates waiting: {h.Updates.Count} ({h.Updates.Count(u => u.Security)} security){(h.RebootRequired ? " · restart needed" : "")}" +
+            (busy != null ? $"\nNow: {busy.Step}…" : h.LastError != null ? $"\nProblem: {h.LastError}" : "");
+        DRules.Text = $"Policy: {policyPath}";
+        DDesired.ItemsSource = h.Packages.Select(p => new DesiredLine(p.Name, p.Version != null ? $"{p.Version} ✓" : "not installed")).ToList();
+        DHistory.ItemsSource = h.History.Take(15).Select(x => new HistoryLine(
+            $"{(x.Success ? "✓" : "✗")} {x.Action} {x.Name}", $"{x.Timestamp.LocalDateTime:dd MMM HH:mm} · {x.Trigger} · {x.Message}")).ToList();
     }
 
     async void Approve_Click(object sender, RoutedEventArgs e)

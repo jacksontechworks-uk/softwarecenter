@@ -276,6 +276,20 @@
                             <TextBlock x:Name="PolicyUpdatesEmpty" Style="{StaticResource Caption}" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" Margin="0,24,0,0" />
                         </Grid>
 
+                        <!-- Agent install account -->
+                        <TextBlock Text="Adding computers" Style="{StaticResource H3}" Margin="0,18,0,8" />
+                        <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="8" Padding="14,12">
+                            <StackPanel>
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="Agent install account" Width="150" VerticalAlignment="Center" Style="{StaticResource Muted}" />
+                                    <ComboBox x:Name="WinDeployCombo" Width="360" DisplayMemberPath="Label" SelectionChanged="WinDeploy_Changed" />
+                                    <Button Content="New…" Click="WinDeployNew_Click" Margin="8,0,0,0" />
+                                    <Button Content="Edit…" Click="WinDeployEdit_Click" Margin="8,0,0,0" />
+                                </StackPanel>
+                                <TextBlock Style="{StaticResource Caption}" Margin="150,4,0,0" TextWrapping="Wrap" Text="Used to install the agent when you add a computer to this policy by name or IP address (Computers → Add computer → Windows). You can also enter an account for one computer when adding it." />
+                            </StackPanel>
+                        </Border>
+
                         <!-- Update settings -->
                         <TextBlock Text="Update settings" Style="{StaticResource H3}" Margin="0,18,0,8" />
                         <StackPanel x:Name="WinSettingsHost">
@@ -409,9 +423,11 @@
                             <StackPanel>
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock Text="Sign-in" Width="96" VerticalAlignment="Center" Style="{StaticResource Muted}" />
-                                    <ComboBox x:Name="LxAuthCombo" Width="420" DisplayMemberPath="Label" SelectionChanged="LxSetting_Changed" />
+                                    <ComboBox x:Name="LxAuthCombo" Width="360" DisplayMemberPath="Label" SelectionChanged="LxSetting_Changed" />
+                                    <Button Content="New…" Click="LxAuthNew_Click" Margin="8,0,0,0" />
+                                    <Button Content="Edit…" Click="LxAuthEdit_Click" Margin="8,0,0,0" />
                                 </StackPanel>
-                                <TextBlock Style="{StaticResource Caption}" Margin="96,4,0,0" TextWrapping="Wrap" Text="Use a global sign-in (e.g. FreeIPA) for every computer in this policy, or let each computer use its own. Sign-ins are set up in Settings → Linux computers." />
+                                <TextBlock Style="{StaticResource Caption}" Margin="96,4,0,0" TextWrapping="Wrap" Text="One sign-in (SSH key, password or FreeIPA) for every computer in this policy, or let each computer use its own (set when adding it, or on the computer). A sign-in can be shared by several policies." />
                                 <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
                                     <TextBlock Text="Check every" Width="96" VerticalAlignment="Center" Style="{StaticResource Muted}" />
                                     <ComboBox x:Name="LxCheckCombo" Width="140" DisplayMemberPath="Label" SelectionChanged="LxSetting_Changed" />
@@ -432,7 +448,7 @@
                             </StackPanel>
                             <TextBlock Text="Packages in this policy" Style="{StaticResource H3}" VerticalAlignment="Center" />
                         </DockPanel>
-                        <DataGrid x:Name="LxPackages" IsReadOnly="False" MaxHeight="220" MinHeight="70" CellEditEnding="LxPackages_CellEditEnding">
+                        <DataGrid x:Name="LxPackages" IsReadOnly="False" MaxHeight="220" MinHeight="70" CellEditEnding="LxPackages_CellEditEnding" MouseDoubleClick="LxPackages_DoubleClick">
                             <DataGrid.Columns>
                                 <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="1.4*" />
                                 <DataGridTextColumn Header="Package (apt / Debian, Ubuntu)" Binding="{Binding Id, Mode=OneWay}" Width="1.6*" IsReadOnly="True" />
@@ -449,6 +465,13 @@
 
                         <TextBlock Text="Update settings" Style="{StaticResource H3}" Margin="0,18,0,8" />
                         <StackPanel x:Name="LxSettingsHost" />
+                        <Border Background="{DynamicResource SurfaceAltBrush}" CornerRadius="8" Padding="12,10" Margin="0,10,0,0">
+                            <DockPanel>
+                                <Button DockPanel.Dock="Right" Content="Test automatic updates now" Click="LxTestAuto_Click" VerticalAlignment="Center" Margin="12,0,0,0"
+                                        ToolTip="Runs exactly what the schedule runs (check, then install updates and apply the restart setting) on the selected computers, or all of them, now" />
+                                <TextBlock x:Name="LxAutoInfo" TextWrapping="Wrap" LineHeight="19" />
+                            </DockPanel>
+                        </Border>
 
                         <DockPanel Margin="0,18,0,8">
                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
@@ -459,7 +482,7 @@
                             </StackPanel>
                             <TextBlock x:Name="LxHostsHeader" Style="{StaticResource H3}" VerticalAlignment="Center" />
                         </DockPanel>
-                        <DataGrid x:Name="LxHosts" MaxHeight="260" MinHeight="70" RowHeight="30" SelectionMode="Extended" MouseDoubleClick="LxHosts_DoubleClick">
+                        <DataGrid x:Name="LxHosts" IsReadOnly="True" MaxHeight="260" MinHeight="70" RowHeight="30" SelectionMode="Extended" MouseDoubleClick="LxHosts_DoubleClick">
                             <DataGrid.Columns>
                                 <DataGridTextColumn Header="Computer" Binding="{Binding Name, Mode=OneWay}" Width="1.3*" />
                                 <DataGridTextColumn Header="OS" Binding="{Binding Os, Mode=OneWay}" Width="1.5*" />
@@ -472,17 +495,36 @@
                 </ScrollViewer>
 
                 <!-- Linux computer -->
-                <ScrollViewer x:Name="LinuxHostPanel" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0,0,6,0">
+                <Grid x:Name="LinuxHostPanel" Visibility="Collapsed">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" MinWidth="380" />
+                        <ColumnDefinition x:Name="LhTermColumn" Width="0" />
+                    </Grid.ColumnDefinitions>
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0,0,6,0">
                     <StackPanel>
                         <DockPanel>
-                            <Border DockPanel.Dock="Right" Style="{StaticResource Badge}" Background="{DynamicResource WarningSoftBrush}">
-                                <TextBlock Text="LINUX" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource WarningBrush}" />
-                            </Border>
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                <CheckBox x:Name="LhShowTerminal" Content="Show terminal" VerticalAlignment="Center" Margin="0,0,12,0" Click="LhShowTerminal_Click" ToolTip="Show the commands and their output live, to the right" />
+                                <Button Content="Refresh" Click="LhRefresh_Click" Margin="0,0,12,0" Padding="10,3" ToolTip="Reload this computer's details from the server (they also refresh by themselves when a task finishes)" />
+                                <Border Style="{StaticResource Badge}" Background="{DynamicResource WarningSoftBrush}" VerticalAlignment="Center">
+                                    <TextBlock Text="LINUX" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource WarningBrush}" />
+                                </Border>
+                            </StackPanel>
                             <TextBlock x:Name="LhName" Style="{StaticResource H2}" />
                         </DockPanel>
                         <TextBlock x:Name="LhInfo" Style="{StaticResource Muted}" LineHeight="20" TextWrapping="Wrap" />
                         <Border x:Name="LhStatusBorder" CornerRadius="6" Padding="10,7" Margin="0,10,0,0">
-                            <TextBlock x:Name="LhStatus" TextWrapping="Wrap" />
+                            <DockPanel>
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button x:Name="LhOutputButton" Content="Output" Click="LhOutput_Click" Padding="10,2" Margin="8,0,0,0" ToolTip="Show the terminal output of the latest task" />
+                                    <Button x:Name="LhStopButton" Content="Stop" Style="{StaticResource DangerButton}" Click="LhStop_Click" Padding="10,2" Margin="8,0,0,0" Visibility="Collapsed" />
+                                </StackPanel>
+                                <ContentControl x:Name="LhSpin" Focusable="False" Margin="0,0,8,0" VerticalAlignment="Center" />
+                                <StackPanel>
+                                    <TextBlock x:Name="LhStatus" TextWrapping="Wrap" />
+                                    <TextBlock x:Name="LhLastTask" TextWrapping="Wrap" FontSize="11.5" Margin="0,3,0,0" Opacity="0.85" />
+                                </StackPanel>
+                            </DockPanel>
                         </Border>
                         <WrapPanel Margin="0,12,0,0">
                             <Button Content="Check now" Click="LhCheck_Click" Margin="0,0,8,8" />
@@ -494,7 +536,7 @@
                             <Button Content="Remove" Style="{StaticResource DangerButton}" Click="LhRemove_Click" Margin="0,0,8,8" />
                         </WrapPanel>
                         <TextBlock x:Name="LhUpdatesHeader" Style="{StaticResource H3}" Margin="0,14,0,6" />
-                        <DataGrid x:Name="LhUpdates" MaxHeight="300" MinHeight="60" RowHeight="28" SelectionMode="Extended">
+                        <DataGrid x:Name="LhUpdates" IsReadOnly="True" MaxHeight="300" MinHeight="60" RowHeight="28" SelectionMode="Extended">
                             <DataGrid.Columns>
                                 <DataGridTextColumn Header="Package" Binding="{Binding Name, Mode=OneWay}" Width="1.5*" />
                                 <DataGridTextColumn Header="Installed" Binding="{Binding Installed, Mode=OneWay}" Width="1.2*" />
@@ -503,15 +545,27 @@
                                 <DataGridTextColumn Header="Repository" Binding="{Binding Repo, Mode=OneWay}" Width="*" />
                             </DataGrid.Columns>
                         </DataGrid>
-                        <TextBlock Text="Policy packages on this computer" Style="{StaticResource H3}" Margin="0,14,0,6" />
-                        <DataGrid x:Name="LhPackages" MaxHeight="200" MinHeight="50" RowHeight="28">
+                        <DockPanel Margin="0,14,0,6">
+                            <Button DockPanel.Dock="Right" Content="Install another package…" Click="LhInstallOther_Click" ToolTip="Install a package on this computer only. It's kept up to date by the policy's updates, but not reinstalled if removed." />
+                            <TextBlock Text="Policy packages on this computer" Style="{StaticResource H3}" VerticalAlignment="Center" />
+                        </DockPanel>
+                        <DataGrid x:Name="LhPackages" MaxHeight="220" MinHeight="50" RowHeight="32" IsReadOnly="True">
                             <DataGrid.Columns>
                                 <DataGridTextColumn Header="Package" Binding="{Binding Name, Mode=OneWay}" Width="*" />
-                                <DataGridTextColumn Header="Installed version" Binding="{Binding Version, Mode=OneWay, TargetNullValue='not installed'}" Width="*" />
+                                <DataGridTextColumn Header="Installed version" Binding="{Binding VersionText, Mode=OneWay}" Width="*" />
+                                <DataGridTemplateColumn Header="" Width="150">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <Button Content="{Binding ActionText}" Tag="{Binding Name}" Visibility="{Binding ActionVisibility}" Click="LhPackageAction_Click" Padding="10,1" Margin="2" HorizontalAlignment="Left"
+                                                    ToolTip="Install or update it on this computer now. The policy keeps it installed and up to date either way." />
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
                             </DataGrid.Columns>
                         </DataGrid>
+                        <TextBlock Style="{StaticResource Caption}" Margin="0,4,0,0" TextWrapping="Wrap" Text="Policy packages are installed at every check and kept up to date by the policy's updates; Install now just does it straight away." />
                         <TextBlock Text="History" Style="{StaticResource H3}" Margin="0,14,0,6" />
-                        <DataGrid x:Name="LhHistory" MaxHeight="260" MinHeight="50" RowHeight="28">
+                        <DataGrid x:Name="LhHistory" IsReadOnly="True" MaxHeight="260" MinHeight="50" RowHeight="28">
                             <DataGrid.Columns>
                                 <DataGridTextColumn Header="When" Binding="{Binding Timestamp, Mode=OneWay, StringFormat='ddd dd MMM HH:mm'}" Width="120" />
                                 <DataGridTextColumn Header="What" Binding="{Binding Name, Mode=OneWay}" Width="*" />
@@ -521,6 +575,8 @@
                         </DataGrid>
                     </StackPanel>
                 </ScrollViewer>
+                <local:LinuxConsoleView x:Name="LhConsole" Grid.Column="1" Margin="12,0,0,0" Visibility="Collapsed" />
+                </Grid>
 
                 <!-- Updates -->
                 <DockPanel x:Name="UpdatesPanel" Visibility="Collapsed">

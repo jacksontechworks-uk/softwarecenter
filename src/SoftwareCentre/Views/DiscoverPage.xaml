@@ -20,10 +20,23 @@
                                      ToolTip="Install machine-wide as a system administrator. Windows will ask for approval (UAC)." />
                     </StackPanel>
                 </Border>
-                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
+                <StackPanel x:Name="WindowsSources" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
                     <CheckBox x:Name="UseWinget" Content="winget" IsChecked="True" Margin="0,0,12,0" />
                     <CheckBox x:Name="UseChoco" Content="Chocolatey" IsChecked="True" />
                 </StackPanel>
+                <StackPanel x:Name="LinuxSources" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0" Visibility="Collapsed">
+                    <CheckBox x:Name="LxDebian" Content="Debian / Ubuntu" IsChecked="True" Margin="0,0,12,0" />
+                    <CheckBox x:Name="LxRedHat" Content="Red Hat" IsChecked="True" Margin="0,0,12,0" />
+                    <CheckBox x:Name="LxSuse" Content="openSUSE" Margin="0,0,12,0" />
+                    <CheckBox x:Name="LxArch" Content="Arch" />
+                </StackPanel>
+                <Border x:Name="PlatformPanel" DockPanel.Dock="Left" Margin="0,0,10,0" Background="{DynamicResource NeutralSoftBrush}" CornerRadius="7" Padding="2" VerticalAlignment="Center" Visibility="Collapsed">
+                    <StackPanel Orientation="Horizontal">
+                        <RadioButton x:Name="PlatformWindows" Style="{StaticResource Segment}" GroupName="platform" Content="Windows" IsChecked="True" Checked="Platform_Checked" />
+                        <RadioButton x:Name="PlatformLinux" Style="{StaticResource Segment}" GroupName="platform" Content="Linux" Checked="Platform_Checked"
+                                     ToolTip="Search Linux repositories (through your managed Linux computers, or public package indexes) to check package names and add them to Linux policies" />
+                    </StackPanel>
+                </Border>
                 <Grid>
                     <TextBox x:Name="QueryBox" Padding="34,8,8,8" KeyDown="QueryBox_KeyDown" TextChanged="QueryBox_TextChanged" />
                     <TextBlock Text="&#xE721;" Style="{StaticResource Icon}" Foreground="{DynamicResource TextMutedBrush}" Margin="11,0,0,0" HorizontalAlignment="Left" IsHitTestVisible="False" />
@@ -72,6 +85,18 @@
                 </ListBox>
             </Border>
 
+            <Border x:Name="LinuxResultsBorder" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="10" Visibility="Collapsed">
+                <DataGrid x:Name="LinuxResults" IsReadOnly="True" RowHeight="32" SelectionMode="Extended" BorderThickness="0" Margin="1">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="Package" Binding="{Binding Name}" Width="1.2*" FontWeight="SemiBold" />
+                        <DataGridTextColumn Header="Version" Binding="{Binding Version}" Width="*" />
+                        <DataGridTextColumn Header="Family" Binding="{Binding Family}" Width="80" />
+                        <DataGridTextColumn Header="Description" Binding="{Binding Summary}" Width="2.4*" />
+                        <DataGridTextColumn Header="Found on" Binding="{Binding Source}" Width="1.4*" />
+                    </DataGrid.Columns>
+                </DataGrid>
+            </Border>
+
             <StackPanel x:Name="EmptyState" HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="460">
                 <TextBlock Text="&#xE719;" Style="{StaticResource Icon}" FontSize="44" HorizontalAlignment="Center" Foreground="{DynamicResource AccentBrush}" />
                 <TextBlock x:Name="EmptyTitle" Text="Find software" Style="{StaticResource H2}" HorizontalAlignment="Center" Margin="0,14,0,4" />
@@ -83,6 +108,10 @@
 
         <DockPanel Grid.Row="3" Margin="0,12,0,0">
             <Button x:Name="InstallSelected" DockPanel.Dock="Right" Style="{StaticResource PrimaryButton}" Content="Install selected" Click="InstallSelected_Click" />
+            <StackPanel x:Name="LinuxActions" DockPanel.Dock="Right" Orientation="Horizontal" Visibility="Collapsed">
+                <Button Content="Install on Linux computers…" Click="LinuxInstall_Click" Margin="0,0,8,0" />
+                <Button Content="Add to Linux policy…" Style="{StaticResource PrimaryButton}" Click="LinuxAddToPolicy_Click" />
+            </StackPanel>
             <TextBlock x:Name="ResultInfo" Style="{StaticResource Muted}" VerticalAlignment="Center" />
         </DockPanel>
     </Grid>

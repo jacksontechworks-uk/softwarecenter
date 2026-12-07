@@ -469,7 +469,7 @@ public sealed partial class ServerStore
                 HasNvdApiKey = !string.IsNullOrWhiteSpace(_state.NvdApiKey),
                 LinuxHosts = Clone(_state.LinuxHosts),
                 CredentialProfiles = _state.CredentialProfiles.Select(p => CredentialProfileView.From(p,
-                    _state.LinuxHosts.Count(h => h.AuthProfileId == p.Id) + _state.Policies.Count(n => n.IsLinux && n.Linux.AuthProfileId == p.Id))).ToList(),
+                    _state.LinuxHosts.Count(h => h.AuthProfileId == p.Id) + _state.Policies.Count(n => (n.IsLinux && n.Linux.AuthProfileId == p.Id) || n.DeployProfileId == p.Id))).ToList(),
                 Linux = Clone(_state.Linux),
                 Notifications = NotificationSettingsNoSecrets(),
                 HasSmtpPassword = _state.Notifications.Smtp.EncPassword != null,

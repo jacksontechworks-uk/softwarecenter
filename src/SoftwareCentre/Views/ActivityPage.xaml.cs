@@ -32,6 +32,7 @@ public partial class ActivityPage : UserControl, IPage
 
         if (MainWindow.Current?.Mode != AppMode.Server) ((ComboBoxItem)SourceFilter.Items[1]).Visibility = Visibility.Collapsed;
         if (MainWindow.Current?.Mode != AppMode.Client) ((ComboBoxItem)SourceFilter.Items[2]).Visibility = Visibility.Collapsed;
+        if (MainWindow.Current?.Mode != AppMode.Server) ((ComboBoxItem)SourceFilter.Items[5]).Visibility = Visibility.Collapsed;
 
         LoadLocal();
         AuditLog.EntryAdded += e => Dispatcher.BeginInvoke(() => { if (_filePrefix == null) Add(e); });
@@ -69,8 +70,11 @@ public partial class ActivityPage : UserControl, IPage
 
     void UpdateInfo() => Info.Text = $"{_rows.Count:N0} events · logs kept for 60 days in {(_filePrefix == null ? AuditLog.Directory : AppPaths.MachineLogs)}";
 
+    bool _linuxOnly;
+
     bool Matches(AuditEntry e)
     {
+        if (_linuxOnly && e.Category != "Linux") return false;
         if (e.Level == AuditLevel.Debug && ShowDetail?.IsChecked != true) return false;
         switch (LevelFilter?.SelectedIndex)
         {
@@ -87,7 +91,8 @@ public partial class ActivityPage : UserControl, IPage
     void Source_Changed(object sender, SelectionChangedEventArgs e)
     {
         if (_view == null) return;
-        _filePrefix = SourceFilter.SelectedIndex switch { 1 => "server", 2 => "agent", 3 => "setup", 4 => "autoupdate", _ => null };
+        _filePrefix = SourceFilter.SelectedIndex switch { 1 or 5 => "server", 2 => "agent", 3 => "setup", 4 => "autoupdate", _ => null };
+        _linuxOnly = SourceFilter.SelectedIndex == 5;
         _fileOffsets.Clear();
         _rows.Clear();
         if (_filePrefix == null)

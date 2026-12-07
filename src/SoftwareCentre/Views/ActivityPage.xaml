@@ -34,6 +34,7 @@
                     <ComboBoxItem Content="Agent service" />
                     <ComboBoxItem Content="Agent setup" />
                     <ComboBoxItem Content="Scheduled auto-updates" />
+                    <ComboBoxItem Content="Linux computers" />
                 </ComboBox>
                 <CheckBox x:Name="ShowDetail" Content="Show installer output" Margin="14,0,0,0" Checked="Filter_Changed" Unchecked="Filter_Changed" />
             </StackPanel>

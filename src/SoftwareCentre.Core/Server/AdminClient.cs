@@ -108,6 +108,12 @@ public sealed class AdminClient : IDisposable
     public Task<string?> SaveCredentialProfileAsync(Linux.CredentialProfileInput r) => Send<string>(HttpMethod.Post, "api/admin/linux/profiles", r);
     public Task DeleteCredentialProfileAsync(string id) => Send<object>(HttpMethod.Delete, $"api/admin/linux/profiles/{Uri.EscapeDataString(id)}", null);
     public Task<string?> TestCredentialProfileAsync(string id) => Send<string>(HttpMethod.Post, $"api/admin/linux/profiles/{Uri.EscapeDataString(id)}/test", new { });
+    public Task<List<Linux.LinuxOperationView>> LinuxOpsAsync() => Get<List<Linux.LinuxOperationView>>("api/admin/linux/ops");
+    public Task<Linux.LinuxOperationOutput> LinuxOpOutputAsync(string id, int from) => Get<Linux.LinuxOperationOutput>($"api/admin/linux/ops/{Uri.EscapeDataString(id)}?from={from}");
+    public Task StopLinuxOpAsync(string id) => Send<object>(HttpMethod.Post, $"api/admin/linux/ops/{Uri.EscapeDataString(id)}/stop", new { });
+    public Task<Linux.LinuxPackageSearchResult> SearchLinuxPackagesAsync(string q, IEnumerable<Linux.RepoFamily> families) =>
+        Get<Linux.LinuxPackageSearchResult>($"api/admin/linux/packages/search?q={Uri.EscapeDataString(q)}&f={string.Join(",", families.Select(f => (int)f))}");
+    public Task<WindowsAccount> WindowsDeployAccountAsync(string profileId) => Get<WindowsAccount>($"api/admin/credentials/{Uri.EscapeDataString(profileId)}/windows");
     public Task SaveLinuxSettingsAsync(Linux.LinuxSettings r) => Send<object>(HttpMethod.Put, "api/admin/linux/settings", r);
 
     // Notifications
@@ -126,4 +132,10 @@ public sealed class AdminClient : IDisposable
     public Task<ServerNetworkSettings?> SaveNetworkAsync(ServerNetworkSettings s) => Send<ServerNetworkSettings>(HttpMethod.Put, "api/admin/network", s);
 
     public void Dispose() => _http.Dispose();
+}
+
+public sealed class WindowsAccount
+{
+    public string User { get; set; } = "";
+    public string Password { get; set; } = "";
 }

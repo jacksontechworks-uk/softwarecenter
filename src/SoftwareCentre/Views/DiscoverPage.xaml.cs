@@ -41,6 +41,7 @@ public partial class DiscoverPage : UserControl, IPage
             Suggestions.Children.Add(b);
         }
         UpdateInfo();
+        if (MainWindow.Current?.Mode == AppMode.Server) PlatformPanel.Visibility = Visibility.Visible;
     }
 
     public Task OnShownAsync()
@@ -63,6 +64,7 @@ public partial class DiscoverPage : UserControl, IPage
 
     async Task SearchAsync()
     {
+        if (PlatformLinux.IsChecked == true) { await SearchLinuxAsync(); return; }
         var q = QueryBox.Text.Trim();
         if (q.Length < 2 || !SearchButton.IsEnabled) return;
         RepairButton.Visibility = Visibility.Collapsed;

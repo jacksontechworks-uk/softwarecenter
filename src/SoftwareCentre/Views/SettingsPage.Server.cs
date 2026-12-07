@@ -11,16 +11,6 @@ namespace SoftwareCentre.Views;
 /// <summary>Settings cards for the server: Linux computers (sign-ins, package cache) and notifications.</summary>
 public partial class SettingsPage
 {
-    public sealed record ProfileRow(CredentialProfileView P)
-    {
-        public string Id => P.Id;
-        public string Name => P.Name;
-        public string Username => P.Username;
-        public int UsedBy => P.UsedBy;
-        public string TypeText => P.Type switch { CredentialType.FreeIpa => "FreeIPA", CredentialType.Password => "Password", _ => "SSH key" };
-        public string SudoText => P.Sudo switch { SudoMode.Root => "signs in as root", SudoMode.WithPassword => "sudo with password", _ => "passwordless sudo" };
-    }
-
     static readonly (NotifyEvent e, string text)[] Events =
     {
         (NotifyEvent.UpdatesSummary, "Daily summary of computers needing updates"),
@@ -41,7 +31,6 @@ public partial class SettingsPage
         var snap = ServerContext.Snapshot;
         if (snap == null) return;
 
-        ProfilesGrid.ItemsSource = snap.CredentialProfiles.OrderBy(p => p.Name).Select(p => new ProfileRow(p)).ToList();
         LinuxCacheEnabled.IsChecked = snap.Linux.PackageCacheEnabled;
         LinuxCachePort.Text = snap.Linux.PackageCachePort.ToString();
         LinuxParallel.Text = snap.Linux.MaxParallel.ToString();
@@ -129,125 +118,6 @@ public partial class SettingsPage
             Ui.Info("Saved", "Saved.");
         }
         LoadServerExtras();
-    }
-
-    ProfileRow? SelectedProfile => ProfilesGrid.SelectedItem as ProfileRow;
-
-    void ProfileNew_Click(object sender, RoutedEventArgs e)
-    {
-        var pick = new FormDialog(Window.GetWindow(this), "New sign-in", "How should the server sign in to Linux computers?", "Next")
-            .Choice("t", "Type", new[]
-            {
-                ("SSH key — recommended", CredentialType.SshKey),
-                ("Password", CredentialType.Password),
-                ("FreeIPA — a service account in your IPA domain; also imports hosts and checks host keys", CredentialType.FreeIpa),
-            }, CredentialType.SshKey);
-        if (!pick.ShowForm()) return;
-        _ = EditProfileAsync(null, pick.V<CredentialType>("t"));
-    }
-
-    void ProfileEdit_Click(object sender, RoutedEventArgs e)
-    {
-        if (SelectedProfile is not { } p) { if (e is not System.Windows.Input.MouseButtonEventArgs) Ui.Info("Nothing selected", "Select a sign-in."); return; }
-        _ = EditProfileAsync(p.P, p.P.Type);
-    }
-
-    async Task EditProfileAsync(CredentialProfileView? existing, CredentialType type)
-    {
-        var keep = existing == null ? "" : " Leave empty to keep the saved one.";
-        var form = new FormDialog(Window.GetWindow(this), existing == null ? "New sign-in" : $"Edit {existing.Name}",
-                "Secrets are encrypted on the server and never shown again.", "Save", 560)
-            .Text("name", "Name", existing?.Name ?? "", "e.g. Web servers, Lab machines", required: true);
-
-        if (type == CredentialType.FreeIpa)
-        {
-            form.Text("url", "FreeIPA server", existing?.IpaUrl ?? "", "e.g. https://ipa.example.local", required: true)
-                .Text("ipauser", "IPA service account", existing?.IpaUser ?? "", "Needs read access to hosts (e.g. a member of a role with the \"Host Administrators\" read permissions).", required: true)
-                .Password("ipapass", "IPA password", existing?.HasIpaPassword == true ? "Saved." + keep : null)
-                .Text("group", "Host group (optional)", existing?.IpaHostGroup ?? "", "Only list hosts in this IPA host group when importing.")
-                .Check("verify", "Check SSH host keys against FreeIPA", existing?.VerifyHostKeysWithIpa ?? true, "Computers whose key matches IPA's record are trusted without you confirming the fingerprint.")
-                .Note("SSH sign-in to the computers (an IPA user, e.g. a service account allowed by HBAC rules):");
-        }
-        form.Text("user", "SSH username", existing?.Username ?? "", "e.g. softwarecentre", required: true);
-        if (type == CredentialType.SshKey || type == CredentialType.FreeIpa)
-            form.Text("keyfile", "Private key file", "", (existing?.HasPrivateKey == true ? "A key is saved." + keep + " " : "") + "Path to an OpenSSH private key (ed25519 or RSA), e.g. C:\\keys\\softwarecentre. It's read and stored on the server; you can delete the file afterwards.")
-                .Password("passphrase", "Key passphrase (if any)", existing?.HasPassphrase == true ? "Saved." + keep : null);
-        form.Password("password", type == CredentialType.Password ? "Password" : "Password (for sudo, or instead of a key)",
-            existing?.HasPassword == true ? "Saved." + keep : type == CredentialType.FreeIpa ? "The IPA user's password: used to sign in if no key is given, and for sudo." : null);
-        form.Choice("sudo", "Root access", new[]
-        {
-            ("Passwordless sudo (NOPASSWD) — recommended", SudoMode.NoPassword),
-            ("sudo with the password above", SudoMode.WithPassword),
-            ("Signs in as root", SudoMode.Root),
-        }, existing?.Sudo ?? SudoMode.NoPassword, "Commands run through sudo sh -c, so the account effectively needs full sudo rights.");
-        form.Validate(f =>
-        {
-            var path = f.S("keyfile").Trim().Trim('"');
-            if (path.Length > 0 && !File.Exists(path)) return $"Key file not found: {path}";
-            var hasKey = path.Length > 0 || existing?.HasPrivateKey == true;
-            var hasPass = f.S("password").Length > 0 || existing?.HasPassword == true;
-            if (type == CredentialType.SshKey && !hasKey) return "Choose the private key file.";
-            if (type == CredentialType.Password && !hasPass) return "Enter the password.";
-            if (type == CredentialType.FreeIpa && !hasKey && !hasPass) return "Give a private key or a password for signing in to the computers.";
-            if (f.V<SudoMode>("sudo") == SudoMode.WithPassword && !hasPass) return "sudo with a password needs the password.";
-            if (type == CredentialType.FreeIpa && f.S("ipapass").Length == 0 && existing?.HasIpaPassword != true) return "Enter the IPA password.";
-            if (type == CredentialType.FreeIpa && !f.S("url").StartsWith("https://", StringComparison.OrdinalIgnoreCase)) return "The FreeIPA address must start with https://";
-            return null;
-        });
-        if (!form.ShowForm()) return;
-
-        string? Secret(string key) => form.S(key).Length > 0 ? form.S(key) : null;   // null = keep
-        var keyPath = form.S("keyfile").Trim().Trim('"');
-        string? privateKey = null;
-        try { if (keyPath.Length > 0) privateKey = await File.ReadAllTextAsync(keyPath); }
-        catch (Exception ex) { Ui.Error("Couldn't read the key", ex.Message); return; }
-        if (privateKey != null && !privateKey.Contains("PRIVATE KEY"))
-        {
-            Ui.Error("Not a private key", "That file doesn't look like an OpenSSH or PEM private key (it may be the .pub public key, or a PuTTY .ppk — convert those with PuTTYgen → Conversions → Export OpenSSH key).");
-            return;
-        }
-        var input = new CredentialProfileInput
-        {
-            Id = existing?.Id, Name = form.S("name").Trim(), Type = type, Username = form.S("user").Trim(), Sudo = form.V<SudoMode>("sudo"),
-            Password = Secret("password"), PrivateKey = privateKey, Passphrase = Secret("passphrase"),
-            IpaUrl = type == CredentialType.FreeIpa ? form.S("url").Trim().TrimEnd('/') : null,
-            IpaUser = type == CredentialType.FreeIpa ? form.S("ipauser").Trim() : null,
-            IpaPassword = type == CredentialType.FreeIpa ? Secret("ipapass") : null,
-            IpaHostGroup = type == CredentialType.FreeIpa && form.S("group").Trim().Length > 0 ? form.S("group").Trim() : null,
-            VerifyHostKeysWithIpa = type != CredentialType.FreeIpa || form.B("verify"),
-        };
-        var id = await ServerContext.GetAsync(c => c.SaveCredentialProfileAsync(input));
-        if (id == null) return;
-        await ServerContext.RefreshAsync();
-        LoadServerExtras();
-        if (type == CredentialType.FreeIpa && Ui.Confirm("Test FreeIPA", "Sign in to FreeIPA now to check the details? The server's certificate is remembered on first use.", "Test"))
-            await TestProfileAsync(id);
-    }
-
-    async void ProfileTest_Click(object sender, RoutedEventArgs e)
-    {
-        if (SelectedProfile is not { } p) { Ui.Info("Nothing selected", "Select a FreeIPA sign-in."); return; }
-        if (p.P.Type != CredentialType.FreeIpa) { Ui.Info("SSH sign-ins", "SSH sign-ins are tested when you add a computer (Policies → + Linux computer), which also shows its host key."); return; }
-        await TestProfileAsync(p.Id);
-    }
-
-    async Task TestProfileAsync(string id)
-    {
-        var result = await ServerContext.GetAsync(c => c.TestCredentialProfileAsync(id));
-        if (result != null) Ui.Info("FreeIPA", result);
-    }
-
-    async void ProfileDelete_Click(object sender, RoutedEventArgs e)
-    {
-        if (SelectedProfile is not { } p) { Ui.Info("Nothing selected", "Select a sign-in."); return; }
-        if (!Ui.Confirm("Delete sign-in", p.UsedBy > 0
-                ? $"\"{p.Name}\" is used by {p.UsedBy} policy(ies) or computer(s). They won't be able to connect until you choose another sign-in. Delete it?"
-                : $"Delete \"{p.Name}\"?", "Delete", danger: true)) return;
-        if (await ServerContext.RunAsync(c => c.DeleteCredentialProfileAsync(p.Id)))
-        {
-            await ServerContext.RefreshAsync();
-            LoadServerExtras();
-        }
     }
 
     // ------------------------------------------------------------------ notifications

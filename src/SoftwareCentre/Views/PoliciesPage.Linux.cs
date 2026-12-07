@@ -14,27 +14,49 @@ public partial class PoliciesPage
 {
     public sealed class LinuxHostRow
     {
-        public LinuxHost H { get; init; } = new();
+        public LinuxHost H { get; set; } = new();
         public string Id => H.Id;
         public string Name => H.Name;
         public string Os => H.Os.PrettyName.Length > 0 ? H.Os.PrettyName : "not checked yet";
         public string UpdatesText => H.LastCheck == null ? "—" : H.Updates.Count == 0 ? "up to date" : $"{H.Updates.Count} ({H.Updates.Count(u => u.Security)} security)";
         public string RestartText => H.RebootRequired ? "needed" : H.RestartScheduledFor > DateTimeOffset.Now ? $"at {H.RestartScheduledFor:HH:mm}" : "—";
-        public string Status { get; init; } = "";
+        public string Status { get; set; } = "";
     }
 
-    string LinuxStatus(LinuxHost h) =>
-        _linuxActivity.GetValueOrDefault(h.Id) is { } busy ? busy + "…"
+    static string? LinuxBusy(string hostId) => LinuxOpsMonitor.Running.FirstOrDefault(o => o.HostId == hostId)?.Step;
+
+    static string LinuxStatus(LinuxHost h) =>
+        LinuxBusy(h.Id) is { } busy ? busy + "…"
         : h.IdentityMismatch ? "SSH host key changed — not connecting"
         : h.LastError != null ? h.LastError
         : h.LastCheck == null ? "Waiting for first check"
         : $"Checked {Ui.Relative(h.LastCheck)}";
 
-    async Task RefreshLinuxActivityAsync()
+    /// <summary>Fresh Linux results from the server while there are unsaved policy edits (placements are kept).</summary>
+    void RefreshLinuxData()
     {
-        using var client = AdminClient.TryCreate();
-        if (client == null) return;
-        try { _linuxActivity = await client.LinuxActivityAsync(); } catch { }
+        var s = ServerContext.Snapshot;
+        if (s == null) return;
+        _linux = s.LinuxHosts.ToList();
+        foreach (var h in _linux) _placements.TryAdd(h.Id, h.PolicyNodeId);
+        RefreshLinuxPanels();
+    }
+
+    void RefreshLinuxPanels()
+    {
+        if (LinuxHostPanel.Visibility == Visibility.Visible && SelectedHostId is { } id) ShowLinuxHost(id);
+        else if (LinuxPolicyPanel.Visibility == Visibility.Visible && SelectedLinuxPolicy is { } n) ShowLinuxPolicyHosts(n);
+    }
+
+    /// <summary>Live status while tasks run (every couple of seconds); doesn't disturb grid selections.</summary>
+    void UpdateLinuxLive()
+    {
+        if (LinuxHostPanel.Visibility == Visibility.Visible && SelectedHostId is { } id && CurrentHost(id) is { } h) ShowHostStatus(h);
+        else if (LinuxPolicyPanel.Visibility == Visibility.Visible && LxHosts.ItemsSource is List<LinuxHostRow> rows)
+        {
+            foreach (var r in rows) r.Status = LinuxStatus(r.H);
+            try { LxHosts.Items.Refresh(); } catch (InvalidOperationException) { }
+        }
     }
 
     // ------------------------------------------------------------------ Linux policy editor
@@ -54,9 +76,8 @@ public partial class PoliciesPage
         LxInherit.Content = $"Also install the packages of the policy above (\"{Node(above)?.Name}\")";
         LxInherit.IsChecked = node.InheritParent;
 
-        var profiles = ServerContext.Snapshot?.CredentialProfiles ?? new();
         var auth = new List<NodeLine> { new(null, "Each computer's own sign-in") };
-        auth.AddRange(profiles.Select(p => new NodeLine(p.Id, $"{p.Name}   ({TypeLabel(p.Type)}, user {p.Username})")));
+        auth.AddRange(SignInDialogs.Linux.Select(p => new NodeLine(p.Id, SignInDialogs.Describe(p))));
         LxAuthCombo.ItemsSource = auth;
         LxAuthCombo.SelectedItem = auth.FirstOrDefault(a => a.Id == node.Linux.AuthProfileId) ?? auth[0];
         var checks = new[] { 1, 2, 4, 6, 12, 24 }.Select(h => new NodeLine(h.ToString(), h == 1 ? "1 hour" : $"{h} hours")).ToList();
@@ -86,13 +107,56 @@ public partial class PoliciesPage
         UpdateModeCombo.SelectedIndex = (int)node.UpdateMode;
         ShowSchedule(node);
 
+        ShowLinuxPolicyHosts(node);
+        var sc = node.Schedule;
+        LxAutoInfo.Text = node.UpdateMode == PolicyUpdateMode.Manual
+            ? "Manual mode: updates are found at every check and wait for you to approve them. Nothing is installed by itself."
+            : "Automatic updates don't use cron or anything on the computers: the Software Centre server runs them over SSH, " +
+              (sc.Timing == UpdateTiming.Immediately ? $"as soon as a check (every {node.Linux.CheckEveryHours} h) finds updates." : "once in each maintenance window above, when updates are waiting.") +
+              " The server has to be running. Results appear in each computer's history, the task bar and the Activity log.";
+    }
+
+    void ShowLinuxPolicyHosts(PolicyNode node)
+    {
+        var selected = LxHosts.SelectedItems.OfType<LinuxHostRow>().Select(r => r.Id).ToHashSet();
         var hosts = _linux.Where(h => PolicyTree.PolicyChain(_nodes, _placements.GetValueOrDefault(h.Id)).Contains(node.Id)).OrderBy(h => h.Name)
             .Select(h => new LinuxHostRow { H = h, Status = LinuxStatus(h) }).ToList();
         LxHosts.ItemsSource = hosts;
+        foreach (var r in hosts.Where(r => selected.Contains(r.Id))) LxHosts.SelectedItems.Add(r);
         LxHostsHeader.Text = $"Computers in this policy ({hosts.Count}) · {hosts.Count(h => h.H.Updates.Count > 0)} need updates";
     }
 
-    static string TypeLabel(CredentialType t) => t switch { CredentialType.FreeIpa => "FreeIPA", CredentialType.Password => "password", _ => "SSH key" };
+    async void LxAuthNew_Click(object sender, RoutedEventArgs e)
+    {
+        if (SelectedLinuxPolicy is not { } n) return;
+        var id = await SignInDialogs.NewLinuxAsync(Window.GetWindow(this), $"{n.Name} sign-in");
+        if (id == null) return;
+        n.Linux.AuthProfileId = id;
+        MarkChanged();
+        ShowEditor(Selected);
+        ShowApplied("✓ Sign-in created — click Apply to use it for this policy");
+    }
+
+    async void LxAuthEdit_Click(object sender, RoutedEventArgs e)
+    {
+        if (SelectedLinuxPolicy is not { } n) return;
+        if (SignInDialogs.Linux.FirstOrDefault(p => p.Id == n.Linux.AuthProfileId) is not { } p) { Ui.Info("No sign-in", "Choose a sign-in for the policy, or click New… to create one."); return; }
+        if (await SignInDialogs.EditAsync(Window.GetWindow(this), p, p.Type) != null) ShowEditor(Selected);
+    }
+
+    async void LxTestAuto_Click(object sender, RoutedEventArgs e)
+    {
+        if (SelectedLinuxPolicy is not { } n) return;
+        if (_changes > 0) { Ui.Info("Apply changes first", "Apply your changes so the test uses this policy's current settings."); return; }
+        var ids = SelectedOrAllHosts();
+        if (ids.Count == 0) { Ui.Info("No computers", "Add a computer to this policy first."); return; }
+        var sc = n.Schedule;
+        var restart = sc.Reboot == RebootBehaviour.Never ? "never restarts" : sc.Reboot == RebootBehaviour.Always ? "restarts after updates" : "restarts only if an update needs it";
+        if (!Ui.Confirm("Test automatic updates", $"Run the automatic update on {ids.Count} computer(s) now, outside the schedule: check, install {(n.Linux.Scope == LinuxUpdateScope.SecurityOnly ? "security" : "all")} updates, and apply the restart setting (this policy {restart}).\n\nYou can watch it in the terminal and stop it from the task bar.", "Run now")) return;
+        await LinuxActionAsync("test-auto", ids);
+    }
+
+    static string TypeLabel(CredentialType t) => SignInDialogs.TypeLabel(t);
 
     PolicyNode? SelectedLinuxPolicy => SelectedNode is { IsLinux: true } n ? n : null;
 
@@ -138,29 +202,35 @@ public partial class PoliciesPage
     void LxAddPackage_Click(object sender, RoutedEventArgs e)
     {
         if (SelectedLinuxPolicy is not { } n) return;
-        var form = new FormDialog(Window.GetWindow(this), "Add packages",
-                "Packages are installed on every computer in this policy and kept up to date. Use the distribution's package names; add several separated by spaces or commas.", "Add")
-            .Text("names", "Package name(s) (apt / Debian, Ubuntu)", "", "e.g. htop curl git nginx", required: true)
-            .Text("rpm", "Name on RPM systems, if different (single package only)", "", "e.g. vim-enhanced for vim on Rocky / Alma / RHEL. Leave empty when it's the same.")
-            .Text("display", "Display name (optional, single package only)", "");
-        form.Validate(f =>
-        {
-            var bad = Split(f.S("names")).Where(x => !LinuxOps.IsSafePackageName(x)).ToList();
-            return bad.Count > 0 ? $"Not a valid package name: {string.Join(", ", bad)}" : null;
-        });
-        if (!form.ShowForm()) return;
-        var names = Split(form.S("names"));
-        foreach (var name in names.Where(x => n.Items.All(i => !i.Id.Equals(x, StringComparison.OrdinalIgnoreCase))))
-            n.Items.Add(new SoftwareItem
-            {
-                Source = PackageSource.Linux, Id = name,
-                Name = names.Count == 1 && form.S("display").Length > 0 ? form.S("display") : name,
-                RpmName = names.Count == 1 && form.S("rpm").Length > 0 ? form.S("rpm") : null,
-            });
+        var families = _linux.Where(h => PolicyTree.PolicyChain(_nodes, _placements.GetValueOrDefault(h.Id)).Contains(n.Id))
+            .Select(h => LinuxPackageSearch.FamilyOf(h.Os.Family)).Where(f => f != null).Select(f => f!.Value).Distinct().ToList();
+        var picker = new LinuxPackagePicker(Window.GetWindow(this), $"Add a package to \"{n.Name}\"", families.Count > 0 ? families : null);
+        if (picker.ShowDialog() != true || picker.Result is not { } item) return;
+        if (n.Items.Any(i => i.Id.Equals(item.Id, StringComparison.OrdinalIgnoreCase))) { Ui.Info("Already there", $"{item.Id} is already in this policy."); return; }
+        n.Items.Add(item);
         MarkChanged();
         BuildTree();
+        ShowApplied($"✓ {item.Id} added — click Apply; it's installed at each computer's next check (or use Install now on a computer)");
+    }
 
-        static List<string> Split(string s) => s.Split(new[] { ' ', ',', ';', '\n', '\r', '\t' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Distinct().ToList();
+    /// <summary>Double-click a package to check its name again and change it.</summary>
+    void LxPackages_DoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (SelectedLinuxPolicy is not { } n || LxPackages.SelectedItem is not SoftwareItem item) return;
+        if (e.OriginalSource is DependencyObject d && FindParent<DataGridCell>(d) is { Column.IsReadOnly: false }) return;   // editing a cell
+        var picker = new LinuxPackagePicker(Window.GetWindow(this), $"Check \"{item.Id}\"") { Query = item.Id };
+        if (picker.ShowDialog() != true || picker.Result is not { } r) return;
+        item.Id = r.Id;
+        item.RpmName = r.RpmName;
+        item.Name = r.Name;
+        MarkChanged();
+        BuildTree();
+    }
+
+    static T? FindParent<T>(DependencyObject d) where T : DependencyObject
+    {
+        while (d != null && d is not T) d = System.Windows.Media.VisualTreeHelper.GetParent(d);
+        return d as T;
     }
 
     void LxRemovePackage_Click(object sender, RoutedEventArgs e)
@@ -206,26 +276,43 @@ public partial class PoliciesPage
         if (LxHosts.SelectedItem is LinuxHostRow r) Select(r.Id);
     }
 
-    async Task LinuxActionAsync(string action, List<string> ids)
+    async Task LinuxActionAsync(string action, List<string> ids, List<string>? packages = null)
     {
         if (ids.Count == 0) { Ui.Info("No computers", "There are no computers to do that on."); return; }
-        if (await ServerContext.RunAsync(c => c.LinuxActionAsync(new LinuxActionRequest { Action = action, HostIds = ids })))
+        if (!await ServerContext.RunAsync(c => c.LinuxActionAsync(new LinuxActionRequest { Action = action, HostIds = ids, Packages = packages ?? new() }))) return;
+        ShowApplied(action switch
         {
-            ShowApplied(action switch
-            {
-                "update" => $"✓ Installing updates on {ids.Count} computer(s) — see their history",
-                "restart" => $"✓ Restarting {ids.Count} computer(s) in 1 minute",
-                _ => $"✓ Checking {ids.Count} computer(s)",
-            });
-            await Task.Delay(1500);
-            await RefreshLinuxActivityAsync();
-            await ServerContext.RefreshAsync();
+            "update" => $"✓ Installing updates on {ids.Count} computer(s)",
+            "install" => $"✓ Installing {string.Join(", ", packages ?? new())}",
+            "restart" => $"✓ Restarting {ids.Count} computer(s) in 1 minute",
+            "test-auto" => $"✓ Running the automatic update on {ids.Count} computer(s)",
+            _ => $"✓ Checking {ids.Count} computer(s)",
+        });
+        LinuxOpsMonitor.Kick();
+        // Show the progress: the terminal beside a computer, or the task bar for several.
+        if (LinuxHostPanel.Visibility == Visibility.Visible && ids.Count == 1 && ids[0] == SelectedHostId)
+        {
+            if (LhShowTerminal.IsChecked != true) { LhShowTerminal.IsChecked = _terminalPref = true; ApplyTerminalVisibility(); }
+            LhConsole.Reset();
         }
+        else MainWindow.Current?.Activity?.Show();
     }
 
     // ------------------------------------------------------------------ Linux computer
 
     LinuxHost? CurrentHost(string id) => _linux.FirstOrDefault(h => h.Id == id);
+
+    public sealed class LinuxPkgRow
+    {
+        public string Name { get; init; } = "";
+        public string? Version { get; init; }
+        public string? Update { get; init; }
+        public string VersionText => Version == null ? "not installed" : Update != null ? $"{Version}  →  {Update} available" : Version;
+        public string ActionText => Version == null ? "Install now" : Update != null ? "Update now" : "";
+        public Visibility ActionVisibility => ActionText.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    static bool _terminalPref;
 
     void ShowLinuxHost(string id)
     {
@@ -239,20 +326,109 @@ public partial class PoliciesPage
         LhInfo.Text =
             $"{h.Code} · {h.Address}:{h.Port} · {(h.Os.PrettyName.Length > 0 ? h.Os.PrettyName : "OS not read yet")}{(h.Os.Kernel.Length > 0 ? $" (kernel {h.Os.Kernel})" : "")}\n" +
             $"Policy: {Path(_placements.GetValueOrDefault(h.Id))}{(policy == null ? " (no Linux policy: checked only)" : "")}\n" +
-            $"Sign-in: {(profile == null ? "none set" : $"{profile.Name} ({TypeLabel(profile.Type)}, user {profile.Username}){(policy?.Linux.AuthProfileId != null ? " — from the policy" : "")}")}\n" +
+            $"Sign-in: {(profile == null ? "none set" : $"{profile.Name} ({TypeLabel(profile.Type)}, user {profile.Username}){(policy?.Linux.AuthProfileId != null ? " — from the policy" : " — this computer's own")}")}\n" +
             $"SSH host key: {h.HostKeyAlgorithm} SHA256:{h.HostKeySha256} ({(h.HostKeyVerifiedByIpa ? "verified by FreeIPA" : "confirmed when added")})\n" +
             $"Last check: {(h.LastCheck == null ? "never" : Ui.Relative(h.LastCheck))} · added by {h.AddedBy} {Ui.Relative(h.AddedAt)}";
-        var status = LinuxStatus(h);
-        var tone = h.IdentityMismatch || h.LastError != null ? "Danger" : h.Updates.Count > 0 || h.RebootRequired ? "Warning" : h.LastCheck == null ? "Neutral" : "Success";
-        LhStatusBorder.SetResourceReference(Border.BackgroundProperty, tone == "Neutral" ? "NeutralSoftBrush" : tone + "SoftBrush");
-        LhStatus.Text = h.LastError != null || _linuxActivity.ContainsKey(h.Id) ? status
-            : $"{status}. {(h.Updates.Count == 0 ? "Up to date." : $"{h.Updates.Count} update(s) waiting, {h.Updates.Count(u => u.Security)} security.")}{(h.RebootRequired ? " A restart is needed to finish earlier updates." : "")}";
-        LhUpdates.ItemsSource = h.Updates.OrderByDescending(u => u.Security).ThenBy(u => u.Name).ToList();
+        ShowHostStatus(h);
+        var selectedUpdates = LhUpdates.SelectedItems.OfType<LinuxUpdate>().Select(u => u.Name).ToHashSet();
+        var updates = h.Updates.OrderByDescending(u => u.Security).ThenBy(u => u.Name).ToList();
+        LhUpdates.ItemsSource = updates;
+        foreach (var u in updates.Where(u => selectedUpdates.Contains(u.Name))) LhUpdates.SelectedItems.Add(u);
         LhUpdatesHeader.Text = $"Updates waiting ({h.Updates.Count})";
         var names = PolicyTree.EffectiveItems(_nodes, _placements.GetValueOrDefault(h.Id), linux: true)
-            .Select(e => LinuxOps.NameFor(h.Os.Family, e.Item.Id, e.Item.RpmName)).ToList();
-        LhPackages.ItemsSource = names.Select(n => h.Packages.FirstOrDefault(p => p.Name == n) ?? new LinuxPackageState { Name = n }).ToList();
+            .Select(e => LinuxOps.NameFor(h.Os.Family, e.Item.Id, e.Item.RpmName)).Distinct().ToList();
+        LhPackages.ItemsSource = names.Select(n => new LinuxPkgRow
+        {
+            Name = n,
+            Version = h.Packages.FirstOrDefault(p => p.Name == n)?.Version,
+            Update = h.Updates.FirstOrDefault(u => u.Name == n)?.Available,
+        }).ToList();
         LhHistory.ItemsSource = h.History.Take(100).ToList();
+        if (LhConsole.HostId != h.Id)
+        {
+            LhConsole.HostId = h.Id;
+            LhConsole.OpId = null;
+            LhConsole.Reset();
+        }
+        LhShowTerminal.IsChecked = _terminalPref;
+        ApplyTerminalVisibility();
+    }
+
+    /// <summary>The status box: what's running now (spinner, Stop) or the state and the last task's result.</summary>
+    void ShowHostStatus(LinuxHost h)
+    {
+        var op = LinuxOpsMonitor.LatestFor(h.Id);
+        var running = op is { IsRunning: true };
+        var tone = running ? "Accent" : h.IdentityMismatch || h.LastError != null ? "Danger" : h.Updates.Count > 0 || h.RebootRequired ? "Warning" : h.LastCheck == null ? "Neutral" : "Success";
+        LhStatusBorder.SetResourceReference(Border.BackgroundProperty, tone + "SoftBrush");
+        if (running)
+        {
+            LhStatus.Text = $"{op!.Step}…  (started {op.Started:HH:mm:ss}, {op.Trigger})";
+            if (LhSpin.Content == null) LhSpin.Content = new Spinner(15);
+        }
+        else
+        {
+            LhSpin.Content = null;
+            LhStatus.Text = h.LastError != null ? LinuxStatus(h)
+                : $"{LinuxStatus(h)}. {(h.Updates.Count == 0 ? "Up to date." : $"{h.Updates.Count} update(s) waiting, {h.Updates.Count(u => u.Security)} security.")}" +
+                  (h.RebootRequired ? "  ⚠ A restart is needed to finish installing updates." : "") +
+                  (h.RestartScheduledFor > DateTimeOffset.Now ? $"  Restart scheduled for {h.RestartScheduledFor:HH:mm}." : "");
+        }
+        LhLastTask.Text = op == null ? "" : running ? "" : $"Last task: {op.Title} — {LinuxOpsMonitor.StateText(op).ToLowerInvariant()} at {op.Finished:HH:mm}: {op.Result}";
+        LhLastTask.Visibility = LhLastTask.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        LhStopButton.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
+        LhOutputButton.Visibility = op != null ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    void ApplyTerminalVisibility()
+    {
+        var on = LhShowTerminal.IsChecked == true;
+        LhConsole.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+        LhTermColumn.Width = on ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+    }
+
+    void LhShowTerminal_Click(object sender, RoutedEventArgs e)
+    {
+        _terminalPref = LhShowTerminal.IsChecked == true;
+        ApplyTerminalVisibility();
+    }
+
+    void LhOutput_Click(object sender, RoutedEventArgs e)
+    {
+        LhShowTerminal.IsChecked = _terminalPref = true;
+        ApplyTerminalVisibility();
+        LhConsole.Reset();
+    }
+
+    async void LhStop_Click(object sender, RoutedEventArgs e)
+    {
+        if (SelectedHostId is { } id && LinuxOpsMonitor.LatestFor(id) is { IsRunning: true } op) await LinuxOpsMonitor.StopAsync(op);
+    }
+
+    async void LhRefresh_Click(object sender, RoutedEventArgs e)
+    {
+        await ServerContext.RefreshAsync();
+        LinuxOpsMonitor.Kick();
+        if (_changes > 0) RefreshLinuxData();
+        else LoadFromServer();
+        if (SelectedHostId is { } id) ShowLinuxHost(id);
+    }
+
+    async void LhPackageAction_Click(object sender, RoutedEventArgs e)
+    {
+        if (SelectedHostId is not { } id || (sender as FrameworkElement)?.Tag is not string name) return;
+        var row = (LhPackages.ItemsSource as List<LinuxPkgRow>)?.FirstOrDefault(r => r.Name == name);
+        if (row?.Version != null && row.Update != null) await LinuxActionAsync("update", new() { id }, new() { name });
+        else await LinuxActionAsync("install", new() { id }, new() { name });
+    }
+
+    async void LhInstallOther_Click(object sender, RoutedEventArgs e)
+    {
+        if (SelectedHostId is not { } id || CurrentHost(id) is not { } h) return;
+        var family = LinuxPackageSearch.FamilyOf(h.Os.Family);
+        var picker = new LinuxPackagePicker(Window.GetWindow(this), $"Install a package on {h.Name}", family != null ? new[] { family.Value } : null, forInstall: true);
+        if (picker.ShowDialog() != true || picker.Result is not { } item) return;
+        await LinuxActionAsync("install", new() { id }, new() { item.Id });
     }
 
     string? SelectedHostId => Selected is { Kind: TreeKind.LinuxComputer } vm ? vm.Id : null;
@@ -271,8 +447,7 @@ public partial class PoliciesPage
         if (SelectedHostId is not { } id) return;
         var packages = LhUpdates.SelectedItems.OfType<LinuxUpdate>().Select(u => u.Name).ToList();
         if (packages.Count == 0) { Ui.Info("Nothing selected", "Select the updates to install."); return; }
-        if (await ServerContext.RunAsync(c => c.LinuxActionAsync(new LinuxActionRequest { Action = "update", HostIds = new() { id }, Packages = packages })))
-            ShowApplied($"✓ Installing {packages.Count} update(s)");
+        await LinuxActionAsync("update", new() { id }, packages);
     }
 
     async void LhRestart_Click(object sender, RoutedEventArgs e)
@@ -285,12 +460,21 @@ public partial class PoliciesPage
     async void LhSignIn_Click(object sender, RoutedEventArgs e)
     {
         if (SelectedHostId is not { } id || CurrentHost(id) is not { } h) return;
-        var profiles = ServerContext.Snapshot?.CredentialProfiles ?? new();
-        if (profiles.Count == 0) { Ui.Info("No sign-ins", "Create one under Settings → Linux computers first."); return; }
-        var form = new FormDialog(Window.GetWindow(this), $"Sign-in for {h.Name}", "Used when the computer's policy doesn't set a sign-in for all its computers.", "Save")
-            .Choice("p", "Sign-in", profiles.Select(p => ($"{p.Name} ({TypeLabel(p.Type)}, user {p.Username})", (string?)p.Id)).Prepend(("None", (string?)null)), h.AuthProfileId);
+        var policy = PolicyTree.GoverningLinuxPolicy(_nodes, _placements.GetValueOrDefault(h.Id));
+        var options = SignInDialogs.Linux.Select(p => (SignInDialogs.Describe(p), (string?)p.Id)).Prepend(("None", (string?)null)).Append(("New sign-in for this computer…", "__new__")).ToList();
+        var form = new FormDialog(Window.GetWindow(this), $"Sign-in for {h.Name}",
+                policy?.Linux.AuthProfileId != null
+                    ? $"Its policy \"{policy.Name}\" sets a sign-in for all its computers, which is used instead. Choose \"Each computer's own sign-in\" on the policy to use this one."
+                    : "This computer's own sign-in (its policy doesn't set one for all computers).", "Save")
+            .Choice("p", "Sign-in", options, h.AuthProfileId);
         if (!form.ShowForm()) return;
-        if (await ServerContext.RunAsync(c => c.EditLinuxHostAsync(new LinuxHostInput { Id = id, Name = h.Name, AuthProfileId = form.V<string>("p") })))
+        var chosen = form.V<string>("p");
+        if (chosen == "__new__")
+        {
+            chosen = await SignInDialogs.NewLinuxAsync(Window.GetWindow(this), $"{h.Name} sign-in");
+            if (chosen == null) return;
+        }
+        if (await ServerContext.RunAsync(c => c.EditLinuxHostAsync(new LinuxHostInput { Id = id, Name = h.Name, AuthProfileId = chosen })))
             await ServerContext.RefreshAsync();
     }
 
@@ -318,81 +502,59 @@ public partial class PoliciesPage
 
     async Task AddLinuxAsync(string? nodeId)
     {
-        var profiles = ServerContext.Snapshot?.CredentialProfiles ?? new();
-        if (profiles.Count == 0)
-        {
-            Ui.Info("Create a sign-in first", "Linux computers are managed over SSH. Create a sign-in (SSH key, password or FreeIPA) under Settings → Linux computers, then add the computer.");
-            return;
-        }
         if (_changes > 0) { Ui.Info("Apply changes first", "Apply (or discard) your policy changes before adding computers."); return; }
-        var policyProfile = PolicyTree.GoverningLinuxPolicy(_nodes, nodeId)?.Linux.AuthProfileId;
-        var form = new FormDialog(Window.GetWindow(this), "Add a Linux computer",
-                "The server connects over SSH, shows you the computer's host key to confirm, and checks that it can get root access with sudo. Nothing is installed on the computer.", "Connect")
-            .Text("address", "Address", "", "Host name, FQDN or IP address, e.g. web01.example.local", required: true)
-            .Text("port", "SSH port", "22")
-            .Text("name", "Name (optional)", "", "Shown in Software Centre; defaults to the host name.")
-            .Choice("profile", "Sign-in", profiles.Select(p => ($"{p.Name} ({TypeLabel(p.Type)}, user {p.Username})", (string?)p.Id)), policyProfile ?? profiles[0].Id,
-                policyProfile != null ? "The policy you're adding it to uses this sign-in for all its computers." : null)
-            .Choice("node", "Place in", LinuxPlacements(), nodeId);
-        form.Validate(f => int.TryParse(f.S("port"), out var p) && p is > 0 and < 65536 ? null : "Enter a valid SSH port.");
-        if (!form.ShowForm()) return;
-        var input = new LinuxHostInput
-        {
-            Address = form.S("address").Trim(), Port = int.Parse(form.S("port")), Name = form.S("name").Trim(),
-            AuthProfileId = form.V<string>("profile"), PolicyNodeId = form.V<string>("node"),
-        };
-        await ProbeAndAddAsync(input, interactive: true);
+        await AddComputerFlow.AddLinuxAsync(Window.GetWindow(this), nodeId);
+        if (_changes == 0) LoadFromServer();
     }
 
-    async Task<string?> ProbeAndAddAsync(LinuxHostInput input, bool interactive)
+    static Task<string?> ProbeAndAddAsync(LinuxHostInput input, bool interactive) => AddComputerFlow.ProbeAndAddAsync(input, interactive);
+
+    // ------------------------------------------------------------------ Windows policy: agent install account
+
+    void FillWinDeploy(PolicyNode node)
     {
-        var probe = await ServerContext.GetAsync(c => c.ProbeLinuxAsync(input));
-        if (probe == null) return "No answer from the server.";
-        if (!probe.Connected || probe.Error != null)
+        var list = new List<NodeLine> { new(null, "None — ask when adding a computer") };
+        list.AddRange(SignInDialogs.Windows.Select(p => new NodeLine(p.Id, SignInDialogs.Describe(p))));
+        WinDeployCombo.ItemsSource = list;
+        WinDeployCombo.SelectedItem = list.FirstOrDefault(l => l.Id == node.DeployProfileId) ?? list[0];
+    }
+
+    void WinDeploy_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loadingEditor || SelectedNode is not { IsPolicy: true, IsLinux: false } n) return;
+        var id = (WinDeployCombo.SelectedItem as NodeLine)?.Id;
+        if (id == n.DeployProfileId) return;
+        n.DeployProfileId = id;
+        MarkChanged();
+    }
+
+    async void WinDeployNew_Click(object sender, RoutedEventArgs e)
+    {
+        if (SelectedNode is not { IsPolicy: true, IsLinux: false } n) return;
+        var id = await SignInDialogs.NewWindowsAsync(Window.GetWindow(this), $"{n.Name} install account");
+        if (id == null) return;
+        n.DeployProfileId = id;
+        MarkChanged();
+        _loadingEditor = true;
+        try { FillWinDeploy(n); } finally { _loadingEditor = false; }
+        ShowApplied("✓ Account saved — click Apply to use it for this policy");
+    }
+
+    async void WinDeployEdit_Click(object sender, RoutedEventArgs e)
+    {
+        if (SelectedNode is not { IsPolicy: true, IsLinux: false } n) return;
+        if (SignInDialogs.Windows.FirstOrDefault(p => p.Id == n.DeployProfileId) is not { } p) { Ui.Info("No account", "Choose an account, or click New… to add one."); return; }
+        if (await SignInDialogs.EditAsync(Window.GetWindow(this), p, CredentialType.Windows) != null)
         {
-            if (interactive) Ui.Error("Couldn't connect", $"{input.Address}: {probe.Error}");
-            return probe.Error ?? "Couldn't connect.";
+            _loadingEditor = true;
+            try { FillWinDeploy(n); } finally { _loadingEditor = false; }
         }
-        if (probe.HostKeyMismatch)
-        {
-            if (interactive) Ui.Error("Host key doesn't match FreeIPA", $"{input.Address} presented SSH host key SHA256:{probe.HostKeySha256}, which isn't the key FreeIPA has for it. Not adding it.");
-            return "host key doesn't match FreeIPA";
-        }
-        if (interactive)
-        {
-            var key = $"{probe.HostKeyAlgorithm}  SHA256:{probe.HostKeySha256}";
-            var msg = $"Connected to {input.Address}: {probe.Os?.PrettyName} ({probe.Os?.Family}).\n\n" +
-                      (probe.HostKeyVerifiedByIpa
-                          ? $"SSH host key {key} matches the one FreeIPA has on record."
-                          : $"SSH host key:\n{key}\n\nCheck this matches the computer (on it, run: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub). From now on Software Centre refuses to connect if the key changes.") +
-                      $"\n\n{probe.SudoMessage}";
-            if (!Ui.Confirm("Confirm the computer", msg, probe.SudoOk ? "Add computer" : "Add anyway")) return "cancelled";
-        }
-        else if (!probe.HostKeyVerifiedByIpa) return "host key not on record in FreeIPA (add it manually to confirm the key)";
-        input.AcceptHostKeySha256 = probe.HostKeySha256;
-        try
-        {
-            using var client = AdminClient.TryCreate() ?? throw new InvalidOperationException("Run Software Centre as administrator.");
-            await client.AddLinuxHostAsync(input);
-        }
-        catch (Exception ex)
-        {
-            if (interactive) Ui.Error("Not added", ex.Message);
-            return ex.Message;
-        }
-        if (interactive)
-        {
-            ShowApplied($"✓ {input.Address} added — first check running");
-            await ServerContext.RefreshAsync();
-            if (_changes == 0) LoadFromServer();
-        }
-        return null;
     }
 
     async void ImportIpa_Click(object sender, RoutedEventArgs e)
     {
         var ipaProfiles = (ServerContext.Snapshot?.CredentialProfiles ?? new()).Where(p => p.Type == CredentialType.FreeIpa).ToList();
-        if (ipaProfiles.Count == 0) { Ui.Info("No FreeIPA sign-in", "Create a FreeIPA sign-in under Settings → Linux computers first."); return; }
+        if (ipaProfiles.Count == 0) { Ui.Info("No FreeIPA sign-in", "Create a FreeIPA sign-in on a Linux policy first (policy → Connection → Sign-in → New… → FreeIPA)."); return; }
         if (_changes > 0) { Ui.Info("Apply changes first", "Apply (or discard) your policy changes before adding computers."); return; }
         var pick = new FormDialog(Window.GetWindow(this), "Import from FreeIPA", "Lists the hosts in the sign-in's host group (or all hosts).", "List hosts")
             .Choice("p", "FreeIPA sign-in", ipaProfiles.Select(p => ($"{p.Name} ({p.IpaUrl}{(p.IpaHostGroup != null ? $", group {p.IpaHostGroup}" : "")})", p.Id)), ipaProfiles[0].Id);

@@ -1,3 +1,37 @@
+## Software Centre 1.0.8
+
+Tidy-up of 1.0.7 after testing.
+
+### Computers
+- **Add computer** on the Computers page, with **Add Windows computer…** and **Add Linux computer…**.
+  - **Windows**: install the agent remotely by name or IP address, install it yourself (shows the MSI command), or pre-stage it. The administrator account comes from the policy (its *agent install account*), another saved account, or one entered just for this computer.
+  - **Linux**: connect over SSH using the policy's sign-in, or one for this computer only (an existing one or a new one).
+  - In both cases you can put the computer in an existing policy **of the same operating system**, in a folder, or in a **new policy** created for that operating system.
+- The Computers list now shows **Windows and Linux computers together**, with an **OS** column, **Sort by** status, operating system, name or policy, and filters for Windows, Linux and *Needs attention*. Select a Linux computer to check it, install updates, restart it or open it in Policies.
+
+### Sign-ins belong to policies
+- Linux sign-ins (SSH key, password, FreeIPA) are no longer in Settings. They're created and edited **on the Linux policy** (Connection → Sign-in → New… / Edit…) or **on a computer** (Sign-in…). A sign-in can still be shared by several policies.
+- Windows policies have an **Agent install account**, used when you add computers to them by name or IP. Passwords stay encrypted on the server.
+
+### Linux computers: seeing what's happening
+- **Live terminal**: on a Linux computer in Policies, tick **Show terminal** to see the commands and their output to the right as they run (check, updates, installs, restarts). It opens by itself when you start something.
+- **Task bar** at the bottom of the console. Pull it up to see what's running on every Linux computer (with a spinner), recent results, and the terminal (which you can show or hide). Each running task has a **Stop** button. Stopping ends the command and everything it started; apt/dpkg work that was cut short is finished before the next install.
+- **Status that updates by itself.** The computer's status box shows the current step with a spinner while a task runs, then the result, for example "Installed 12 update(s). Up to date. A restart is needed." It refreshes automatically when a task finishes, and there is a **Refresh** button too. (In 1.0.7 the status could stay on "Installing updates".)
+- **Restart alerts**: when updates need a restart, a banner appears with **Restart now** and a notification is raised.
+
+### Linux packages
+- **Install now** next to each policy package on a computer (or **Update now** when an update is waiting). It installs straight away; the policy still keeps the package installed and up to date. **Install another package…** installs one on that computer only.
+- **Package names are checked as you type** when adding a package to a policy. Software Centre searches the repositories of your managed Linux computers (exactly what they can install), or public package indexes for families you don't manage: Debian sources, Fedora and Arch. Tick Debian/Ubuntu, Red Hat, openSUSE or Arch. Choosing a result fills in the package name, the RPM name and the display name. Double-click a package in a policy to check it again.
+- **Discover → Linux** searches Linux repositories in the same way, so you can add the results to a Linux policy or install them on computers.
+
+### Automatic updates
+- **Test automatic updates now** on a Linux policy runs exactly what the schedule runs, straight away.
+- The policy explains how automatic updates work. Nothing is installed on the computers and no cron job is created: the server runs updates over SSH in the maintenance window (or as soon as a check finds them), so the server needs to be running.
+
+### Dashboard and Activity log
+- The Dashboard shows Linux tasks that are running, Linux failures and Linux computers needing a restart or updates. Its deployment list includes Linux results.
+- The Activity log has a **Linux computers** source showing just the server's Linux activity: checks, installs, updates, restarts and stops.
+
 ## Software Centre 1.0.7
 
 ### Linux computers (new)

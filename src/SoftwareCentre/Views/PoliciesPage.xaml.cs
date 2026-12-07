@@ -80,7 +80,6 @@ public partial class PoliciesPage : UserControl, IPage
     Dictionary<string, string?> _placements = new();
     List<ClientView> _clients = new();
     List<Core.Linux.LinuxHost> _linux = new();
-    Dictionary<string, string> _linuxActivity = new();
     readonly HashSet<string> _expanded = new();
     bool _firstBuild = true;
     int _changes;
@@ -155,7 +154,12 @@ public partial class PoliciesPage : UserControl, IPage
         InitializeComponent();
         _appliedTimer.Tick += (_, _) => { _appliedTimer.Stop(); AppliedBadge.Visibility = Visibility.Collapsed; };
         // Background refreshes only rebuild the tree when something actually changed, and never while you have unsaved edits.
-        ServerContext.Changed += () => Dispatcher.BeginInvoke(() => { if (_changes == 0 && Signature() != _signature) LoadFromServer(); });
+        ServerContext.Changed += () => Dispatcher.BeginInvoke(() =>
+        {
+            if (_changes == 0) { if (Signature() != _signature) LoadFromServer(); }
+            else RefreshLinuxData();   // pending edits: keep them, but still show fresh Linux results
+        });
+        LinuxOpsMonitor.Changed += () => Dispatcher.BeginInvoke(UpdateLinuxLive);
         SelectRequested += () => Dispatcher.BeginInvoke(ApplyPendingSelect);
     }
 
@@ -167,7 +171,8 @@ public partial class PoliciesPage : UserControl, IPage
         {
             p = s.Policies,
             c = s.Clients.Select(c => new { c.Id, c.Record.Hostname, c.Record.PolicyNodeId, c.Record.Status, c.Online, c.Record.Code, v = c.Record.Verification?.Detail, c.Record.InventoryAt }),
-            l = s.LinuxHosts.Select(h => new { h.Id, h.Name, h.PolicyNodeId, h.LastCheck, h.LastError, u = h.Updates.Count, h.RebootRequired, h.History.Count }),
+            l = s.LinuxHosts.Select(h => new { h.Id, h.Name, h.PolicyNodeId, h.LastCheck, h.LastError, u = h.Updates.Count, h.RebootRequired, h.History.Count, h.AuthProfileId, h.RestartScheduledFor, p = string.Join(",", h.Packages.Select(x => x.Name + x.Version)) }),
+            cp = s.CredentialProfiles.Select(p => p.Id + p.Name),
         });
     }
 
@@ -377,7 +382,7 @@ public partial class PoliciesPage : UserControl, IPage
     {
         foreach (var h in hosts.OrderBy(h => h.Name, StringComparer.OrdinalIgnoreCase))
         {
-            var busy = _linuxActivity.GetValueOrDefault(h.Id);
+            var busy = LinuxBusy(h.Id);
             var tone = h.IdentityMismatch ? "danger" : h.LastError != null ? "danger" : h.LastContact == null ? "neutral" : h.Updates.Count > 0 || h.RebootRequired ? "warning" : "success";
             var detail = h.Updates.Count > 0 ? $"{h.Code} · {h.Updates.Count} update(s)" : h.Code;
             parent.Children.Add(new TreeNodeVm
@@ -686,6 +691,7 @@ public partial class PoliciesPage : UserControl, IPage
     {
         PolicyPanel.Visibility = Visibility.Visible;
         PlaceUpdateSettings(WinSettingsHost);
+        FillWinDeploy(node);
         PolicyPathText.Text = $"{(string.IsNullOrEmpty(node.Code) ? "New" : node.Code)}   ·   {Path(node.Id)}";
         PolicyNameError.Visibility = Visibility.Collapsed;
         PolicyEnabled.IsChecked = node.Enabled;

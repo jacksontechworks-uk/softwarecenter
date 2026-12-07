@@ -19,8 +19,10 @@ public sealed class LinuxManager
     readonly Func<int?> _proxyPort;
     readonly SemaphoreSlim _parallel;
     readonly ConcurrentDictionary<string, SemaphoreSlim> _hostLocks = new();
+    /// <summary>Live operations: steps, terminal output and stopping.</summary>
+    public LinuxOperations Ops { get; } = new();
     /// <summary>What the server is doing on each computer right now (shown in the console).</summary>
-    public ConcurrentDictionary<string, string> Activity { get; } = new();
+    public Dictionary<string, string> Activity => Ops.List().Where(o => o.IsRunning).GroupBy(o => o.HostId).ToDictionary(g => g.Key, g => g.First().Step);
 
     public LinuxManager(ServerStore store, NotificationHub hub, Func<int?> proxyPort)
     {
@@ -43,7 +45,7 @@ public sealed class LinuxManager
                 var tasks = new List<Task>();
                 foreach (var host in _store.LinuxHostsSnapshot())
                 {
-                    if (Activity.ContainsKey(host.Id)) continue;
+                    if (Ops.IsRunningOn(host.Id)) continue;
                     var policy = PolicyTree.GoverningLinuxPolicy(policies, host.PolicyNodeId);
                     var every = TimeSpan.FromHours(Math.Max(1, policy?.Linux.CheckEveryHours ?? 6));
                     var checkDue = host.LastCheck == null || DateTimeOffset.Now - host.LastCheck > every;
@@ -82,7 +84,7 @@ public sealed class LinuxManager
         var policy = PolicyTree.GoverningLinuxPolicy(_store.PoliciesSnapshot(), host.PolicyNodeId);
         var profileId = policy?.Linux.AuthProfileId ?? host.AuthProfileId;
         var profile = profileId == null ? null : _store.CredentialProfileRaw(profileId);
-        if (profile == null) { error = "No sign-in is set for this computer (Settings → Authentication, then choose it in the policy or on the computer)."; return null; }
+        if (profile == null) { error = "No sign-in is set for this computer. Choose one in its policy (Sign-in) or on the computer."; return null; }
         return new Context(host, policy, profile);
     }
 
@@ -90,45 +92,90 @@ public sealed class LinuxManager
         SshSession.ConnectAsync(address, port, p.Username, SecretBox.Unprotect(p.EncPassword), SecretBox.Unprotect(p.EncPrivateKey),
             SecretBox.Unprotect(p.EncPassphrase), p.Sudo, expectedSha256, acceptUnknown, ct);
 
-    /// <summary>Runs work on a computer with its own lock and the global limit, recording errors on the computer.</summary>
-    async Task<bool> WithSessionAsync(string hostId, string activity, Func<Context, SshSession, Task> work, CancellationToken ct)
+    /// <summary>The operation a piece of work runs in: its step text, terminal and outcome.</summary>
+    sealed class OpScope(LinuxOperations ops, string id)
+    {
+        public string Id => id;
+        public string Result = "Done.";
+        public bool RestartNeeded;
+        public void Step(string text) => ops.Step(id, text);
+        public void Line(string text) => ops.Write(id, text);
+    }
+
+    /// <summary>
+    /// Runs work on a computer with its own lock and the global limit, as a live operation (terminal output, can be
+    /// stopped), recording errors on the computer.
+    /// </summary>
+    async Task<bool> WithSessionAsync(string hostId, string activity, string trigger, Func<Context, SshSession, OpScope, CancellationToken, Task> work, CancellationToken ct)
     {
         var ctx = Resolve(hostId, out var error);
+        var hostName = ctx?.Host.Name ?? _store.LinuxHostsSnapshot().FirstOrDefault(h => h.Id == hostId)?.Name ?? hostId;
+        var (opId, token) = Ops.Start(hostId, hostName, activity, trigger, ct);
+        var scope = new OpScope(Ops, opId);
         if (ctx == null)
         {
             _store.UpdateLinuxHost(hostId, h => h.LastError = error);
+            Ops.Finish(opId, LinuxOperationState.Failed, error ?? "Couldn't start.");
             return false;
         }
         var gate = _hostLocks.GetOrAdd(hostId, _ => new SemaphoreSlim(1));
-        await gate.WaitAsync(ct);
-        await _parallel.WaitAsync(ct);
-        Activity[hostId] = activity;
+        var gateHeld = false;
+        var parallelHeld = false;
         try
         {
+            if (gate.CurrentCount == 0) scope.Step("Waiting for the computer's previous task to finish");
+            await gate.WaitAsync(token);
+            gateHeld = true;
+            await _parallel.WaitAsync(token);
+            parallelHeld = true;
             if (string.IsNullOrEmpty(ctx.Host.HostKeySha256)) throw new InvalidOperationException("This computer has no pinned SSH host key. Remove it and add it again.");
-            using var ssh = await ConnectAsync(ctx.Host.Address, ctx.Host.Port, ctx.Profile, ctx.Host.HostKeySha256, null, ct);
-            await work(ctx, ssh);
+            scope.Step($"Connecting to {ctx.Host.Address}:{ctx.Host.Port} as {ctx.Profile.Username}");
+            using var ssh = await ConnectAsync(ctx.Host.Address, ctx.Host.Port, ctx.Profile, ctx.Host.HostKeySha256, null, token);
+            ssh.Output = scope.Line;
+            scope.Line($"Connected (host key {ssh.HostKeyAlgorithm} SHA256:{ssh.HostKeySha256} ✓).");
+            scope.Step(activity);
+            await work(ctx, ssh, scope, token);
             var wasOffline = ctx.Host.OfflineNotified;
             _store.UpdateLinuxHost(hostId, h => { h.LastContact = DateTimeOffset.Now; h.LastError = null; h.IdentityMismatch = false; h.OfflineNotified = false; });
             if (wasOffline) AuditLog.Success("Linux", $"{ctx.Host.Name} is reachable again.");
+            Ops.Finish(opId, LinuxOperationState.Succeeded, scope.Result, scope.RestartNeeded);
             return true;
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            Ops.Finish(opId, LinuxOperationState.Stopped, "Stopped: the server service is shutting down.");
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            Ops.Finish(opId, LinuxOperationState.Stopped, "Stopped by an administrator.");
+            AuditLog.Warn("Linux", $"{ctx.Host.Name}: \"{activity}\" stopped by an administrator.");
+            _store.UpdateLinuxHost(hostId, h => AddHistory(h, activity.ToLowerInvariant(), PackageAction.Upgrade, false, "Stopped by an administrator. If a package manager was interrupted, the next update finishes its work first.", trigger));
+            return false;
+        }
+        catch (LinuxTaskFailedException ex)
+        {
+            // The computer was reachable; the task itself failed (already recorded in its history and the log).
+            Ops.Finish(opId, LinuxOperationState.Failed, ex.Message, scope.RestartNeeded);
+            _store.UpdateLinuxHost(hostId, h => { h.LastContact = DateTimeOffset.Now; h.LastError = null; });
+            return false;
+        }
         catch (HostKeyMismatchException ex)
         {
             Fail(ctx.Host, ex.Message, identity: true);
+            Ops.Finish(opId, LinuxOperationState.Failed, ex.Message);
             return false;
         }
         catch (Exception ex)
         {
             Fail(ctx.Host, ex.Message, identity: false);
+            Ops.Finish(opId, LinuxOperationState.Failed, ex.Message);
             return false;
         }
         finally
         {
-            Activity.TryRemove(hostId, out _);
-            _parallel.Release();
-            gate.Release();
+            if (parallelHeld) _parallel.Release();
+            if (gateHeld) gate.Release();
         }
     }
 
@@ -158,8 +205,8 @@ public sealed class LinuxManager
 
     // ------------------------------------------------------------------ check (and keep the policy's packages installed)
 
-    public Task<bool> CheckAsync(string hostId, string trigger, CancellationToken ct) =>
-        WithSessionAsync(hostId, "Checking for updates", async (ctx, ssh) =>
+    public Task<bool> CheckAsync(string hostId, string trigger, CancellationToken stopping) =>
+        WithSessionAsync(hostId, "Checking for updates", trigger, async (ctx, ssh, op, ct) =>
         {
             var os = LinuxOps.ParseProbe((await ssh.RunAsync(LinuxOps.ProbeCommand, TimeSpan.FromSeconds(30), ct)).Output);
             if (os.Family == PackageFamily.Unknown) throw new InvalidOperationException("No supported package manager found (apt, dnf, yum or zypper).");
@@ -175,6 +222,8 @@ public sealed class LinuxManager
             if (os.Family == PackageFamily.Apt)
                 await ssh.RunRootAsync(ctx.Policy?.Linux.UsePackageCache == true && proxy != null ? LinuxOps.AptProxyOnCommand(proxy) : LinuxOps.AptProxyOffCommand, TimeSpan.FromSeconds(30), ct);
 
+            op.Line($"{os.PrettyName} · kernel {os.Kernel} · {os.Family}");
+            op.Step("Refreshing package lists and checking for updates");
             var check = await ssh.RunRootAsync(LinuxOps.CheckUpdatesCommand(os.Family), TimeSpan.FromMinutes(10), ct);
             var updates = LinuxOps.ParseUpdates(os.Family, check.Output);
             var reboot = (await ssh.RunAsync(LinuxOps.RebootRequiredCommand(os.Family), TimeSpan.FromSeconds(60), ct)).Output.Contains("REBOOT");
@@ -203,7 +252,7 @@ public sealed class LinuxManager
             var log = new List<(string Name, PackageAction Action, bool Ok, string Message)>();
             if (missing.Count > 0)
             {
-                Activity[ctx.Host.Id] = $"Installing {string.Join(", ", missing)}";
+                op.Step($"Installing {string.Join(", ", missing)} (policy packages)");
                 var r = await ssh.RunRootAsync(LinuxOps.InstallCommand(os.Family, missing), TimeSpan.FromMinutes(60), ct);
                 foreach (var m in missing) log.Add((m, PackageAction.Install, r.Success, r.Success ? $"Installed (policy {ctx.Policy?.Name})." : Tail(r)));
                 AuditLog.Write(r.Success ? AuditLevel.Success : AuditLevel.Error, "Linux", $"{ctx.Host.Name}: install {string.Join(", ", missing)} — {(r.Success ? "succeeded" : "failed: " + Tail(r))}");
@@ -211,7 +260,7 @@ public sealed class LinuxManager
             }
             if (toRemove.Count > 0)
             {
-                Activity[ctx.Host.Id] = $"Removing {string.Join(", ", toRemove)}";
+                op.Step($"Removing {string.Join(", ", toRemove)} (taken out of the policy)");
                 var r = await ssh.RunRootAsync(LinuxOps.RemoveCommand(os.Family, toRemove), TimeSpan.FromMinutes(30), ct);
                 foreach (var m in toRemove) log.Add((m, PackageAction.Uninstall, r.Success, r.Success ? "Removed: taken out of its policy." : Tail(r)));
                 AuditLog.Write(r.Success ? AuditLevel.Warning : AuditLevel.Error, "Linux", $"{ctx.Host.Name}: remove {string.Join(", ", toRemove)} (taken out of the policy) — {(r.Success ? "done" : "failed: " + Tail(r))}");
@@ -237,13 +286,20 @@ public sealed class LinuxManager
                     string.Join(", ", newSecurity.Take(15).Select(u => $"{u.Name} {u.Available}")) + (newSecurity.Count > 15 ? "…" : ""), ctx.Host.Name);
             if (rebootNotify)
                 _hub.Raise(NotifyEvent.LinuxRestartNeeded, NotifySeverity.Warning, $"{ctx.Host.Name} needs a restart", "Installed updates need a restart to take effect.", ctx.Host.Name);
-        }, ct);
+            var failed = log.Count(l => !l.Ok);
+            op.RestartNeeded = reboot;
+            op.Result = (updates.Count == 0 ? "Up to date." : $"{updates.Count} update(s) available ({updates.Count(u => u.Security)} security).")
+                        + (missing.Count > 0 ? $" Installed {string.Join(", ", missing)}{(failed > 0 ? " — failed, see the output" : "")}." : "")
+                        + (toRemove.Count > 0 ? $" Removed {string.Join(", ", toRemove)}." : "")
+                        + (reboot ? " A restart is needed." : "");
+            AuditLog.Info("Linux", $"{ctx.Host.Name}: {trigger.ToLowerInvariant()} — {op.Result}");
+        }, stopping);
 
     // ------------------------------------------------------------------ updates
 
     /// <summary>Installs updates (all allowed by the policy, or just <paramref name="only"/>), then restarts if the policy says so.</summary>
-    public Task<bool> UpdateAsync(string hostId, List<string> only, string trigger, CancellationToken ct) =>
-        WithSessionAsync(hostId, "Installing updates", async (ctx, ssh) =>
+    public Task<bool> UpdateAsync(string hostId, List<string> only, string trigger, CancellationToken stopping) =>
+        WithSessionAsync(hostId, only.Count > 0 ? $"Installing {only.Count} update(s)" : "Installing updates", trigger, async (ctx, ssh, op, ct) =>
         {
             var os = ctx.Host.Os.Family != PackageFamily.Unknown ? ctx.Host.Os : LinuxOps.ParseProbe((await ssh.RunAsync(LinuxOps.ProbeCommand, TimeSpan.FromSeconds(30), ct)).Output);
             var policies = _store.PoliciesSnapshot();
@@ -251,18 +307,25 @@ public sealed class LinuxManager
                 .Select(e => LinuxOps.NameFor(os.Family, e.Item.Id, e.Item.RpmName)).ToList();
             var scope = ctx.Policy?.Linux.Scope ?? LinuxUpdateScope.All;
             var pending = ctx.Host.Updates.Where(u => (only.Count == 0 || only.Contains(u.Name)) && !held.Contains(u.Name) && (scope == LinuxUpdateScope.All || u.Security || only.Count > 0)).ToList();
-            if (pending.Count == 0 && only.Count == 0 && ctx.Host.Updates.Count > 0 && scope == LinuxUpdateScope.SecurityOnly) return;
+            if (pending.Count == 0 && only.Count == 0 && ctx.Host.Updates.Count > 0 && scope == LinuxUpdateScope.SecurityOnly)
+            {
+                op.Result = "No security updates waiting (this policy installs security updates only).";
+                return;
+            }
             var terminal = ctx.Policy?.Linux.NotifyTerminal ?? true;
             if (terminal) await ssh.RunAsync(LinuxOps.WallCommand($"Software Centre: your IT administrator is installing {(pending.Count > 0 ? pending.Count.ToString() : "")} update(s) on this computer."), TimeSpan.FromSeconds(15), ct);
 
             var cmd = LinuxOps.UpgradeCommand(os.Family, scope, only, held, ctx.Host.Updates.Where(u => u.Security).Select(u => u.Name).ToList());
+            op.Step(pending.Count > 0 ? $"Installing {pending.Count} update(s)" : "Installing updates");
             var r = await ssh.RunRootAsync(cmd, TimeSpan.FromMinutes(90), ct);
+            op.Line($"Exit code {r.ExitCode}.");
             var summary = pending.Count > 0 ? string.Join(", ", pending.Take(12).Select(u => $"{u.Name} {u.Available}")) + (pending.Count > 12 ? $" and {pending.Count - 12} more" : "") : "available updates";
             AuditLog.Write(r.Success ? AuditLevel.Success : AuditLevel.Error, "Linux", $"{ctx.Host.Name}: {trigger.ToLowerInvariant()} — {(r.Success ? "installed" : "failed")}: {summary}{(r.Success ? "" : ". " + Tail(r))}");
             if (!r.Success) _hub.Raise(NotifyEvent.UpdateFailed, NotifySeverity.Error, $"{ctx.Host.Name}: updates failed", Tail(r), ctx.Host.Name);
 
             // Refresh the picture after installing.
-            var check = await ssh.RunRootAsync(LinuxOps.CheckUpdatesCommand(os.Family).Replace("apt-get update -q >/dev/null 2>&1; ", ""), TimeSpan.FromMinutes(5), ct);
+            op.Step("Checking what's left and whether a restart is needed");
+            var check = await ssh.RunRootAsync(LinuxOps.CheckUpdatesCommand(os.Family).Replace("apt-get update -q 1>&2; ", ""), TimeSpan.FromMinutes(5), ct);
             var reboot = (await ssh.RunAsync(LinuxOps.RebootRequiredCommand(os.Family), TimeSpan.FromSeconds(60), ct)).Output.Contains("REBOOT");
             _store.UpdateLinuxHost(ctx.Host.Id, h =>
             {
@@ -273,14 +336,65 @@ public sealed class LinuxManager
                     r.Success ? $"Installed {pending.Count} update(s): {summary}." : Tail(r), trigger);
             });
 
-            if (r.Success) await MaybeRestartAsync(ctx, ssh, reboot, pending.Count > 0, terminal, ct);
-        }, ct);
+            var left = LinuxOps.ParseUpdates(os.Family, check.Output).Count;
+            if (reboot && !ctx.Host.RebootNotified)
+            {
+                _store.UpdateLinuxHost(ctx.Host.Id, h => h.RebootNotified = true);
+                _hub.Raise(NotifyEvent.LinuxRestartNeeded, NotifySeverity.Warning, $"{ctx.Host.Name} needs a restart", "Updates were installed that need a restart to take effect.", ctx.Host.Name);
+            }
+            op.RestartNeeded = reboot;
+            if (!r.Success) throw new LinuxTaskFailedException($"The update failed (exit code {r.ExitCode}): {Tail(r)}");
+            var restart = await MaybeRestartAsync(ctx, ssh, reboot, pending.Count > 0, terminal, ct);
+            op.Result = $"Installed {(pending.Count > 0 ? pending.Count.ToString() : "the available")} update(s)."
+                        + (left > 0 ? $" {left} still waiting." : " Up to date.")
+                        + (restart != null ? $" {restart}" : reboot ? " A restart is needed." : " No restart needed.");
+        }, stopping);
 
-    async Task MaybeRestartAsync(Context ctx, SshSession ssh, bool rebootRequired, bool installedSomething, bool terminal, CancellationToken ct)
+    /// <summary>
+    /// Installs packages now (from the computer's policy, or any other package). Policy packages would be installed at
+    /// the next check anyway; installed packages are kept up to date by the policy's updates like everything else.
+    /// </summary>
+    public Task<bool> InstallNowAsync(string hostId, List<string> packages, string by, CancellationToken stopping) =>
+        WithSessionAsync(hostId, $"Installing {string.Join(", ", packages)}", $"Installed by {by}", async (ctx, ssh, op, ct) =>
+        {
+            var names = packages.Where(LinuxOps.IsSafePackageName).Distinct().ToList();
+            if (names.Count == 0) throw new LinuxTaskFailedException("No valid package names.");
+            var os = ctx.Host.Os.Family != PackageFamily.Unknown ? ctx.Host.Os : LinuxOps.ParseProbe((await ssh.RunAsync(LinuxOps.ProbeCommand, TimeSpan.FromSeconds(30), ct)).Output);
+            if (os.Family == PackageFamily.Apt)
+            {
+                op.Step("Refreshing package lists");
+                await ssh.RunRootAsync("apt-get update -q", TimeSpan.FromMinutes(10), ct);
+            }
+            op.Step($"Installing {string.Join(", ", names)}");
+            var r = await ssh.RunRootAsync(LinuxOps.InstallCommand(os.Family, names), TimeSpan.FromMinutes(60), ct);
+            op.Line($"Exit code {r.ExitCode}.");
+            var policyNames = PolicyTree.EffectiveItems(_store.PoliciesSnapshot(), ctx.Host.PolicyNodeId, linux: true)
+                .Select(e => LinuxOps.NameFor(os.Family, e.Item.Id, e.Item.RpmName)).Distinct().ToList();
+            var state = LinuxOps.ParseInstalled((await ssh.RunAsync(LinuxOps.InstalledCommand(os.Family, policyNames.Concat(names).Distinct()), TimeSpan.FromSeconds(60), ct)).Output);
+            _store.UpdateLinuxHost(ctx.Host.Id, h =>
+            {
+                h.Packages = state.Where(x => policyNames.Contains(x.Name)).ToList();
+                foreach (var n in names)
+                {
+                    var v = state.FirstOrDefault(x => x.Name == n)?.Version;
+                    AddHistory(h, n, PackageAction.Install, r.Success && v != null, r.Success && v != null ? $"Installed {v} (by {by}{(policyNames.Contains(n) ? "; kept up to date by the policy" : "; kept up to date by the policy's updates")})." : Tail(r), $"Installed by {by}");
+                }
+            });
+            AuditLog.Write(r.Success ? AuditLevel.Success : AuditLevel.Error, "Linux", $"{ctx.Host.Name}: {by} installed {string.Join(", ", names)} — {(r.Success ? "succeeded" : "failed: " + Tail(r))}");
+            if (!r.Success)
+            {
+                _hub.Raise(NotifyEvent.UpdateFailed, NotifySeverity.Error, $"{ctx.Host.Name}: install failed", $"{string.Join(", ", names)}\n{Tail(r)}", ctx.Host.Name);
+                throw new LinuxTaskFailedException($"Install failed (exit code {r.ExitCode}): {Tail(r)}");
+            }
+            op.Result = $"Installed {string.Join(", ", names.Select(n => $"{n} {state.FirstOrDefault(x => x.Name == n)?.Version}".Trim()))}.";
+        }, stopping);
+
+    /// <returns>What was scheduled, or null when the policy doesn't restart.</returns>
+    async Task<string?> MaybeRestartAsync(Context ctx, SshSession ssh, bool rebootRequired, bool installedSomething, bool terminal, CancellationToken ct)
     {
         var sc = ctx.Policy?.Schedule ?? new UpdateSchedule();
         var needed = sc.Reboot == RebootBehaviour.Always ? installedSomething : sc.Reboot == RebootBehaviour.IfRequired && rebootRequired;
-        if (!needed) return;
+        if (!needed) return null;
         string when, text;
         DateTimeOffset at;
         if (sc.RestartTiming == RestartTiming.AtTime)
@@ -308,17 +422,61 @@ public sealed class LinuxManager
         });
         if (r.Success)
             _hub.Raise(NotifyEvent.Restart, NotifySeverity.Info, $"{ctx.Host.Name} restarts at {at:HH:mm}", "To finish installing updates (policy restart setting).", ctx.Host.Name);
+        return r.Success ? $"Restart scheduled for {at:HH:mm} (policy setting)." : "Couldn't schedule the restart.";
     }
 
-    public Task<bool> RestartNowAsync(string hostId, string by, CancellationToken ct) =>
-        WithSessionAsync(hostId, "Restarting", async (ctx, ssh) =>
+    public Task<bool> RestartNowAsync(string hostId, string by, CancellationToken stopping) =>
+        WithSessionAsync(hostId, "Restarting", $"Requested by {by}", async (ctx, ssh, op, ct) =>
         {
             var text = $"This computer will restart in 1 minute (requested by {by} in Software Centre).";
             await ssh.RunAsync(LinuxOps.WallCommand(text), TimeSpan.FromSeconds(15), ct);
             var r = await ssh.RunRootAsync(LinuxOps.RestartCommand("+1", text), TimeSpan.FromSeconds(30), ct);
             _store.UpdateLinuxHost(ctx.Host.Id, h => AddHistory(h, "restart", PackageAction.Upgrade, r.Success, r.Success ? $"Restart requested by {by}." : Tail(r), "Admin"));
             AuditLog.Warn("Linux", $"{ctx.Host.Name}: restart requested by {by}.");
-        }, ct);
+            if (!r.Success) throw new LinuxTaskFailedException($"Restart failed: {Tail(r)}");
+            _store.UpdateLinuxHost(ctx.Host.Id, h => h.RestartScheduledFor = DateTimeOffset.Now.AddMinutes(1));
+            op.Result = "Restarting in 1 minute. Use Check now in a few minutes to confirm it's back.";
+        }, stopping);
+
+    // ------------------------------------------------------------------ package search
+
+    /// <summary>Searches package names: on a reachable managed computer of each family, else public sources.</summary>
+    public async Task<LinuxPackageSearchResult> SearchPackagesAsync(string query, List<RepoFamily> families, CancellationToken ct)
+    {
+        var q = query.Trim().ToLowerInvariant();
+        var result = new LinuxPackageSearchResult();
+        if (!LinuxPackageSearch.IsValidQuery(q)) { result.Notes.Add("Type a package name (letters, digits, . + _ -)."); return result; }
+        var hosts = _store.LinuxHostsSnapshot().Where(h => h.LastError == null && !h.IdentityMismatch && h.Os.Family != PackageFamily.Unknown)
+            .OrderByDescending(h => h.LastContact).ToList();
+        var tasks = families.Distinct().Select(async family =>
+        {
+            foreach (var host in hosts.Where(h => LinuxPackageSearch.FamilyOf(h.Os.Family) == family).Take(2))
+            {
+                var ctx = Resolve(host.Id, out _);
+                if (ctx == null) continue;
+                try
+                {
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    timeout.CancelAfter(TimeSpan.FromSeconds(20));
+                    using var ssh = await ConnectAsync(host.Address, host.Port, ctx.Profile, host.HostKeySha256, null, timeout.Token);
+                    var (cmd, root) = LinuxPackageSearch.Command(host.Os.Family, q);
+                    var r = root ? await ssh.RunRootAsync(cmd, TimeSpan.FromSeconds(18), timeout.Token) : await ssh.RunAsync(cmd, TimeSpan.FromSeconds(18), timeout.Token);
+                    var source = $"{host.Name} ({host.Os.PrettyName})";
+                    return (LinuxPackageSearch.Parse(host.Os.Family, r.Output, q, source), $"{LinuxPackageSearch.FamilyLabel(family)}: searched the repositories configured on {source}.");
+                }
+                catch (Exception) when (!ct.IsCancellationRequested) { }
+            }
+            var (hits, note) = await LinuxPackageSearch.OnlineAsync(family, q, ct);
+            return (hits, note);
+        }).ToList();
+        foreach (var (hits, note) in await Task.WhenAll(tasks))
+        {
+            result.Hits.AddRange(hits);
+            result.Notes.Add(note);
+        }
+        result.Hits = LinuxPackageSearch.Rank(result.Hits, q);
+        return result;
+    }
 
     // ------------------------------------------------------------------ adding computers
 
@@ -331,7 +489,7 @@ public sealed class LinuxManager
         var result = new LinuxProbeResult();
         var profileId = input.AuthProfileId ?? PolicyTree.GoverningLinuxPolicy(_store.PoliciesSnapshot(), input.PolicyNodeId)?.Linux.AuthProfileId;
         var profile = profileId == null ? null : _store.CredentialProfileRaw(profileId);
-        if (profile == null) { result.Error = "Choose a sign-in (create one under Settings → Authentication)."; return result; }
+        if (profile == null) { result.Error = "Choose a sign-in for the computer or its policy."; return result; }
 
         List<string>? ipaKeys = null;
         if (profile.Type == CredentialType.FreeIpa && profile.VerifyHostKeysWithIpa && !string.IsNullOrWhiteSpace(profile.IpaUrl))
@@ -385,3 +543,6 @@ public sealed class LinuxManager
         return $"Signed in to FreeIPA. {hosts.Count} host(s){(string.IsNullOrWhiteSpace(p?.IpaHostGroup) ? "" : $" in host group {p!.IpaHostGroup}")}. IPA certificate {ServerCertificate.Format(p?.IpaCertThumbprint ?? "")} is pinned.";
     }
 }
+
+/// <summary>A task on a reachable computer failed (as opposed to not being able to connect).</summary>
+public sealed class LinuxTaskFailedException(string message) : Exception(message);

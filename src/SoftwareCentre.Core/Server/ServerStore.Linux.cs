@@ -108,7 +108,7 @@ public sealed partial class ServerStore
         {
             id = input.Id ?? "";
             if (string.IsNullOrWhiteSpace(input.Name)) return "Give the sign-in a name.";
-            if (string.IsNullOrWhiteSpace(input.Username)) return "Enter the SSH user name.";
+            if (string.IsNullOrWhiteSpace(input.Username)) return input.Type == CredentialType.Windows ? "Enter the account name." : "Enter the SSH user name.";
             var existing = input.Id == null ? null : _state.CredentialProfiles.FirstOrDefault(p => p.Id == input.Id);
             if (_state.CredentialProfiles.Any(p => p != existing && p.Name.Equals(input.Name.Trim(), StringComparison.OrdinalIgnoreCase))) return $"A sign-in called {input.Name} already exists.";
             var p = existing ?? new CredentialProfile();
@@ -126,6 +126,7 @@ public sealed partial class ServerStore
             p.IpaUser = string.IsNullOrWhiteSpace(input.IpaUser) ? null : input.IpaUser.Trim();
             p.IpaHostGroup = string.IsNullOrWhiteSpace(input.IpaHostGroup) ? null : input.IpaHostGroup.Trim();
             p.VerifyHostKeysWithIpa = input.VerifyHostKeysWithIpa;
+            if (p.Type == CredentialType.Windows && p.EncPassword == null) return "Enter the account's password.";
             if (p.EncPassword == null && p.EncPrivateKey == null) return "Add a password or an SSH private key.";
             if (p.Type == CredentialType.FreeIpa && p.IpaUrl == null) return "Enter the FreeIPA server address.";
             if (p.Sudo == SudoMode.WithPassword && p.EncPassword == null) return "sudo with a password needs the user's password.";
@@ -143,12 +144,24 @@ public sealed partial class ServerStore
         {
             var p = _state.CredentialProfiles.FirstOrDefault(x => x.Id == id);
             if (p == null) return "Not found.";
-            var used = _state.LinuxHosts.Count(h => h.AuthProfileId == id) + _state.Policies.Count(n => n.IsLinux && n.Linux.AuthProfileId == id);
+            var used = _state.LinuxHosts.Count(h => h.AuthProfileId == id) + _state.Policies.Count(n => (n.IsLinux && n.Linux.AuthProfileId == id) || n.DeployProfileId == id);
             if (used > 0) return $"\"{p.Name}\" is used by {used} computer(s) or policy(ies). Choose another sign-in for them first.";
             _state.CredentialProfiles.Remove(p);
             Save();
             AuditLog.Warn("Linux", $"Sign-in \"{p.Name}\" deleted by {by}.");
             return null;
+        }
+    }
+
+    /// <summary>The account name and password of a Windows deployment sign-in, for the console to install the agent with.</summary>
+    public (string User, string Password)? WindowsDeployAccount(string id, string by)
+    {
+        lock (_gate)
+        {
+            var p = _state.CredentialProfiles.FirstOrDefault(x => x.Id == id && x.Type == CredentialType.Windows);
+            if (p == null || SecretBox.Unprotect(p.EncPassword) is not { } pw) return null;
+            AuditLog.Info("Deploy", $"Agent install account \"{p.Name}\" ({p.Username}) used by {by}.");
+            return (p.Username, pw);
         }
     }
 

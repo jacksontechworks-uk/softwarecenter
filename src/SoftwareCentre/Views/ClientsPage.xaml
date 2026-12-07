@@ -20,7 +20,15 @@
 
         <DockPanel Grid.ColumnSpan="3" Margin="0,0,0,12">
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                <Button Content="Approve" Style="{StaticResource PrimaryButton}" Click="Approve_Click" Margin="8,0,0,0" />
+                <Button x:Name="AddButton" Content="+  Add computer ▾" Style="{StaticResource PrimaryButton}" Click="AddComputer_Click" Margin="8,0,0,0">
+                    <Button.ContextMenu>
+                        <ContextMenu>
+                            <MenuItem Header="Add Windows computer…" Click="AddWindows_Click" ToolTip="Install the agent remotely by name or IP (account from the policy or entered now), install it yourself, or pre-stage" />
+                            <MenuItem Header="Add Linux computer…" Click="AddLinux_Click" ToolTip="Managed over SSH; sign-in from the policy or set for this computer" />
+                        </ContextMenu>
+                    </Button.ContextMenu>
+                </Button>
+                <Button Content="Approve" Click="Approve_Click" Margin="8,0,0,0" />
                 <Button Content="Reject" Click="Reject_Click" Margin="8,0,0,0" />
                 <Button Content="Move to policy…" Click="MoveToPolicy_Click" Margin="8,0,0,0" />
                 <Button Content="Computer-specific software…" Click="AddSoftware_Click" Margin="8,0,0,0" />
@@ -45,11 +53,21 @@
             <StackPanel Orientation="Horizontal">
                 <TextBox x:Name="Filter" Width="240" TextChanged="Filter_TextChanged" ToolTip="Filter by hostname, IP, MAC or user" />
                 <ComboBox x:Name="StatusFilter" Width="170" Margin="10,0,0,0" SelectionChanged="Filter_Changed">
-                    <ComboBoxItem Content="All clients" IsSelected="True" />
+                    <ComboBoxItem Content="All computers" IsSelected="True" />
                     <ComboBoxItem Content="Awaiting approval" />
                     <ComboBoxItem Content="Unreachable" />
                     <ComboBoxItem Content="Online" />
                     <ComboBoxItem Content="Pre-staged" />
+                    <ComboBoxItem Content="Windows computers" />
+                    <ComboBoxItem Content="Linux computers" />
+                    <ComboBoxItem Content="Needs attention" />
+                </ComboBox>
+                <TextBlock Text="Sort by" VerticalAlignment="Center" Margin="14,0,6,0" Style="{StaticResource Muted}" />
+                <ComboBox x:Name="SortBox" Width="150" SelectionChanged="Sort_Changed">
+                    <ComboBoxItem Content="Status" IsSelected="True" />
+                    <ComboBoxItem Content="Operating system" />
+                    <ComboBoxItem Content="Name" />
+                    <ComboBoxItem Content="Policy" />
                 </ComboBox>
             </StackPanel>
         </DockPanel>
@@ -76,7 +94,7 @@
 
         <DataGrid x:Name="Table" Grid.Row="2" SelectionChanged="Table_SelectionChanged">
             <DataGrid.Columns>
-                <DataGridTemplateColumn Header="Status" Width="150" SortMemberPath="StatusText">
+                <DataGridTemplateColumn Header="Status" Width="150" SortMemberPath="StatusRank">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                             <Border Style="{StaticResource Badge}" Background="{Binding Tone, Converter={StaticResource ToneSoft}}">
@@ -89,6 +107,7 @@
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
                 <DataGridTextColumn Header="Hostname" Binding="{Binding Hostname}" Width="1.1*" FontWeight="SemiBold" />
+                <DataGridTextColumn Header="OS" Binding="{Binding OsText}" Width="1.1*" SortMemberPath="OsSort" />
                 <DataGridTextColumn Header="Identifier" Binding="{Binding Code}" Width="115" FontFamily="Consolas" />
                 <DataGridTextColumn Header="Policy" Binding="{Binding PolicyPath}" Width="1.4*" />
                 <DataGridTextColumn Header="IP address" Binding="{Binding Ip}" Width="105" />
@@ -130,7 +149,16 @@
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
-                        <Button Content="View full inventory" Click="Inventory_View_Click" HorizontalAlignment="Left" Margin="0,14,0,0" />
+                        <StackPanel x:Name="WindowsDetailButtons">
+                            <Button Content="View full inventory" Click="Inventory_View_Click" HorizontalAlignment="Left" Margin="0,14,0,0" />
+                        </StackPanel>
+                        <WrapPanel x:Name="LinuxDetailButtons" Margin="0,14,0,0" Visibility="Collapsed">
+                            <Button Content="Check now" Click="LxCheck_Click" Margin="0,0,8,8" />
+                            <Button Content="Install updates" Style="{StaticResource PrimaryButton}" Click="LxUpdate_Click" Margin="0,0,8,8" />
+                            <Button Content="Restart" Click="LxRestart_Click" Margin="0,0,8,8" />
+                            <Button Content="Open in Policies" Click="LxOpen_Click" Margin="0,0,8,8" ToolTip="Updates, packages, history and the live terminal" />
+                            <Button Content="Remove" Style="{StaticResource DangerButton}" Click="LxRemove_Click" Margin="0,0,8,8" />
+                        </WrapPanel>
                     </StackPanel>
                 </ScrollViewer>
             </Grid>

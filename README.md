@@ -39,7 +39,7 @@ Requires Windows 10 1809+, Windows 11, or Windows Server 2019+ (x64).
 
 **Policies (server)**
 - A tree of **policies** and **folders**, with drag and drop. Policies are **Windows** or **Linux**.
-- **Linux computers** managed over SSH (apt, dnf, zypper), with FreeIPA sign-in and import, and an optional apt package cache. See [Linux computers](#linux-computers).
+- **Linux computers** managed over SSH (apt, dnf, zypper), with FreeIPA sign-in and import, a live terminal and task bar, package-name search, and an optional apt package cache. See [Linux computers](#linux-computers).
 - **Notifications** in the app, by email (SMTP) and ntfy. See [Notifications](#notifications). See [How policies and folders work](#how-policies-and-folders-work).
 - Approved self-service requests can be added to a policy, or to individual computers.
 - **Policy files & backup**: every policy (with its folders, software and member computers) is saved as a file in `%ProgramData%\SoftwareCentre\Policies`. **Export / Import** in the Policies window saves or restores everything, optionally with the **server identity** (certificate and join key). After reinstalling the server, existing agents then reconnect by themselves, keeping their identifiers and policies. If the server starts with no policies but finds policy files, it restores them automatically.
@@ -59,6 +59,7 @@ Requires Windows 10 1809+, Windows 11, or Windows Server 2019+ (x64).
 - Every agent gets its own **identifier** (e.g. `SC-7F3K-92QD`), shown on the server, in the client app and in the tray.
 - Agents report their **hostname and MAC addresses**. When Windows is **re-installed**, the agent is recognised by MAC, keeps its identifier and approval, and its policy's software is installed again automatically.
 - **Replacement hardware**: if the old MAC is no longer on the network, enter the old computer's identifier, either when connecting the new PC (or with the MSI's `REPLACEID`) or on the server via **Computers → Actions → This computer replaces an old one**. The new PC takes over the old one's policy and software.
+- **Computers → Add computer → Add Windows computer…** installs the agent remotely by name or IP address, shows the command to install it yourself, or pre-stages the computer. You choose an existing Windows policy, a folder or a new Windows policy. The administrator account comes from the policy's **agent install account**, which is set on the Windows policy and stored encrypted, or is entered for that computer.
 - **Pre-stage** computers by hostname/MAC before their agent is installed.
 - Agents that stop checking in are flagged as *Unreachable*.
 
@@ -148,10 +149,20 @@ Policies from earlier versions are converted automatically: top-level policies s
 
 Linux computers are managed by the server **over SSH, with no agent installed**. Windows and Linux are kept apart: when you create a policy you choose **Windows** or **Linux** (this can't be changed), and each kind of computer only goes in policies of its own platform. Folders can contain both.
 
-**Setting up**
-1. **Settings → Linux computers → New sign-in…**: an SSH key (recommended), a password, or a **FreeIPA** service account. The SSH account needs root through sudo. Commands run as `sudo sh -c …`, so in practice it needs full sudo rights (`NOPASSWD` recommended, or sudo with its password), or sign in as root.
-2. **Policies → New policy → Linux**: choose the sign-in used for all its computers (or let each computer use its own), how often to check (1–24 h), all updates or security only, packages to install, and the usual update mode, schedule and restart settings.
-3. **+ Linux computer…**: enter the address. The server connects and shows the **SSH host key** for you to confirm (compare it with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the computer), and checks sudo. From then on it refuses to connect if the key changes. With FreeIPA, **Import from FreeIPA…** adds hosts from IPA, verifying their host keys against IPA's record.
+**Adding computers**: **Computers → Add computer → Add Linux computer…**, or **+ Linux computer…** on the Policies page.
+1. Enter the address and choose where it goes: an existing Linux policy, a folder, or a **new Linux policy**.
+2. Choose the sign-in: the policy's sign-in, an existing one, or a **new sign-in** (SSH key, password or FreeIPA) for this computer or for the whole policy. The SSH account needs root through sudo. Commands run as `sudo sh -c …`, so in practice it needs full sudo rights (`NOPASSWD` recommended, or sudo with its password), or sign in as root.
+3. The server connects and shows the **SSH host key** for you to confirm (compare it with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the computer), and checks sudo. From then on it refuses to connect if the key changes.
+
+With FreeIPA, **Import from FreeIPA…** on the Policies page adds hosts from IPA, verifying their host keys against IPA's record.
+
+Sign-ins are managed on each **Linux policy** (Connection → Sign-in → New… / Edit…) and on each computer (**Sign-in…**). A Linux policy also sets how often to check (1–24 h), all updates or security only, packages to install, and the usual update mode, schedule and restart settings.
+
+**Watching tasks**: on a Linux computer, **Show terminal** shows the commands and their output live. The **task bar** at the bottom of the console lists running and recent tasks on all Linux computers, with **Stop** and the terminal. When updates need a restart, a banner offers **Restart now**.
+
+**Packages**: when you add a package, its name is checked against the repositories of your managed computers (or public indexes: Debian sources, Fedora, Arch). **Discover → Linux** searches in the same way. On a computer, **Install now** installs a policy package straight away, and **Install another package…** installs one on that computer only. Either way, packages are kept up to date by the policy's updates.
+
+**Automatic updates** don't use cron or anything on the computers. The server runs them over SSH in the policy's maintenance window (or as soon as a check finds updates), so the server has to be running. Use **Test automatic updates now** on the policy to try it.
 
 **Supported**: apt (Debian, Ubuntu), dnf / yum (Rocky, Alma, RHEL, Fedora) and zypper (openSUSE, SLES). Security-only updates use each package manager's security metadata. Held apps are kept at their version with apt-mark hold, dnf `--exclude` or zypper locks. Before updates and restarts, signed-in users are warned with `wall`.
 

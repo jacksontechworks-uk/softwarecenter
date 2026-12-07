@@ -463,6 +463,26 @@ public sealed class ServerHost : IAsyncDisposable
 
         // ---------------- Linux computers (agentless, over SSH)
         app.MapGet("/api/admin/linux/activity", (HttpRequest h) => Admin(h, () => Results.Ok(LinuxMgr!.Activity.ToDictionary(k => k.Key, k => k.Value))));
+        app.MapGet("/api/admin/linux/ops", (HttpRequest h) => Admin(h, () => Results.Ok(LinuxMgr!.Ops.List())));
+        app.MapGet("/api/admin/linux/ops/{id}", (HttpRequest h, string id, int? from) => Admin(h, () => Results.Ok(LinuxMgr!.Ops.Output(id, from ?? 0))));
+        app.MapPost("/api/admin/linux/ops/{id}/stop", (HttpRequest h, string id) => Admin(h, () =>
+        {
+            if (!LinuxMgr!.Ops.Stop(id)) return Results.BadRequest("That task has already finished.");
+            AuditLog.Warn("Linux", $"{By(h)} stopped a running Linux task.");
+            return Results.Ok();
+        }));
+        app.MapGet("/api/admin/linux/packages/search", async (HttpRequest h, string q, string? f) =>
+        {
+            if (!IsAdmin(h)) return Results.Unauthorized();
+            var families = (f ?? "0,1,2,3").Split(',', StringSplitOptions.RemoveEmptyEntries)
+                .Select(x => int.TryParse(x, out var i) && Enum.IsDefined(typeof(Linux.RepoFamily), i) ? (Linux.RepoFamily?)i : null)
+                .Where(x => x != null).Select(x => x!.Value).ToList();
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token, h.HttpContext.RequestAborted);
+            timeout.CancelAfter(TimeSpan.FromSeconds(25));
+            return Results.Ok(await LinuxMgr!.SearchPackagesAsync(q, families, timeout.Token));
+        });
+        app.MapGet("/api/admin/credentials/{id}/windows", (HttpRequest h, string id) => Admin(h, () =>
+            s.WindowsDeployAccount(id, By(h)) is { } a ? Results.Ok(new { a.User, a.Password }) : Results.NotFound()));
         app.MapPost("/api/admin/linux/probe", async (HttpRequest h, Linux.LinuxHostInput r) =>
             IsAdmin(h) ? Results.Ok(await LinuxMgr!.ProbeAsync(r, _stop.Token)) : Results.Unauthorized());
         app.MapPost("/api/admin/linux/hosts", async (HttpRequest h, Linux.LinuxHostInput r) =>
@@ -487,6 +507,12 @@ public sealed class ServerHost : IAsyncDisposable
                     {
                         case "update": await LinuxMgr!.UpdateAsync(id, r.Packages, $"Approved by {by}", _stop.Token); break;
                         case "restart": await LinuxMgr!.RestartNowAsync(id, by, _stop.Token); break;
+                        case "install": await LinuxMgr!.InstallNowAsync(id, r.Packages, by, _stop.Token); break;
+                        case "test-auto":
+                            // Test of the automatic update: the same check and update the schedule runs, now.
+                            if (await LinuxMgr!.CheckAsync(id, $"Test of automatic updates by {by}", _stop.Token))
+                                await LinuxMgr.UpdateAsync(id, new List<string>(), $"Test of automatic updates by {by}", _stop.Token);
+                            break;
                         default: await LinuxMgr!.CheckAsync(id, $"Checked by {by}", _stop.Token); break;
                     }
                 });

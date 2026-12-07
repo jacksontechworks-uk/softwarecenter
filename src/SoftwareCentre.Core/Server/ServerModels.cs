@@ -123,6 +123,8 @@ public sealed class PolicyNode
     /// <summary>Windows or Linux; chosen when the policy is created and never changed. Folders ignore it.</summary>
     public PolicyPlatform Platform { get; set; } = PolicyPlatform.Windows;
     public LinuxPolicySettings Linux { get; set; } = new();
+    /// <summary>Windows policies: the saved account used to install the agent on computers added to this policy by address.</summary>
+    public string? DeployProfileId { get; set; }
     [JsonIgnore] public bool IsLinux => IsPolicy && Platform == PolicyPlatform.Linux;
     /// <summary>When automatic updates run (immediately or in a maintenance window) and the restart behaviour.</summary>
     public UpdateSchedule Schedule { get; set; } = new();

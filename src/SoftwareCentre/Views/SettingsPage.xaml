@@ -231,24 +231,7 @@
                 <StackPanel>
                     <TextBlock Text="Linux computers" Style="{StaticResource H2}" />
                     <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,12" LineHeight="20"
-                               Text="Linux computers are managed over SSH — nothing is installed on them. A sign-in says how the server connects: an SSH key, a password, or a FreeIPA service account (which also lets you import hosts and checks their SSH host keys against IPA). The account needs root through sudo (passwordless, or with its password). Policies choose a sign-in for all their computers, or each computer uses its own." />
-                    <TextBlock Text="Sign-ins" FontWeight="SemiBold" Margin="0,0,0,4" />
-                    <DataGrid x:Name="ProfilesGrid" MaxHeight="220" RowHeight="30" SelectionMode="Single" IsReadOnly="True" MouseDoubleClick="ProfileEdit_Click">
-                        <DataGrid.Columns>
-                            <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="*" />
-                            <DataGridTextColumn Header="Type" Binding="{Binding TypeText}" Width="110" />
-                            <DataGridTextColumn Header="User" Binding="{Binding Username}" Width="140" />
-                            <DataGridTextColumn Header="Root access" Binding="{Binding SudoText}" Width="160" />
-                            <DataGridTextColumn Header="Used by" Binding="{Binding UsedBy}" Width="70" />
-                        </DataGrid.Columns>
-                    </DataGrid>
-                    <WrapPanel Margin="0,8,0,0">
-                        <Button Content="New sign-in…" Style="{StaticResource PrimaryButton}" Click="ProfileNew_Click" Margin="0,0,8,8" />
-                        <Button Content="Edit…" Click="ProfileEdit_Click" Margin="0,0,8,8" />
-                        <Button Content="Test FreeIPA" Click="ProfileTest_Click" Margin="0,0,8,8" ToolTip="Signs in to FreeIPA with the selected sign-in" />
-                        <Button Content="Delete" Style="{StaticResource DangerButton}" Click="ProfileDelete_Click" Margin="0,0,8,8" />
-                    </WrapPanel>
-
+                               Text="Linux computers are managed over SSH — nothing is installed on them. How the server signs in (SSH key, password or FreeIPA) is set on each Linux policy, or on a computer, under Policies and Computers → Add computer." />
                     <TextBlock Text="Package cache" FontWeight="SemiBold" Margin="0,10,0,4" />
                     <StackPanel Orientation="Horizontal" Margin="0,2">
                         <CheckBox x:Name="LinuxCacheEnabled" Content="Cache apt packages on this server, on port" VerticalAlignment="Center" />

@@ -95,16 +95,81 @@ public sealed class SshSession : IDisposable
         return new SshResult(Exit(cmd), output, cmd.Error);
     }, ct);
 
-    /// <summary>Runs a command as root (sudo, unless the user is root). The sudo password, if any, goes to sudo's stdin.</summary>
-    public Task<SshResult> RunRootAsync(string command, TimeSpan timeout, CancellationToken ct) => Task.Run(() =>
+    /// <summary>Receives every line the root commands print (stdout and stderr), for the live terminal view.</summary>
+    public Action<string>? Output { get; set; }
+
+    string Wrap(string command) => _sudo switch
     {
-        var wrapped = _sudo switch
+        SudoMode.Root => $"sh -c {LinuxOps.Quote(command)}",
+        SudoMode.WithPassword => $"sudo -S -p '' sh -c {LinuxOps.Quote(command)}",
+        _ => $"sudo -n sh -c {LinuxOps.Quote(command)}",
+    };
+
+    /// <summary>
+    /// Runs a command as root (sudo, unless the user is root), streaming its output to <see cref="Output"/>. The sudo
+    /// password, if any, goes to sudo's stdin. When <paramref name="ct"/> is cancelled, the command and everything it
+    /// started (e.g. apt and dpkg) are stopped: the command records its session id in /run so it can be killed from a
+    /// second SSH channel.
+    /// </summary>
+    public async Task<SshResult> RunRootAsync(string command, TimeSpan timeout, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var tag = Guid.NewGuid().ToString("N")[..12];
+        var sidFile = $"/run/softwarecentre-{tag}.sid";
+        var inner = $"ps -o sid= -p $$ >{sidFile} 2>/dev/null\n(\n{command}\n)\nrc=$?\nrm -f {sidFile}\nexit $rc";
+        using var cmd = _client.CreateCommand(Wrap(inner));
+        cmd.CommandTimeout = timeout;
+        var stdout = new StringBuilder();
+        var stderr = new StringBuilder();
+        var exec = cmd.ExecuteAsync(CancellationToken.None);
+        if (_sudo == SudoMode.WithPassword && _sudoPassword != null)
         {
-            SudoMode.Root => $"sh -c {LinuxOps.Quote(command)}",
-            SudoMode.WithPassword => $"sudo -S -p '' sh -c {LinuxOps.Quote(command)}",
-            _ => $"sudo -n sh -c {LinuxOps.Quote(command)}",
-        };
-        using var cmd = _client.CreateCommand(wrapped);
+            using var input = cmd.CreateInputStream();
+            var bytes = Encoding.UTF8.GetBytes(_sudoPassword + "\n");
+            input.Write(bytes, 0, bytes.Length);
+        }
+        var pumps = Task.WhenAll(Pump(cmd.OutputStream, stdout), Pump(cmd.ExtendedOutputStream, stderr));
+        var cancelled = false;
+        using (ct.Register(() =>
+               {
+                   cancelled = true;
+                   _ = Task.Run(async () =>
+                   {
+                       Output?.Invoke("^C Stopping…");
+                       var kill = $"f={sidFile}; if [ -s $f ]; then s=$(tr -d ' ' < $f); if [ \"$s\" -gt 1 ] 2>/dev/null; then pkill -TERM -s \"$s\"; sleep 4; pkill -KILL -s \"$s\"; fi; fi; rm -f $f";
+                       try { await RunRawRootAsync(kill, TimeSpan.FromSeconds(30)); } catch { }
+                       try { cmd.CancelAsync(forceKill: true, millisecondsTimeout: 2000); } catch { }
+                   });
+               }))
+        {
+            try { await exec; }
+            catch (OperationCanceledException) when (cancelled) { }
+            catch (SshOperationTimeoutException)
+            {
+                Output?.Invoke($"Timed out after {timeout.TotalMinutes:0} minutes.");
+                throw;
+            }
+            await Task.WhenAny(pumps, Task.Delay(TimeSpan.FromSeconds(10)));
+        }
+        if (cancelled) throw new OperationCanceledException("Stopped by an administrator.", ct);
+        return new SshResult(Exit(cmd), stdout.ToString(), stderr.ToString());
+    }
+
+    Task Pump(Stream stream, StringBuilder into) => Task.Run(() =>
+    {
+        using var reader = new StreamReader(stream, Encoding.UTF8);
+        string? line;
+        while ((line = reader.ReadLine()) != null)
+        {
+            lock (into) into.Append(line).Append('\n');
+            if (line.Length > 0) Output?.Invoke(line);
+        }
+    });
+
+    /// <summary>A short root command with no output streaming or cancellation (used to stop a running command).</summary>
+    Task RunRawRootAsync(string command, TimeSpan timeout) => Task.Run(() =>
+    {
+        using var cmd = _client.CreateCommand(Wrap(command));
         cmd.CommandTimeout = timeout;
         if (_sudo == SudoMode.WithPassword && _sudoPassword != null)
         {
@@ -114,12 +179,10 @@ public sealed class SshSession : IDisposable
                 var bytes = Encoding.UTF8.GetBytes(_sudoPassword + "\n");
                 input.Write(bytes, 0, bytes.Length);
             }
-            var output = cmd.EndExecute(ar);
-            return new SshResult(Exit(cmd), output, cmd.Error);
+            cmd.EndExecute(ar);
         }
-        var result = cmd.Execute();
-        return new SshResult(Exit(cmd), result, cmd.Error);
-    }, ct);
+        else cmd.Execute();
+    });
 
     static int Exit(SshCommand cmd) => Convert.ToInt32((object?)cmd.ExitStatus ?? -1);
 

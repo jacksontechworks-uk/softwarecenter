@@ -134,7 +134,9 @@
 
             <Border Grid.Row="3" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Padding="32,8">
                 <DockPanel>
-                    <TextBlock x:Name="StatusRight" DockPanel.Dock="Right" Style="{StaticResource Caption}" Margin="16,0,0,0" />
+                    <Border x:Name="ActivityDrawerHost" DockPanel.Dock="Top" />
+                    <StackPanel x:Name="ActivityButtons" DockPanel.Dock="Right" Orientation="Horizontal" />
+                    <TextBlock x:Name="StatusRight" DockPanel.Dock="Right" Style="{StaticResource Caption}" Margin="16,0,0,0" VerticalAlignment="Center" />
                     <Ellipse x:Name="StatusDot" Width="7" Height="7" Margin="0,0,8,0" Fill="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
                     <TextBlock x:Name="StatusText" Style="{StaticResource Caption}" TextTrimming="CharacterEllipsis" />
                 </DockPanel>

@@ -23,6 +23,8 @@ public interface IPage
 public partial class MainWindow : Window
 {
     public static MainWindow? Current { get; private set; }
+    /// <summary>The pull-up task bar (server console only).</summary>
+    public ActivityBar? Activity { get; private set; }
     public AppMode Mode { get; }
 
     readonly Dictionary<string, Func<FrameworkElement>> _factories = new();
@@ -256,6 +258,8 @@ public partial class MainWindow : Window
             Nav("policy", "\uE713", "Agent settings", () => new PolicyPage());
             Nav("notifications", "\uEA8F", "Notifications", () => new NotificationsPage());
         }
+
+        if (Mode == AppMode.Server && Activity == null) Activity = new ActivityBar(ActivityButtons, ActivityDrawerHost);
 
         Section("SYSTEM");
         Nav("activity", "", "Activity log", () => new ActivityPage());

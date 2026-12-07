@@ -103,6 +103,8 @@ public enum CredentialType
     Password = 1,
     /// <summary>A FreeIPA service user with an SSH key registered in IPA; IPA also lists hosts and their host keys.</summary>
     FreeIpa = 2,
+    /// <summary>A Windows administrator account used to install the agent on computers remotely (not used over SSH).</summary>
+    Windows = 3,
 }
 
 public enum SudoMode
@@ -115,7 +117,7 @@ public enum SudoMode
     Root = 2,
 }
 
-/// <summary>A saved sign-in for Linux computers (Settings → Authentication). Secrets are stored encrypted.</summary>
+/// <summary>A saved sign-in: SSH for Linux computers, or a Windows account for installing the agent. Set up from a policy or a computer; secrets are stored encrypted.</summary>
 public sealed class CredentialProfile
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");

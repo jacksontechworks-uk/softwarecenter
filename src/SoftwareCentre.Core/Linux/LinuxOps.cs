@@ -47,15 +47,17 @@ public static class LinuxOps
     public static string NameFor(PackageFamily f, string aptName, string? rpmName) =>
         f is PackageFamily.Dnf or PackageFamily.Yum or PackageFamily.Zypper && !string.IsNullOrWhiteSpace(rpmName) ? rpmName! : aptName;
 
+    /// <summary>Finishes any dpkg work a stopped or crashed run left half-done.</summary>
+    const string AptFix = "dpkg --configure -a 1>&2; ";
     const string Apt = "DEBIAN_FRONTEND=noninteractive apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold";
 
     /// <summary>Refreshes package lists and lists available updates (one line per package, parsed by <see cref="ParseUpdates"/>).</summary>
     public static string CheckUpdatesCommand(PackageFamily f) => f switch
     {
-        PackageFamily.Apt => "apt-get update -q >/dev/null 2>&1; apt list --upgradable 2>/dev/null",
+        PackageFamily.Apt => "apt-get update -q 1>&2; apt list --upgradable 2>/dev/null",
         PackageFamily.Dnf => "dnf -q check-update --refresh 2>/dev/null; echo '---SECURITY---'; dnf -q updateinfo list --security --updates 2>/dev/null",
         PackageFamily.Yum => "yum -q check-update 2>/dev/null; echo '---SECURITY---'; yum -q updateinfo list security 2>/dev/null",
-        PackageFamily.Zypper => "zypper -q -n refresh >/dev/null 2>&1; zypper -q -n list-updates 2>/dev/null; echo '---SECURITY---'; zypper -q -n list-patches --category security 2>/dev/null",
+        PackageFamily.Zypper => "zypper -n refresh 1>&2; zypper -q -n list-updates 2>/dev/null; echo '---SECURITY---'; zypper -q -n list-patches --category security 2>/dev/null",
         _ => "true",
     };
 
@@ -162,7 +164,7 @@ public static class LinuxOps
         var list = string.Join(" ", names.Where(IsSafePackageName).Select(Quote));
         return f switch
         {
-            PackageFamily.Apt => $"{Apt} install {list}",
+            PackageFamily.Apt => $"{AptFix}{Apt} install {list}",
             PackageFamily.Dnf => $"dnf -y install {list}",
             PackageFamily.Yum => $"yum -y install {list}",
             PackageFamily.Zypper => $"zypper -n install {list}",
@@ -197,13 +199,13 @@ public static class LinuxOps
             {
                 var hold = heldSafe.Count > 0 ? $"apt-mark hold {string.Join(" ", heldSafe.Select(Quote))} >/dev/null; " : "";
                 var unhold = heldSafe.Count > 0 ? $"; rc=$?; apt-mark unhold {string.Join(" ", heldSafe.Select(Quote))} >/dev/null; exit $rc" : "";
-                if (onlyList.Length > 0) return $"{hold}{Apt} install --only-upgrade {onlyList}{unhold}";
+                if (onlyList.Length > 0) return $"{AptFix}{hold}{Apt} install --only-upgrade {onlyList}{unhold}";
                 if (scope == LinuxUpdateScope.SecurityOnly)
                 {
                     var sec = string.Join(" ", securityNames.Where(n => IsSafePackageName(n) && !heldSafe.Contains(n)).Select(Quote));
-                    return sec.Length == 0 ? "echo 'No security updates.'" : $"{Apt} install --only-upgrade {sec}";
+                    return sec.Length == 0 ? "echo 'No security updates.'" : $"{AptFix}{Apt} install --only-upgrade {sec}";
                 }
-                return $"{hold}{Apt} upgrade{unhold}";
+                return $"{AptFix}{hold}{Apt} upgrade{unhold}";
             }
             case PackageFamily.Dnf:
             case PackageFamily.Yum:
