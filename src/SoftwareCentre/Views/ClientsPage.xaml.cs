@@ -65,6 +65,7 @@ public sealed class ClientRow
 public partial class ClientsPage : UserControl, IPage
 {
     readonly ObservableCollection<ClientRow> _rows = new();
+    string _busySignature = "";
     readonly ICollectionView _view;
 
     public string Title => "Computers";
@@ -77,7 +78,14 @@ public partial class ClientsPage : UserControl, IPage
         _view.Filter = o => o is ClientRow r && Matches(r);
         Table.ItemsSource = _view;
         ServerContext.Changed += () => Dispatcher.BeginInvoke(Render);
-        LinuxOpsMonitor.Changed += () => Dispatcher.BeginInvoke(() => { if (_rows.Any(r => r.IsLinux)) { try { _view.Refresh(); } catch (InvalidOperationException) { } } });
+        // Linux rows show "Working…" while a task runs: refresh only when the set of busy computers changes.
+        LinuxOpsMonitor.Changed += () => Dispatcher.BeginInvoke(() =>
+        {
+            var busy = string.Join(",", LinuxOpsMonitor.Running.Select(o => o.HostId).Distinct().OrderBy(x => x));
+            if (busy == _busySignature || !_rows.Any(r => r.IsLinux)) return;
+            _busySignature = busy;
+            Render();
+        });
         ApplySort();
     }
 
