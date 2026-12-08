@@ -20,6 +20,8 @@ public partial class DashboardPage : UserControl, IPage
         InitializeComponent();
         ServerContext.Changed += () => Dispatcher.BeginInvoke(Render);
         LinuxOpsMonitor.Finished += _ => Dispatcher.BeginInvoke(Render);
+        ComplianceContext.Changed += () => Dispatcher.BeginInvoke(Render);
+        ComplianceContext.Start();
     }
 
     public async Task OnShownAsync()
@@ -93,8 +95,63 @@ public partial class DashboardPage : UserControl, IPage
         var lxReboot = s.LinuxHosts.Where(h => h.RebootRequired).ToList();
         if (lxReboot.Count > 0)
             attention.Add(new AttentionItem($"{lxReboot.Count} Linux computer(s) need a restart", string.Join(", ", lxReboot.Take(6).Select(h => h.Name)), "\uE756", B("WarningBrush"), () => OpenPolicyItem(lxReboot[0].Id)));
+        // Compliance: suspensions, paused rollouts, approvals and non-compliant computers.
+        var cs = ComplianceContext.Snapshot;
+        foreach (var x in ComplianceContext.ActiveSuspensions)
+            attention.Add(new AttentionItem($"Deployments suspended: {x.Describe}", $"Since {x.At:ddd HH:mm} by {x.By} — {x.Reason}. Click to review or resume.", "\uE7BA", B("DangerBrush"), SuspensionsView.Open));
+        foreach (var r in (cs?.Rollouts ?? new()).Where(r => !r.IsClosed && r.Paused).Take(5))
+            attention.Add(new AttentionItem($"Rollout paused: {r.AppName} {r.TargetVersion}", $"{r.PauseReason} · {r.FailedCount} failed of {r.Completed}. Click to review.", "\uE769", B("WarningBrush"), () => RolloutView.Open(r.Id)));
+        var approvals = (cs?.Rollouts ?? new()).Where(r => r.State == Core.Compliance.RolloutState.AwaitingApproval).ToList();
+        if (approvals.Count > 0)
+            attention.Add(new AttentionItem($"{approvals.Count} rollout(s) waiting for approval", string.Join(", ", approvals.Take(5).Select(r => $"{r.AppName} {r.TargetVersion}")), "\uE72E", B("WarningBrush"), () => PoliciesPage.RequestSelectCompliance(approvals[0].PolicyId)));
+        foreach (var a in (cs?.Assessments ?? new()).Where(a => a.NonCompliant > 0))
+            attention.Add(new AttentionItem($"{a.NonCompliant} computer(s) non-compliant with \"{ComplianceContext.Policy(a.PolicyId)?.Name}\"", "Requirements are past their deadlines. Click to see which computers and why.", "\uE711", B("DangerBrush"), () => PoliciesPage.RequestSelectCompliance(a.PolicyId)));
+        if (cs?.LastError != null) attention.Add(new AttentionItem("Compliance assessment failed", cs.LastError, "\uE783", B("DangerBrush")));
+        RenderCompliance();
+
         if (attention.Count == 0) attention.Add(new AttentionItem("All good", "Nothing needs your attention right now.", "", B("SuccessBrush")));
         Attention.ItemsSource = attention;
+    }
+
+    /// <summary>The compliance card: overall figures across Compliance Policies, the four states, and the engine status.</summary>
+    void RenderCompliance()
+    {
+        var cs = ComplianceContext.Snapshot;
+        if (cs == null || cs.Policies.Count == 0) { ComplianceCard.Visibility = Visibility.Collapsed; return; }
+        ComplianceCard.Visibility = Visibility.Visible;
+        var endpoints = cs.Assessments.SelectMany(a => a.Endpoints).ToList();
+        int N(Core.Compliance.ComplianceStatus st) => endpoints.Count(e => e.Status == st);
+        var exempt = N(Core.Compliance.ComplianceStatus.Exempt);
+        var percent = endpoints.Count - exempt > 0 ? N(Core.Compliance.ComplianceStatus.Compliant) * 100.0 / (endpoints.Count - exempt) : (double?)null;
+        var root = new StackPanel();
+        var head = new DockPanel();
+        var open = CUi.Button("Open Compliance Policies", () => MainWindow.Current?.Navigate("policies"));
+        DockPanel.SetDock(open, Dock.Right);
+        head.Children.Add(open);
+        head.Children.Add(CUi.Text("Compliance", 15, true));
+        root.Children.Add(head);
+        var tiles = new System.Windows.Controls.Primitives.UniformGrid { Rows = 1, Margin = new Thickness(0, 10, 0, 6) };
+        void Tile(string label, string value, string tone)
+        {
+            var sp = new StackPanel { Margin = new Thickness(0, 0, 10, 0) };
+            sp.Children.Add(CUi.Muted(label, 11.5));
+            sp.Children.Add(CUi.Text(value, 20, true, CUi.ToneKeys(tone).Strong));
+            tiles.Children.Add(sp);
+        }
+        Tile("Overall", ComplianceContext.Percent(percent), N(Core.Compliance.ComplianceStatus.NonCompliant) > 0 ? "danger" : "success");
+        Tile("Compliant", N(Core.Compliance.ComplianceStatus.Compliant).ToString(), "success");
+        Tile("Pending", N(Core.Compliance.ComplianceStatus.Pending).ToString(), "warning");
+        Tile("Non-compliant", N(Core.Compliance.ComplianceStatus.NonCompliant).ToString(), "danger");
+        Tile("Unknown / not evaluated", $"{N(Core.Compliance.ComplianceStatus.Unknown)} / {N(Core.Compliance.ComplianceStatus.NotEvaluated)}", "neutral");
+        var active = cs.Rollouts.Count(r => !r.IsClosed);
+        Tile("Active rollouts", active.ToString(), cs.Rollouts.Any(r => !r.IsClosed && r.Paused) ? "warning" : "neutral");
+        root.Children.Add(tiles);
+        var modes = cs.Policies.GroupBy(p => p.Enabled ? ComplianceContext.ModeText(p.Mode) : "Disabled").Select(g => $"{g.Count()} {g.Key}");
+        var suspended = ComplianceContext.ActiveSuspensions.Count;
+        root.Children.Add(CUi.Muted($"{cs.Policies.Count} Compliance Polic{(cs.Policies.Count == 1 ? "y" : "ies")}: {string.Join(", ", modes)} · " +
+                                    (suspended > 0 ? $"{suspended} emergency suspension(s) active · " : "no emergency suspensions · ") +
+                                    $"engine: {cs.EngineStatus}{(cs.LastRun is { } t ? $", last assessed {Ui.Relative(t)}" : "")}", 12));
+        ComplianceCard.Child = root;
     }
 
     static void OpenPolicyItem(string id)

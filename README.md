@@ -39,7 +39,8 @@ Requires Windows 10 1809+, Windows 11, or Windows Server 2019+ (x64).
 
 **Policies (server)**
 - A tree of **policies** and **folders**, with drag and drop. Policies are **Windows** or **Linux**.
-- **Linux computers** managed over SSH (apt, dnf, zypper), with FreeIPA sign-in and import, a live terminal and task bar, package-name search, and an optional apt package cache. See [Linux computers](#linux-computers).
+- **Linux computers** managed over SSH (apt, dnf, zypper), with FreeIPA sign-in and import, staged tasks with their output in the Tasks bar, package-name search, and an optional apt package cache. See [Linux computers](#linux-computers).
+- **Compliance Policies**: reusable deadlines, deployment rings, maintenance windows and failure protection, assigned to Operating Policies. They come with a simulation, Audit Only and Automatic Enforcement modes, exceptions, history and an **Emergency Stop**. See [Compliance Policies](#compliance-policies).
 - **Notifications** in the app, by email (SMTP) and ntfy. See [Notifications](#notifications). See [How policies and folders work](#how-policies-and-folders-work).
 - Approved self-service requests can be added to a policy, or to individual computers.
 - **Policy files & backup**: every policy (with its folders, software and member computers) is saved as a file in `%ProgramData%\SoftwareCentre\Policies`. **Export / Import** in the Policies window saves or restores everything, optionally with the **server identity** (certificate and join key). After reinstalling the server, existing agents then reconnect by themselves, keeping their identifiers and policies. If the server starts with no policies but finds policy files, it restores them automatically.
@@ -158,7 +159,11 @@ With FreeIPA, **Import from FreeIPA…** on the Policies page adds hosts from IP
 
 Sign-ins are managed on each **Linux policy** (Connection → Sign-in → New… / Edit…) and on each computer (**Sign-in…**). A Linux policy also sets how often to check (1–24 h), all updates or security only, packages to install, and the usual update mode, schedule and restart settings.
 
-**Watching tasks**: the **Tasks** bar at the bottom of the console lists running and recent tasks (kept for 30 days). Each task shows:
+**Watching tasks**: the **Tasks** bar at the bottom of the console shows what's running now, in two sections:
+- **Software Centre**: the server's own work, such as catalogue and update-cache refreshes, repository syncs, vulnerability scans and compliance assessments.
+- **Computers**: Linux tasks, and Windows agents that report they're installing or updating.
+
+Finished tasks clear themselves after a short while (failures stay until you click **Clear finished**). The **Activity log → Tasks (history)** view shows finished tasks for the last hour, day, week or 30 days. Each task shows:
 - its **stages** (connection, sign-in, permissions, refresh, identify, download, install, verify, report);
 - the connection status, elapsed time, last activity and exit code;
 - the commands' **stdout / stderr**, which you can copy or export.
@@ -174,6 +179,65 @@ Running tasks have **Stop**. There are no percentages, because package managers 
 **Supported**: apt (Debian, Ubuntu), dnf / yum (Rocky, Alma, RHEL, Fedora) and zypper (openSUSE, SLES). Security-only updates use each package manager's security metadata. Held apps are kept at their version with apt-mark hold, dnf `--exclude` or zypper locks. Before updates and restarts, signed-in users are warned with `wall`.
 
 **Package cache**: optionally, the server acts as an **apt caching proxy** on a plain-HTTP port (default 8532, opened in the Windows Firewall). Only Linux computers you've added may use it. Packages are still verified by apt's signatures. Policies with *Use the package cache* ticked get `/etc/apt/apt.conf.d/90softwarecentre-proxy` pointing at the server. HTTPS sources still download directly, and dnf / zypper aren't cached yet.
+
+## Compliance Policies
+
+**Operating Policies** (the Windows and Linux policies in the tree) say what software computers get. **Compliance Policies** are separate, reusable rule sets that say how quickly updates must be installed and how they're rolled out. They're listed below the tree on the Policies page, under **COMPLIANCE POLICIES**. Drag the splitter to resize the two sections, or click a heading to collapse it.
+
+- **One active Compliance Policy per Operating Policy**, and one Compliance Policy can serve many Operating Policies (Windows, Linux, or both if it includes both). Folders and sub-folders inherit the nearest assignment above them.
+- **Create one** with **+ New**, or from an Operating Policy's **Compliance** section. The wizard covers:
+  1. Information.
+  2. Your organisation's deadlines (security, standard, major upgrades, OS packages), counted from first detection or approval.
+  3. Scope and per-app rules (keep updated, install if missing, minimum or fixed version, require approval, audit only, prohibited, excluded, excluded versions).
+  4. Enforcement mode.
+  5. Deployment rings.
+  6. Maintenance windows.
+  7. Failure protection.
+  8. Availability rules.
+  9. Assignment.
+  10. A **simulation** before saving.
+- **Locking.** While an enabled Compliance Policy is assigned, it controls the Operating Policy's update mode, schedule and maintenance window, restart settings, app-closing prompts, update holds, approvals and excluded versions, and on Linux the check frequency and update scope.
+  - These settings are greyed out in the editor and refused by the server, including through the API and imports.
+  - The Operating Policy's own values are kept, and apply again as soon as the Compliance Policy is unassigned or disabled.
+  - Assignments change only through the assign and unassign workflow, which previews the impact first.
+- **Enforcement modes** (Audit Only is the default for new policies):
+  - **Audit Only** assesses and reports, deploys nothing automatically, and switches off the assigned policies' own automatic updates, installs and restarts. Manual deployments still work.
+  - **Automatic Enforcement** deploys through the rings, inside the maintenance windows, with failure protection. It needs explicit confirmation.
+  - **Temporarily Suspended** keeps assessing but holds remediation.
+- **Compliance status.** Each computer is Compliant, Pending (within deadline), Non-compliant (past a deadline, or a prohibited or wrong version), Unknown (offline or stale information, never counted as compliant), Not evaluated, or Exempt.
+  - Every requirement has a plain-English explanation.
+  - The percentage is compliant ÷ computers in scope (exempt ones excluded).
+  - Assessment runs every 10 minutes and after changes. **Assess now** runs it straight away; it shows in the Tasks bar.
+- **Rings and rollouts.** Each application and version gets its own rollout.
+  - Rings start after their delay, once the previous ring meets its success criteria (and after any observation time or manual promotion).
+  - You can approve, pause, resume, promote, retry or cancel a rollout.
+  - A newer version supersedes an older rollout without resetting deadlines.
+  - Failure protection pauses only the affected rollout.
+- **Exceptions** (a computer, application, version or folder) need a reason and an expiry, or an explicitly approved "no expiry". Exempt requirements stay visible in reports.
+- **Views and exports.**
+  - Each Compliance Policy has Overview, Computers, Operating Policies, Rollouts, Exceptions and History tabs.
+  - Each Operating Policy shows its Compliance section with a lock banner; folders show a summary of their computers.
+  - Computers have a Compliance column and **Compliance details…**.
+  - The Dashboard has a compliance card.
+  - Lists export to CSV.
+- **Four independent states.** Compliance status, enforcement mode, rollout status and suspension status are tracked and shown separately. For example, a policy can be non-compliant, in Automatic Enforcement, waiting for a ring, and suspended, all at once.
+
+**Emergency Stop**: the red button in the status bar suspends deployments immediately.
+- **Scope**: the whole estate, Windows, Linux, a Compliance Policy, an Operating Policy, a folder, a ring, an application, or an application version.
+- **A reason is mandatory**, with an optional incident reference and review reminder.
+- **What it holds**: new installs, updates, removals, restarts and rollout progress, including manual deployments. Running Linux tasks are allowed to finish safely.
+- **Persistence**: a red banner shows on every page until an administrator chooses **Resume**. Resume can limit concurrent rollout deployments for a few hours. Suspensions survive restarts.
+- **Windows agents** (1.0.9 and later) receive the restrictions, confirm them (acknowledgements are shown), and recheck them before each job. If they lose contact with the server for over 2 hours, they stop starting automatic changes. Older agents are restricted on the server side: jobs are held and automatic updates switched off. They're reported as unable to acknowledge.
+
+**Known limitations (1.0.9)**:
+- **Severity and publication dates.** winget, Chocolatey, apt, dnf and zypper don't report update severity or publication dates. So the critical-security deadline can't be applied, and "publication date" deadlines fall back to first detection.
+- **Windows security updates.** winget and Chocolatey don't classify updates as security updates, so Windows updates use the standard or major deadline.
+- **Windows reporting.** Windows agents don't report pending restarts. Downloads happen as part of the install, so there's no separate download window.
+- **Windows Update.** OS updates on Windows (Windows Update) aren't managed.
+- **Rollout versions.** Linux rollouts install the newest available version, which may be newer than the rollout's target. Windows rollouts install the exact target version.
+- **Maintenance windows.** Windows are evaluated on the server, in the policy's time zone (not each computer's local time). There is no automatic emergency override for overdue updates: use a manual deployment.
+- **Access.** There is a single administrator role, protected by the server's admin key, and no customer or tenant separation.
+- **Exports.** Reports export to CSV; there is no PDF export.
 
 ## Notifications
 
@@ -258,12 +322,15 @@ dotnet tool install --global wix --version 5.0.2
 wix build installer/Agent.wxs -arch x64 -d Version=1.0.0 -d ExePath=out/app/SoftwareCentre.exe -d IconPath=assets/app.ico -o out/SoftwareCentre-Agent.msi
 ```
 
+Automated tests for the compliance engine, deployment gate, version comparison, locking, rollouts and simulation: `dotnet run --project tests/SoftwareCentre.Tests` (exit code 0 = all passed). They also run in CI before the build.
+
 Every push to `main` builds on GitHub Actions (windows-latest). To publish a release, bump the `VERSION` file: when `main` contains a version that has no release yet, the workflow tags it and publishes the exe, MSI and zip. Pushing a `v*` tag also works. Dependencies are limited to the .NET 10 shared frameworks (Windows Desktop + ASP.NET Core/Kestrel) and Microsoft's `System.ServiceProcess.ServiceController` package.
 
 ```text
 src/SoftwareCentre.Core   winget/Chocolatey providers, audit log, server (Kestrel), agent, detection & remote deploy
 src/SoftwareCentre        WPF UI, Windows service hosts, tray icon, elevated helpers
 installer/Agent.wxs       Agent MSI
+tests/SoftwareCentre.Tests  Automated tests (console runner, no extra packages)
 ```
 
 ## Licence

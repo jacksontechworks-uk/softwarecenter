@@ -1,3 +1,84 @@
+## Software Centre 1.0.9
+
+Compliance management: Compliance Policies, deployment rings, simulation and emergency deployment controls. Also a Tasks bar for everything Software Centre is doing.
+
+### Compliance Policies
+- **Operating Policies and Compliance Policies are now separate.**
+  - Operating Policies are the existing Windows and Linux policies. Compliance Policies are new, reusable rule sets for how quickly updates must be installed and how they're rolled out.
+  - On the Policies page, **COMPLIANCE POLICIES** is listed under **OPERATING POLICIES**, with a splitter between them. The sections collapse, and the layout is remembered.
+  - Each Operating Policy has **at most one** Compliance Policy; one Compliance Policy can serve many Operating Policies. Folders inherit the nearest assignment above them.
+- **10-step wizard**:
+  1. Information.
+  2. Organisational requirements and deadlines.
+  3. Application scope and per-app rules.
+  4. Enforcement mode.
+  5. Deployment rings (1–4 stage templates).
+  6. Maintenance windows.
+  7. Failure protection.
+  8. Availability and exceptions.
+  9. Assignment to Operating Policies.
+  10. **Simulation and review**.
+- **Simulation is read-only.**
+  - It runs the real compliance engine on a copy of the data and creates no policies, assignments, assessments or jobs. Automated tests check this.
+  - It shows: estimated compliance compared with now, installs, updates, removals and restarts, a ring schedule with warnings (empty rings, delays longer than deadlines, closed windows), what isn't supported, and which settings would be locked.
+- **Locking.**
+  - While an enabled Compliance Policy is assigned, it controls the Operating Policy's update mode, schedule and maintenance window, restart and app-closing settings, update holds, approvals and excluded versions, and on Linux the check frequency and update scope.
+  - These are greyed out in the editor and **refused by the server**, including through the API and imports.
+  - The original settings are kept, and apply again when the Compliance Policy is unassigned or disabled.
+  - Assigning and unassigning show their impact first.
+- **One deployment authority.** Every automatic install, update, removal, restart and rollout, on Windows (at check-in) and Linux (over SSH), goes through one eligibility check. That check covers emergency suspensions, the enforcement mode and the maintenance windows. Compliance-controlled computers have no second, independent schedule.
+- **Enforcement modes.**
+  - **Audit Only** (the default) assesses and reports, deploys nothing automatically, and switches off the assigned policies' own automatic updates. Manual deployments still work.
+  - **Automatic Enforcement** needs explicit confirmation.
+  - **Temporarily Suspended** keeps assessing but holds remediation.
+- **Compliance assessment.**
+  - Each computer is Compliant, Pending, Non-compliant, Unknown, Not evaluated or Exempt, with a plain-English reason for every requirement.
+  - **Offline or stale computers are never reported as compliant**, and an empty policy is never "100%".
+  - Deadlines count from when an update was first detected, or from approval. A newer version doesn't reset the clock.
+  - Versions are compared the way each package manager does: dpkg rules for apt, rpm rules for dnf, yum and zypper, numeric for winget and Chocolatey.
+- **Deployment rings and rollouts.**
+  - Each application and version has its own rollout. Rings start after their delay and when the previous ring meets its success criteria, observation time or manual promotion.
+  - Rollouts can be approved, paused, resumed, promoted, retried or cancelled. Newer versions supersede older rollouts.
+  - **Failure protection** pauses only the affected rollout, notifies administrators, and waits for an administrator to resume it.
+  - Windows rollouts deploy the exact target version. Results are matched to each job and checked against the inventory.
+- **Exceptions** (a computer, application, version or folder) need a reason and an expiry, or an explicitly approved "no expiry". They're logged, they expire automatically, and they stay visible in reports.
+- **Views and history.**
+  - Each Compliance Policy has Overview, Computers, Operating Policies, Rollouts, Exceptions and History tabs.
+  - The **four independent states** (compliance status, enforcement mode, rollout status, suspension status) are shown separately.
+  - The tree shows lock and pause icons. Folders show a compliance summary, and computers have a Compliance column and **Compliance details…**.
+  - The Dashboard has a compliance card and attention items.
+  - Policy changes are versioned (revision history with a summary of changes) and audited. CSV exports are available.
+
+### Emergency Stop
+- A red **Emergency Stop** button is always in the status bar.
+- **Scope**: the whole estate, Windows, Linux, a Compliance Policy, an Operating Policy, a folder, a ring, an application, or a specific version. A **reason is mandatory**, with an optional incident reference and review reminder, and the impact is shown before you confirm.
+- **What it holds**: new installs, updates, removals, restarts and rollout progress, **including manual deployments**. Running Linux tasks are allowed to finish safely, and nothing is uninstalled or reversed.
+- **Persistence**: a red banner shows on every page until an administrator chooses **Resume**. Suspensions survive restarts, and overlapping suspensions stay in force independently. Resume can limit concurrent rollout deployments for a few hours.
+- **Windows agents** (1.0.9) receive the restrictions and **acknowledge** them; acknowledgement is shown per computer. They recheck them before each job. Without contact with the server for over 2 hours, they stop starting automatic changes.
+- **Older agents** are restricted on the server side: jobs are held and automatic updates switched off. They're reported as unable to acknowledge.
+
+### Tasks bar
+- The Tasks bar now shows **everything Software Centre is doing**, in two sections:
+  - **Software Centre**: catalogue and update-cache refreshes, repository syncs, vulnerability scans, compliance assessments.
+  - **Computers**: Linux tasks, and Windows agents reporting that they're installing or updating.
+- Finished tasks clear themselves after a short while; failures stay until cleared. **Clear finished** appears when nothing is running.
+- **Activity log → Tasks (history)** lists finished tasks for the last hour, 24 hours, 7 days or 30 days. Double-click a task for its stages and output, or export the list to CSV.
+
+### Other
+- **Discover**: the **Windows** (blue) and **Linux** (orange) buttons are coloured, and so is the search box, so it's obvious which repositories you're searching.
+- **Sidebar**: the server panel shows just **online / offline** counts (Windows agents and Linux computers), without listing computer names.
+- **Automated tests** (`tests/SoftwareCentre.Tests`) cover the compliance engine, deployment gate, provider version comparison, server-side locking, check-in restrictions, rollouts, failure protection, suspension persistence and simulation immutability. They run in CI before every build.
+
+### Known limitations
+- **Severity and publication dates.** winget, Chocolatey, apt, dnf and zypper don't report update **severity** or **publication dates**. The critical-security deadline isn't applied, and "publication date" deadlines fall back to first detection. Windows updates aren't classified as security updates.
+- **Windows reporting.** Windows agents don't report **pending restarts** yet. Downloads happen as part of installing, so there's no separate download window. Windows Update isn't managed.
+- **Linux rollout versions.** Linux rollouts install the newest available version of a package, which may be newer than the rollout's target.
+- **Maintenance windows.** Windows are evaluated on the server, in the policy's time zone (not each computer's local time). There is **no automatic emergency override** for overdue updates; use a manual deployment.
+- **Access.** There is a single administrator role, protected by the server's admin key, and no customer or tenant separation.
+- **Exports.** Reports export to **CSV** only.
+- **Testing.** The console (WPF) isn't covered by automated tests. It was compiled and packaged by CI, but not run interactively before release.
+- **Not in this release.** Managed Linux SSH accounts (planned for 1.0.11) and the interface redesign (1.0.10) aren't included.
+
 ## Software Centre 1.0.8.1
 
 Revision of 1.0.8: bug fixes and clearer deployment status.

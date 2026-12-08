@@ -57,6 +57,10 @@ public sealed class ClientRow
     /// <summary>Problems first when sorting by status.</summary>
     public int StatusRank => Tone switch { "danger" => 0, "warning" => 1, "accent" => 2, "neutral" => 3, _ => 4 };
     public string Ip => Lx?.Address ?? R.IpAddresses.FirstOrDefault() ?? "";
+    /// <summary>Compliance status from the Compliance Policy that assesses this computer ("—" when none does).</summary>
+    public string ComplianceText => ComplianceContext.Endpoint(Id) is { } e
+        ? ComplianceContext.StatusText(e.Status) + (e.Overdue > 0 ? $" ({e.Overdue})" : "")
+        : "—";
     public string Mac => Lx != null ? "—" : R.Macs.FirstOrDefault() ?? "";
     public string User => Lx != null ? "" : R.LoggedOnUser ?? "";
     public string LastSeen => Ui.Relative(Lx != null ? Lx.LastContact : R.LastSeen);
@@ -442,6 +446,13 @@ public partial class ClientsPage : UserControl, IPage
 
     async void UpdateAll_Click(object sender, RoutedEventArgs e) => await QueueAsync(AgentActionType.UpdateAll);
     async void Inventory_Click(object sender, RoutedEventArgs e) => await QueueAsync(AgentActionType.Inventory);
+
+    void ComplianceDetails_Click(object sender, RoutedEventArgs e)
+    {
+        var sel = RequireSelection();
+        if (sel.Count == 0) return;
+        foreach (var r in sel.Take(5)) EndpointComplianceView.Open(r.Id);
+    }
 
     async void UpdateAgent_Click(object sender, RoutedEventArgs e) => await QueueAsync(AgentActionType.UpdateAgent);
 

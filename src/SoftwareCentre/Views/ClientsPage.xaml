@@ -41,6 +41,7 @@
                             <MenuItem Header="Collect inventory now" Click="Inventory_Click" />
                             <MenuItem Header="Update agent now" Click="UpdateAgent_Click" />
                             <MenuItem Header="Verify policy" Click="Verify_Click" />
+                            <MenuItem Header="Compliance details…" Click="ComplianceDetails_Click" ToolTip="Each requirement of the Compliance Policy that assesses this computer, with its deadline and status" />
                             <MenuItem Header="Reinstall agent…" Click="Reinstall_Click" />
                             <Separator />
                             <MenuItem Header="This computer replaces an old one (by identifier)…" Click="Replace_Click" />
@@ -117,6 +118,7 @@
                 <DataGridTextColumn Header="Last seen" Binding="{Binding LastSeen}" Width="90" />
                 <DataGridTextColumn Header="Software" Binding="{Binding SoftwareText}" Width="75" />
                 <DataGridTextColumn Header="Verified" Binding="{Binding VerifiedText}" Width="80" />
+                <DataGridTextColumn Header="Compliance" Binding="{Binding ComplianceText}" Width="115" />
             </DataGrid.Columns>
         </DataGrid>
 
