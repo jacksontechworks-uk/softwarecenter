@@ -70,10 +70,17 @@
             </StackPanel>
         </DockPanel>
 
-        <!-- Tree -->
-        <Border Grid.Row="2" Style="{StaticResource Card}" Padding="0">
+        <!-- Navigation: Operating Policies (the tree) above Compliance Policies, with a splitter between them -->
+        <Grid x:Name="NavColumn" Grid.Row="2">
+            <Grid.RowDefinitions>
+                <RowDefinition x:Name="OperatingRow" Height="*" MinHeight="44" />
+                <RowDefinition Height="8" />
+                <RowDefinition x:Name="ComplianceRow" Height="240" MinHeight="44" />
+            </Grid.RowDefinitions>
+        <Border Style="{StaticResource Card}" Padding="0">
             <DockPanel>
-                <TextBlock DockPanel.Dock="Bottom" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="14,8,14,10"
+                <Border x:Name="OperatingHeaderHost" DockPanel.Dock="Top" />
+                <TextBlock x:Name="TreeHelp" DockPanel.Dock="Bottom" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="14,8,14,10"
                            Text="Drag computers, policies and folders anywhere (drop on empty space to move to the top level). Right-click a folder or policy for more options. Changes are staged until you click Apply changes." />
                 <TreeView x:Name="Tree" BorderThickness="0" Padding="6" AllowDrop="True" Background="Transparent"
                           PreviewMouseLeftButtonDown="Tree_PreviewMouseLeftButtonDown" PreviewMouseMove="Tree_PreviewMouseMove"
@@ -96,6 +103,8 @@
                                              Visibility="{Binding IsComputer, Converter={StaticResource BoolToVis}}" />
                                     <TextBlock Text="{Binding Name}" VerticalAlignment="Center" FontWeight="{Binding Weight}" />
                                     <TextBlock Text="{Binding Detail}" Style="{StaticResource Caption}" VerticalAlignment="Center" Margin="8,0,0,0" />
+                                    <TextBlock Text="{Binding ComplianceGlyph}" Style="{StaticResource Icon}" FontSize="11" VerticalAlignment="Center" Margin="8,0,0,0"
+                                               Foreground="{Binding ComplianceTone, Converter={StaticResource Tone}}" ToolTip="{Binding ComplianceTip}" />
                                 </StackPanel>
                             </Border>
                             <HierarchicalDataTemplate.Triggers>
@@ -108,6 +117,10 @@
                 </TreeView>
             </DockPanel>
         </Border>
+            <GridSplitter x:Name="NavSplitter" Grid.Row="1" Height="8" HorizontalAlignment="Stretch" VerticalAlignment="Center" ResizeDirection="Rows" ResizeBehavior="PreviousAndNext"
+                          Background="Transparent" Cursor="SizeNS" ToolTip="Drag to resize" />
+            <Border x:Name="ComplianceNavHost" Grid.Row="2" Style="{StaticResource Card}" Padding="0" />
+        </Grid>
 
         <!-- Editor -->
         <Border Grid.Row="2" Grid.Column="2" Style="{StaticResource Card}">
@@ -151,6 +164,7 @@
                             </Border>
                             <TextBlock x:Name="FolderPathText" Style="{StaticResource Caption}" VerticalAlignment="Center" />
                         </DockPanel>
+                        <StackPanel x:Name="FolderComplianceHost" />
                         <TextBlock Text="Name" FontWeight="SemiBold" Margin="0,10,0,5" />
                         <TextBox x:Name="FolderName" TextChanged="FolderName_TextChanged" />
                         <TextBlock x:Name="FolderNameError" Foreground="{DynamicResource DangerBrush}" FontSize="12" Margin="0,4,0,0" Visibility="Collapsed" />
@@ -205,6 +219,7 @@
                             </StackPanel>
                             <TextBlock x:Name="PolicyPathText" Style="{StaticResource Caption}" VerticalAlignment="Center" />
                         </DockPanel>
+                        <StackPanel x:Name="PolicyComplianceHost" />
                         <Border x:Name="DisabledBanner" Background="{DynamicResource WarningSoftBrush}" CornerRadius="6" Padding="10,7" Margin="0,10,0,0" Visibility="Collapsed">
                             <TextBlock Foreground="{DynamicResource WarningBrush}" FontWeight="SemiBold" TextWrapping="Wrap"
                                        Text="This policy is disabled: its computers don't get its software or updates. Nothing is uninstalled. Tick Enabled to switch it back on." />
@@ -408,6 +423,7 @@
                             </StackPanel>
                             <TextBlock x:Name="LxPathText" Style="{StaticResource Caption}" VerticalAlignment="Center" />
                         </DockPanel>
+                        <StackPanel x:Name="LxComplianceHost" />
                         <Border x:Name="LxDisabledBanner" Background="{DynamicResource WarningSoftBrush}" CornerRadius="6" Padding="10,7" Margin="0,10,0,0" Visibility="Collapsed">
                             <TextBlock Foreground="{DynamicResource WarningBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Text="This policy is disabled: nothing is installed or updated on its computers (they are still checked). Tick Enabled to switch it back on." />
                         </Border>
@@ -509,6 +525,7 @@
                         </DockPanel>
                         <TextBlock x:Name="LhInfo" Style="{StaticResource Muted}" LineHeight="20" TextWrapping="Wrap" />
                         <local:ComputerDetailsEditor x:Name="LhEditor" />
+                        <StackPanel x:Name="LhComplianceHost" />
                         <Border x:Name="LhStatusBorder" CornerRadius="6" Padding="10,7" Margin="0,10,0,0">
                             <DockPanel>
                                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
@@ -642,6 +659,7 @@
                     <Border x:Name="VerifyBorder" CornerRadius="6" Padding="10,7" Margin="0,10,0,0">
                         <TextBlock x:Name="VerifyText" TextWrapping="Wrap" />
                     </Border>
+                    <StackPanel x:Name="CompComplianceHost" />
                     <WrapPanel Margin="0,12,0,0">
                         <Button Content="Move to…" Click="MoveThisComputer_Click" Margin="0,0,8,0" />
                         <Button Content="Verify policy" Click="VerifyThis_Click" Margin="0,0,8,0" />
@@ -656,6 +674,9 @@
                         </DataGrid.Columns>
                     </DataGrid>
                 </StackPanel>
+
+                <!-- Compliance Policy (selected in the Compliance Policies list) -->
+                <ContentControl x:Name="CompliancePanel" Visibility="Collapsed" Focusable="False" />
             </Grid>
         </Border>
     </Grid>

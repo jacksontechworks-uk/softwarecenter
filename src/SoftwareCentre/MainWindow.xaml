@@ -109,7 +109,7 @@
                 </StackPanel>
             </DockPanel>
 
-            <StackPanel Grid.Row="1" Margin="32,0,32,0">
+            <StackPanel x:Name="BannerStack" Grid.Row="1" Margin="32,0,32,0">
                 <Border x:Name="UpdateBanner" Margin="0,14,0,0" CornerRadius="8" Padding="14,10" Visibility="Collapsed" Background="{DynamicResource AccentSoftBrush}">
                     <DockPanel>
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">

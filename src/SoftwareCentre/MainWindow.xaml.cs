@@ -25,6 +25,7 @@ public partial class MainWindow : Window
     public static MainWindow? Current { get; private set; }
     /// <summary>The pull-up task bar (server console only).</summary>
     public ActivityBar? Activity { get; private set; }
+    public Views.EmergencyControls? Emergency { get; private set; }
     public AppMode Mode { get; }
 
     readonly Dictionary<string, Func<FrameworkElement>> _factories = new();
@@ -259,7 +260,12 @@ public partial class MainWindow : Window
             Nav("notifications", "\uEA8F", "Notifications", () => new NotificationsPage());
         }
 
-        if (Mode == AppMode.Server && Activity == null) Activity = new ActivityBar(ActivityButtons, ActivityDrawerHost);
+        if (Mode == AppMode.Server && Activity == null)
+        {
+            Activity = new ActivityBar(ActivityButtons, ActivityDrawerHost);
+            // Emergency Stop button (always in the status bar) and the red banner while deployments are suspended.
+            Emergency = new Views.EmergencyControls(BannerStack, ActivityButtons);
+        }
 
         Section("SYSTEM");
         Nav("activity", "", "Activity log", () => new ActivityPage());

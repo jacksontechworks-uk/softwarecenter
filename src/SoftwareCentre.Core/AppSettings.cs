@@ -25,6 +25,10 @@ public sealed class AppSettings
     public string? SkippedVersion { get; set; }
     /// <summary>Optional NVD API key (raises the CVE lookup rate limit).</summary>
     public string? NvdApiKey { get; set; }
+    /// <summary>Policies page: height of the Compliance Policies section (the splitter position).</summary>
+    public double PolicyNavComplianceHeight { get; set; } = 240;
+    public bool PolicyNavOperatingCollapsed { get; set; }
+    public bool PolicyNavComplianceCollapsed { get; set; }
 
     static string FilePath => Path.Combine(AppPaths.UserData, "settings.json");
 

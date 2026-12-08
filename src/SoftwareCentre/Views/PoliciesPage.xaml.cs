@@ -25,6 +25,10 @@ public sealed class TreeNodeVm : ObservableObject
     /// <summary>Policy switched off (deploys nothing).</summary>
     public bool Disabled { get; init; }
     public TreeNodeVm? Parent { get; init; }
+    /// <summary>Compliance marker: lock (managed by a Compliance Policy), pause (suspended) or a computer's compliance status.</summary>
+    public string ComplianceGlyph { get; init; } = "";
+    public string ComplianceTone { get; init; } = "neutral";
+    public string? ComplianceTip { get; init; }
     public ObservableCollection<TreeNodeVm> Children { get; } = new();
 
     public bool IsComputer => Kind is TreeKind.Computer or TreeKind.LinuxComputer;
@@ -152,6 +156,7 @@ public partial class PoliciesPage : UserControl, IPage
     public PoliciesPage()
     {
         InitializeComponent();
+        InitCompliance();
         _appliedTimer.Tick += (_, _) => { _appliedTimer.Stop(); AppliedBadge.Visibility = Visibility.Collapsed; };
         // Background refreshes only rebuild the tree when something actually changed, and never while you have unsaved edits.
         ServerContext.Changed += () => Dispatcher.BeginInvoke(() =>
@@ -180,6 +185,7 @@ public partial class PoliciesPage : UserControl, IPage
     {
         if (_changes == 0) LoadFromServer();
         ApplyPendingSelect();
+        ApplyPendingCompliance();
         await ServerContext.RefreshAsync();
     }
 
@@ -357,7 +363,9 @@ public partial class PoliciesPage : UserControl, IPage
             var from = n.ParentId == null ? n.InheritFromPolicyId : PolicyTree.NearestPolicyAbove(_nodes, n);
             tip = inherits ? $"{(n.ParentId == null ? "Folder" : "Sub-folder")} · inherits software from \"{Path(from)}\"" : $"{(n.ParentId == null ? "Folder" : "Sub-folder")} · no inherited software";
         }
-        var vm = new TreeNodeVm { Kind = n.IsPolicy ? TreeKind.Policy : TreeKind.Folder, Id = n.Id, Name = n.Name, Detail = detail, Tip = n.Enabled ? tip : tip + " · disabled", Inherits = inherits, Disabled = n.IsPolicy && !n.Enabled, IsLinux = n.IsLinux, Parent = parent };
+        var (cg, ct, ctip) = PolicyMarker(n);
+        var vm = new TreeNodeVm { Kind = n.IsPolicy ? TreeKind.Policy : TreeKind.Folder, Id = n.Id, Name = n.Name, Detail = detail, Tip = n.Enabled ? tip : tip + " · disabled", Inherits = inherits, Disabled = n.IsPolicy && !n.Enabled, IsLinux = n.IsLinux, Parent = parent,
+            ComplianceGlyph = cg, ComplianceTone = ct, ComplianceTip = ctip };
         foreach (var child in ChildrenOf(n.Id)) vm.Children.Add(BuildNode(child, vm));
         AddComputers(vm, computers);
         AddLinuxComputers(vm, linuxHere);
@@ -374,7 +382,9 @@ public partial class PoliciesPage : UserControl, IPage
                 ClientStatus.PreStaged => "neutral",
                 _ => c.Online ? "success" : "danger",
             };
-            parent.Children.Add(new TreeNodeVm { Kind = TreeKind.Computer, Id = c.Id, Name = c.Name, Detail = c.Record.Code, StatusTone = tone, Tip = $"{c.Hostname} · {string.Join(", ", c.Record.IpAddresses)} · {c.StatusText}", Parent = parent });
+            var (cg, ct, ctip) = EndpointMarker(c.Id);
+            parent.Children.Add(new TreeNodeVm { Kind = TreeKind.Computer, Id = c.Id, Name = c.Name, Detail = c.Record.Code, StatusTone = tone, Tip = $"{c.Hostname} · {string.Join(", ", c.Record.IpAddresses)} · {c.StatusText}", Parent = parent,
+                ComplianceGlyph = cg, ComplianceTone = ct, ComplianceTip = ctip });
         }
     }
 
@@ -389,6 +399,7 @@ public partial class PoliciesPage : UserControl, IPage
             {
                 Kind = TreeKind.LinuxComputer, Id = h.Id, Name = h.Name, Detail = detail, StatusTone = tone, Parent = parent,
                 Tip = $"{h.Os.PrettyName} · {h.Address}" + (busy != null ? $" · {busy}" : h.LastError != null ? $" · {h.LastError}" : h.RebootRequired ? " · restart needed" : ""),
+                ComplianceGlyph = EndpointMarker(h.Id).Glyph, ComplianceTone = EndpointMarker(h.Id).Tone, ComplianceTip = EndpointMarker(h.Id).Tip,
             });
         }
     }
@@ -606,6 +617,7 @@ public partial class PoliciesPage : UserControl, IPage
         EmptyPanel.Visibility = FolderPanel.Visibility = PolicyPanel.Visibility = ComputerPanel.Visibility = UnassignedPanel.Visibility = UpdatesPanel.Visibility =
             LinuxPolicyPanel.Visibility = LinuxHostPanel.Visibility = Visibility.Collapsed;
         RenderUpdatesButton();
+        if (ShowComplianceInstead(vm)) return;
 
         if (vm == null && _selectedId == UpdatesId) { ShowUpdates(); return; }
         if (vm == null || vm.Kind == TreeKind.Unassigned)
@@ -614,8 +626,8 @@ public partial class PoliciesPage : UserControl, IPage
             else EmptyPanel.Visibility = Visibility.Visible;
             return;
         }
-        if (vm.Kind == TreeKind.Computer) { ShowComputer(vm); return; }
-        if (vm.Kind == TreeKind.LinuxComputer) { ShowLinuxHost(vm.Id); return; }
+        if (vm.Kind == TreeKind.Computer) { ShowComputer(vm); RenderEndpointCompliance(vm.Id, CompComplianceHost); return; }
+        if (vm.Kind == TreeKind.LinuxComputer) { ShowLinuxHost(vm.Id); RenderEndpointCompliance(vm.Id, LhComplianceHost); return; }
 
         var node = Node(vm.Id);
         if (node == null) { EmptyPanel.Visibility = Visibility.Visible; return; }
@@ -627,6 +639,7 @@ public partial class PoliciesPage : UserControl, IPage
             else ShowFolder(node);
         }
         finally { _loadingEditor = false; }
+        RenderNodeCompliance(node);
     }
 
     void ShowFolder(PolicyNode node)
