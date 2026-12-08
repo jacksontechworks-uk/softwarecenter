@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- Automated tests for the compliance framework: run with "dotnet run --project tests/SoftwareCentre.Tests". -->
+  <!-- Automated tests for the compliance framework. Run: dotnet run, with this project (see the README). -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
