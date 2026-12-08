@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using SoftwareCentre.Core.Util;
 
 namespace SoftwareCentre.Core.Linux;
@@ -39,6 +40,8 @@ public sealed class LinuxOperationView
 {
     public string Id { get; set; } = "";
     public string Platform { get; set; } = "Linux";
+    /// <summary>"Computers" (work on a computer) or "Software Centre" (the server's own work: catalogue and cache refreshes, scans, compliance).</summary>
+    public string Category { get; set; } = "Computers";
     public string HostId { get; set; } = "";
     public string HostName { get; set; } = "";
     /// <summary>e.g. "Ubuntu 24.04 LTS · apt".</summary>
@@ -97,6 +100,53 @@ public sealed class LinuxOperations
     {
         _folder = folder;
         LoadHistory();
+    }
+
+    /// <summary>The server's task registry (set by the server host), so background services can report their work.</summary>
+    public static LinuxOperations? Current { get; set; }
+
+    /// <summary>Starts a task for the server's own work. Dispose the handle to finish it (as succeeded unless Fail was called).</summary>
+    public TaskHandle Begin(string title, string trigger, string? detail = null, CancellationToken stopping = default, params (string Key, string Title)[] stages)
+    {
+        var (id, token) = Start("server", "Software Centre", title, trigger, stages, stopping);
+        if (_ops.TryGetValue(id, out var op)) { op.View.Category = "Software Centre"; op.View.Platform = "Server"; op.View.Connection = "Local"; op.View.HostInfo = detail; }
+        return new TaskHandle(this, id, token);
+    }
+
+    /// <summary>Lists finished tasks from the saved history (newest first) for the Activity log.</summary>
+    public List<LinuxOperationView> History(TimeSpan window, int max = 1000)
+    {
+        var since = DateTimeOffset.Now - window;
+        var list = _ops.Values.Select(o => o.View).Where(v => v.Started >= since).ToDictionary(v => v.Id);
+        if (_folder != null && Directory.Exists(_folder))
+        {
+            foreach (var file in new DirectoryInfo(_folder).GetFiles("*.json").Where(f => f.LastWriteTimeUtc >= since.UtcDateTime).OrderByDescending(f => f.LastWriteTimeUtc).Take(max))
+            {
+                var id = Path.GetFileNameWithoutExtension(file.Name);
+                if (list.ContainsKey(id)) continue;
+                try
+                {
+                    var saved = JsonSerializer.Deserialize<Saved>(File.ReadAllText(file.FullName), Json.Options);
+                    if (saved?.View is { Id.Length: > 0 } v) list[v.Id] = v;
+                }
+                catch { }
+            }
+        }
+        return list.Values.OrderByDescending(v => v.Started).Take(max).ToList();
+    }
+
+    /// <summary>Output of a task that may no longer be in memory (loaded from its saved file).</summary>
+    public LinuxOperationOutput OutputAny(string id, int from)
+    {
+        if (_ops.ContainsKey(id)) return Output(id, from);
+        if (_folder == null || !Regex.IsMatch(id, "^[A-Za-z0-9-]{4,40}$")) return new LinuxOperationOutput();
+        try
+        {
+            var saved = JsonSerializer.Deserialize<Saved>(File.ReadAllText(Path.Combine(_folder, id + ".json")), Json.Options);
+            if (saved == null) return new LinuxOperationOutput();
+            return new LinuxOperationOutput { Lines = saved.Lines.Skip(from).Take(2000).ToList(), Next = Math.Min(saved.Lines.Count, from + 2000), Operation = saved.View };
+        }
+        catch { return new LinuxOperationOutput(); }
     }
 
     sealed class Saved
@@ -304,5 +354,30 @@ public sealed class LinuxOperations
             lock (o.Lines) o.Lines.Clear();
             o.LinesLoaded = false;
         }
+    }
+}
+
+/// <summary>A server task in progress. Dispose to finish it.</summary>
+public sealed class TaskHandle : IDisposable
+{
+    readonly LinuxOperations _ops;
+    bool _done;
+    LinuxOperationState _state = LinuxOperationState.Succeeded;
+    string _result = "Done.";
+
+    public TaskHandle(LinuxOperations ops, string id, CancellationToken token) { _ops = ops; Id = id; Token = token; }
+    public string Id { get; }
+    public CancellationToken Token { get; }
+    public void Info(string text) => _ops.Info(Id, text);
+    public void Error(string text) => _ops.Write(Id, TaskStream.Stderr, text);
+    public void Stage(string key, string? detail = null) => _ops.Stage(Id, key, detail);
+    public void Result(string text) => _result = text;
+    public void Fail(string text) { _state = LinuxOperationState.Failed; _result = text; }
+
+    public void Dispose()
+    {
+        if (_done) return;
+        _done = true;
+        _ops.Finish(Id, _state, _result);
     }
 }

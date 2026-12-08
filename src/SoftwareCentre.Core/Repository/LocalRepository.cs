@@ -336,7 +336,19 @@ public sealed class LocalRepository
 
     // ------------------------------------------------------------------ sync
 
+    /// <summary>Runs as a Software Centre task (shown in the Tasks bar and the Activity log).</summary>
     async Task SyncAsync(CancellationToken ct)
+    {
+        using var task = Linux.LinuxOperations.Current?.Begin("Refreshing the local winget repository", "Repository");
+        try { await SyncAsyncCore(ct); }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            task?.Fail(ex.Message);
+            throw;
+        }
+    }
+
+    async Task SyncAsyncCore(CancellationToken ct)
     {
         var s = _settings();
         if (s.Scope == RepositoryScope.Catalogue && _status.Estimate is not { Fits: true, Scope: RepositoryScope.Catalogue })

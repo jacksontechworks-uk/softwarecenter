@@ -46,6 +46,9 @@ jobs:
           "prerelease=$(if ($v -like '*-*') { 'true' } else { 'false' })" >> $env:GITHUB_OUTPUT
           Write-Host "Version $v (release: $release)"
 
+      - name: Run automated tests
+        run: dotnet run --project tests/SoftwareCentre.Tests/SoftwareCentre.Tests.csproj -c Release
+
       - name: Publish self-contained exe
         run: >
           dotnet publish src/SoftwareCentre/SoftwareCentre.csproj -c Release -o out/app

@@ -18,7 +18,7 @@ namespace SoftwareCentre.Core.Server;
 ///  /api/agent/*                   — agent bearer token ("{agentId}:{token}")
 ///  /api/admin/*                   — admin key (ServerData\admin.key, readable by Administrators only)
 /// </summary>
-public sealed class ServerHost : IAsyncDisposable
+public sealed partial class ServerHost : IAsyncDisposable
 {
     WebApplication? _app;
     public ServerStore Store { get; } = new();
@@ -29,6 +29,7 @@ public sealed class ServerHost : IAsyncDisposable
     public Repository.UpdateCache? Cache { get; private set; }
     public NotificationHub? Hub { get; private set; }
     public Linux.LinuxManager? LinuxMgr { get; private set; }
+    public Compliance.ComplianceService? Compliance { get; private set; }
     Linux.AptCacheProxy? _aptProxy;
     int? _proxyPort;
     CancellationTokenSource? _scanCts;
@@ -99,17 +100,24 @@ public sealed class ServerHost : IAsyncDisposable
         });
 
         try { _selfSha = Updates.AppUpdater.Sha256(AppPaths.ExePath); } catch { }
+        Hub = new NotificationHub(() => Store.NotificationSettings, Store.AddNotification, Store.MarkNotificationSent);
+        Store.Notify = (ev, sev, title, body, computer) => Hub.Raise(ev, sev, title, body, computer);
+        // The task registry (Tasks bar / Activity log) is shared by the server's own work and work on computers.
+        LinuxMgr = new Linux.LinuxManager(Store, Hub, () => _proxyPort);
+        Linux.LinuxOperations.Current = LinuxMgr.Ops;
+        // Compliance: deployment eligibility for agents, Linux and rollouts, plus continuous assessment.
+        Compliance = new Compliance.ComplianceService(Store, () => LinuxMgr, Hub);
+        Store.Authority = Compliance;
+        LinuxMgr.Authority = Compliance;
+        _ = Task.Run(() => Compliance.RunAsync(_stop.Token));
         Scanner = new VulnerabilityScanner(AppPaths.ServerData, () => Store.NvdApiKey);
         _ = Task.Run(() => DailyScanLoopAsync(_stop.Token));
         Repo = new Repository.LocalRepository(() => Store.RepositorySettings, Store.RepositoryTargets);
         _ = Task.Run(() => Repo.RunPeriodicAsync(_stop.Token));
         Cache = new Repository.UpdateCache(() => Store.UpdateCacheSettings, Store.UpdateTargets);
         _ = Task.Run(() => Cache.RunPeriodicAsync(_stop.Token));
-        Hub = new NotificationHub(() => Store.NotificationSettings, Store.AddNotification, Store.MarkNotificationSent);
-        Store.Notify = (ev, sev, title, body, computer) => Hub.Raise(ev, sev, title, body, computer);
         Cache.OnNewVersions = found => Hub.Raise(NotifyEvent.NewVersions, NotifySeverity.Info, $"New versions available ({found.Count})", string.Join("\n", found));
         _ = Task.Run(() => Hub.RunAsync(_stop.Token));
-        LinuxMgr = new Linux.LinuxManager(Store, Hub, () => _proxyPort);
         _ = Task.Run(() => LinuxMgr.RunAsync(_stop.Token));
         _aptProxy = new Linux.AptCacheProxy(() => Store.LinuxHostsSnapshot().Select(h => h.Address).ToList(), () => Store.UpdateCacheSettings);
         _ = Task.Run(() => MonitorLoopAsync(_stop.Token));
@@ -140,7 +148,12 @@ public sealed class ServerHost : IAsyncDisposable
                 if (last == null || DateTimeOffset.Now - last.Value > TimeSpan.FromHours(24))
                 {
                     var inv = Store.AllInventory();
-                    if (inv.Count > 0) await Scanner.ScanAsync(inv, ct);
+                    if (inv.Count > 0)
+                    {
+                        using var task = LinuxMgr?.Ops.Begin("Vulnerability scan", "Daily", $"{inv.Count} installed app(s)");
+                        try { await Scanner.ScanAsync(inv, ct); }
+                        catch (Exception ex) when (ex is not OperationCanceledException) { task?.Fail(ex.Message); }
+                    }
                 }
                 await Task.Delay(TimeSpan.FromHours(1), ct);
             }
@@ -460,6 +473,7 @@ public sealed class ServerHost : IAsyncDisposable
         string By(HttpRequest http) => http.Headers["X-Admin-User"].ToString() is { Length: > 0 } u ? u : "console";
         IResult Admin(HttpRequest http, Func<IResult> f) => IsAdmin(http) ? f() : Results.Unauthorized();
         IResult OkOr404(bool ok) => ok ? Results.Ok() : Results.NotFound();
+        MapCompliance(app, s, IsAdmin, By);
 
         // ---------------- Linux computers (agentless, over SSH)
         app.MapGet("/api/admin/linux/activity", (HttpRequest h) => Admin(h, () => Results.Ok(LinuxMgr!.Activity.ToDictionary(k => k.Key, k => k.Value))));
@@ -510,6 +524,18 @@ public sealed class ServerHost : IAsyncDisposable
         app.MapPost("/api/admin/linux/action", (HttpRequest h, Linux.LinuxActionRequest r) => Admin(h, () =>
         {
             var by = By(h);
+            // Software changes respect emergency suspensions (administrators' own actions included).
+            if (r.Action is "update" or "restart" or "install" or "test-auto" && Compliance != null)
+            {
+                var nodes = s.PoliciesSnapshot();
+                var hosts = s.LinuxHostsSnapshot();
+                var blocked = r.HostIds.Distinct().Select(id => hosts.FirstOrDefault(x => x.Id == id)).Where(x => x != null)
+                    .Select(x => (x!.Name, g: Compliance.Check(new Compliance.GateRequest { Linux = true, EndpointId = x.Id, PlacementId = x.PolicyNodeId, Kind = SoftwareCentre.Core.Compliance.DeploymentKind.Manual,
+                        AppKey = r.Packages.Count == 1 ? Packages.PackageInfo.MakeKey(Packages.PackageSource.Linux, r.Packages[0]) : null }, nodes)))
+                    .Where(x => !x.g.Allowed).ToList();
+                if (blocked.Count > 0)
+                    return Results.Conflict("Deployment blocked: " + string.Join(" | ", blocked.Select(b => $"{b.Name}: {string.Join("; ", b.g.Reasons)}")));
+            }
             foreach (var id in r.HostIds.Distinct())
                 _ = Task.Run(async () =>
                 {

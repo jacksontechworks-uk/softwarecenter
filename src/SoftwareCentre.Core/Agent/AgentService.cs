@@ -22,6 +22,30 @@ public sealed class AgentService
     HttpClient? _http;
     string? _httpFor;
     CheckInResponse? _last;
+    /// <summary>The deployment restrictions version applied (confirmed to the server at the next check-in).</summary>
+    string? _appliedRestrictions;
+    bool _authorisationWarned;
+
+    /// <summary>
+    /// Compliance-controlled agents need recent authorisation from the server for automatic changes: if they haven't
+    /// checked in for AuthorisationMinutes, they don't start new automatic installs, updates or restarts.
+    /// </summary>
+    bool AuthorisationExpired()
+    {
+        var minutes = _last?.Restrictions?.AuthorisationMinutes;
+        var expired = minutes is int m && _status.LastCheckIn is { } last && DateTimeOffset.Now - last > TimeSpan.FromMinutes(m);
+        if (expired && !_authorisationWarned) AuditLog.Warn("Agent", $"No check-in with the server for over {minutes} minutes: automatic installs, updates and restarts are paused until it's back.");
+        _authorisationWarned = expired;
+        return expired;
+    }
+
+    bool HeldByRestrictions(AgentAction action)
+    {
+        var r = _last?.Restrictions;
+        if (r == null || action.Item == null || action.Type is not (AgentActionType.Install or AgentActionType.Upgrade or AgentActionType.Uninstall)) return false;
+        return r.ManualChangesBlocked || r.SuspendedApps.Contains(action.Item.Key, StringComparer.OrdinalIgnoreCase)
+               || (action.Trigger.StartsWith("Compliance", StringComparison.Ordinal) && AuthorisationExpired());
+    }
     readonly AgentStatus _status = new();
     readonly ConcurrentQueue<AgentAction> _queue = new();
     readonly List<DeploymentResult> _unsent = new();
@@ -239,6 +263,9 @@ public sealed class AgentService
             WingetAvailable = PackageManager.Winget.IsAvailable,
             ChocolateyAvailable = PackageManager.Chocolatey.IsAvailable,
             Busy = _status.Busy,
+            Activity = _status.Busy ? _status.CurrentActivity : null,
+            Capabilities = new List<string> { "restrictions-1" },
+            RestrictionAck = _appliedRestrictions,
         }, Json.Options, ct);
 
         if (resp.StatusCode == System.Net.HttpStatusCode.Unauthorized)
@@ -274,6 +301,9 @@ public sealed class AgentService
         _status.PolicyCode = ci.PolicyCode;
         _status.AwaitingPolicyCode = ci.AwaitingPolicyCode;
         _status.LastCheckIn = DateTimeOffset.Now;
+        if (ci.Restrictions?.Version != _appliedRestrictions && ci.Restrictions != null && ci.Restrictions.Reasons.Count > 0)
+            AuditLog.Warn("Agent", $"Deployment restrictions from the server: {string.Join("; ", ci.Restrictions.Reasons)}.");
+        _appliedRestrictions = ci.Restrictions?.Version;
         _status.ServerReachable = true;
         _status.LastError = null;
         _status.Desired = ci.Desired;
@@ -491,6 +521,13 @@ public sealed class AgentService
                     break;
                 default:
                     if (action.Item == null) break;
+                    if (HeldByRestrictions(action))
+                    {
+                        // Revalidated just before starting: a suspension (or lost authorisation) holds it; try again later.
+                        AuditLog.Warn("Agent", $"{action.Type} of {action.Item.DisplayName} held: {string.Join("; ", _last?.Restrictions?.Reasons ?? new())}.");
+                        lock (_retry) _retry.Add((action, DateTimeOffset.Now.AddMinutes(5)));
+                        break;
+                    }
                     var job = new PackageJob
                     {
                         Action = action.Type switch { AgentActionType.Uninstall => PackageAction.Uninstall, AgentActionType.Upgrade => PackageAction.Upgrade, _ => PackageAction.Install },
@@ -512,7 +549,9 @@ public sealed class AgentService
 
         // 2. Reconcile desired state: install anything assigned that is not yet managed here.
         var managed = ManagedPackageStore.Machine.Load().Select(m => m.Key).ToHashSet();
-        foreach (var item in desired.Where(d => !managed.Contains(d.Key)))
+        var restrictions = _last.Restrictions;
+        var noAutomatic = AuthorisationExpired() || restrictions?.AutomaticChangesBlocked == true;
+        foreach (var item in desired.Where(d => !managed.Contains(d.Key) && !noAutomatic && restrictions?.SuspendedApps.Contains(d.Key, StringComparer.OrdinalIgnoreCase) != true))
         {
             ct.ThrowIfCancellationRequested();
             if (_failures.TryGetValue(item.Key, out var f) && DateTimeOffset.Now - f.Last < TimeSpan.FromHours(Math.Min(24, f.Count)))
@@ -533,7 +572,7 @@ public sealed class AgentService
         var openWindows = windowed.Where(d => d.Schedule!.IsOpen(now)).Select(d => d.Schedule!.WindowKey(now) + "|" + d.Key).ToList();
         var windowPassDue = openWindows.Any(k => !_windowPasses.Contains(k));
         var intervalDue = DateTimeOffset.Now - _lastUpdateCheck > TimeSpan.FromHours(Math.Max(1, policy.UpdateCheckHours));
-        if (policy.AutoUpdateManaged && (intervalDue || windowPassDue))
+        if (policy.AutoUpdateManaged && restrictions?.AutomaticUpdatesBlocked != true && !AuthorisationExpired() && (intervalDue || windowPassDue))
         {
             _status.CurrentActivity = "Updating managed software";
             _lastUpdateCheck = DateTimeOffset.Now;
@@ -544,7 +583,7 @@ public sealed class AgentService
             var closed = windowed.Where(d => !d.Schedule!.IsOpen(now)).Select(d => d.Key).ToHashSet();
             if (manual.Count > 0) AuditLog.Info("Auto-update", $"{manual.Count} app(s) are updated only when the server deploys an update: {string.Join(", ", desired.Where(d => d.ManualUpdates).Select(d => d.DisplayName))}.");
             if (closed.Count > 0) AuditLog.Info("Auto-update", $"{closed.Count} app(s) wait for their maintenance window: {string.Join(", ", windowed.Where(d => closed.Contains(d.Key)).Select(d => $"{d.DisplayName} ({d.Schedule!.Describe()})"))}.");
-            var skip = manual.Concat(closed).ToHashSet();
+            var skip = manual.Concat(closed).Concat(restrictions?.SuspendedApps ?? new()).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var schedules = desired.Where(d => d.Schedule != null).GroupBy(d => d.Key).ToDictionary(g => g.Key, g => g.First().Schedule);
             var excluded = desired.Where(d => d.ExcludedVersions.Count > 0).GroupBy(d => d.Key).ToDictionary(g => g.Key, g => g.First().ExcludedVersions.ToHashSet(StringComparer.OrdinalIgnoreCase));
             bool IsExcluded(string key, string? version) => version != null && excluded.TryGetValue(key, out var ex) && ex.Contains(version);
@@ -592,6 +631,11 @@ public sealed class AgentService
     async Task MaybeRestartAsync(List<(JobResult Result, UpdateSchedule? Schedule)> updated, CancellationToken ct)
     {
         if (_restartScheduled || updated.Count == 0) return;
+        if (_last?.Restrictions?.RestartsBlocked == true || AuthorisationExpired())
+        {
+            AuditLog.Warn("Agent", "A restart is needed after updates, but restarts are blocked by the server's deployment restrictions; it will be reported as pending.");
+            return;
+        }
         var why = updated.Where(u => u.Schedule != null && (u.Schedule.Reboot == RebootBehaviour.Always || (u.Schedule.Reboot == RebootBehaviour.IfRequired && u.Result.RebootRequired))).ToList();
         if (why.Count == 0) return;
         var sc = why[0].Schedule!;

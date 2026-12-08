@@ -28,6 +28,15 @@ public sealed partial class ServerStore
             changed = true;
         }
         if (_state.Policies.Any(n => string.IsNullOrEmpty(n.Code))) { PolicyTree.EnsureCodes(_state.Policies); changed = true; }
+        if (_state.SchemaVersion < 3)
+        {
+            // 1.0.9: Operating Policies can have a Compliance Policy assigned. Existing policies start with none (nothing
+            // is enforced by the migration). A copy of the previous state is kept for recovery.
+            try { if (File.Exists(_path)) File.Copy(_path, _path + ".pre-1.0.9.bak", overwrite: false); } catch { }
+            foreach (var n in _state.Policies) n.CompliancePolicyId = null;
+            _state.SchemaVersion = 3;
+            changed = true;
+        }
         if (changed) Save();
         if (_state.Policies.Count == 0 && path == null) AutoImportPolicyFiles();
     }
@@ -154,6 +163,56 @@ public sealed partial class ServerStore
     void Save() => Json.WriteFile(_path, _state);
 
     T Locked<T>(Func<T> f) { lock (_gate) return f(); }
+
+    /// <summary>The compliance framework (deployment eligibility, setting locks). Null in tests without it.</summary>
+    public Compliance.IDeploymentAuthority? Authority { get; set; }
+
+    public List<ClientRecord> ClientsSnapshot() => Locked(() => Clone(_state.Clients));
+
+    /// <summary>
+    /// Assigns or unassigns Compliance Policies on Operating Policies (the only way the assignment changes). Values are
+    /// Compliance Policy ids, or null to unassign. Returns an error, or null.
+    /// </summary>
+    public string? SetCompliancePolicies(IReadOnlyDictionary<string, string?> changes, Func<string?, string?> nameOf, string by)
+    {
+        lock (_gate)
+        {
+            foreach (var (nodeId, _) in changes)
+                if (_state.Policies.FirstOrDefault(n => n.Id == nodeId) is not { IsPolicy: true }) return "Only Operating Policies can have a Compliance Policy.";
+            foreach (var (nodeId, cp) in changes)
+            {
+                var n = _state.Policies.First(x => x.Id == nodeId);
+                if (n.CompliancePolicyId == cp) continue;
+                var before = n.CompliancePolicyId;
+                n.CompliancePolicyId = cp;
+                AuditLog.Warn("Compliance", cp == null
+                    ? $"Compliance Policy \"{nameOf(before)}\" unassigned from Operating Policy \"{n.Name}\" ({n.Code}) by {by}; its own update settings apply again."
+                    : before == null
+                        ? $"Compliance Policy \"{nameOf(cp)}\" assigned to Operating Policy \"{n.Name}\" ({n.Code}) by {by}; its update settings are now controlled by the Compliance Policy."
+                        : $"Operating Policy \"{n.Name}\" ({n.Code}): Compliance Policy \"{nameOf(before)}\" replaced by \"{nameOf(cp)}\" by {by}.");
+            }
+            Save();
+            return null;
+        }
+    }
+
+    /// <summary>Settings an enabled Compliance Policy controls: an edit that changes them is refused.</summary>
+    static string? LockedChange(PolicyNode old, PolicyNode now)
+    {
+        if (old.UpdateMode != now.UpdateMode) return "the update mode";
+        if (Json.Serialize(old.Schedule ?? new UpdateSchedule()) != Json.Serialize(now.Schedule ?? new UpdateSchedule())) return "the update schedule, maintenance window or restart settings";
+        if (old.IsLinux && (old.Linux.CheckEveryHours != now.Linux.CheckEveryHours || old.Linux.Scope != now.Linux.Scope)) return "the Linux check frequency or update scope";
+        foreach (var item in now.Items)
+        {
+            var before = old.Items.FirstOrDefault(i => i.Key == item.Key);
+            var hold = before?.HoldUpdates ?? false;
+            var approve = before?.AutoApproveUpdates ?? false;
+            var excluded = before?.ExcludedVersions ?? new List<string>();
+            if (item.HoldUpdates != hold || item.AutoApproveUpdates != approve || !item.ExcludedVersions.SequenceEqual(excluded))
+                return $"update holds, approvals or excluded versions ({item.DisplayName})";
+        }
+        return null;
+    }
     void Mutate(Action a) { lock (_gate) { a(); Save(); } }
 
     public AgentPolicy Policy => Locked(() => _state.Policy);
@@ -315,6 +374,7 @@ public sealed partial class ServerStore
             client.WingetAvailable = req.WingetAvailable;
             client.ChocolateyAvailable = req.ChocolateyAvailable;
             client.Busy = req.Busy;
+            client.Activity = req.Busy ? req.Activity : null;
 
             if (client.AwaitingPolicyCode != null)
             {
@@ -337,7 +397,8 @@ public sealed partial class ServerStore
             {
                 resp.Desired = DesiredFor(client);
                 resp.Actions = client.PendingActions.ToList();
-                client.PendingActions.Clear();
+                if (Authority != null) ApplyRestrictions(client, req, resp);
+                client.PendingActions.RemoveAll(a => resp.Actions.Any(x => x.Id == a.Id));
             }
             Save();
             return resp;
@@ -361,6 +422,7 @@ public sealed partial class ServerStore
             if (client.History.Count > 300) client.History.RemoveRange(300, client.History.Count - 300);
             client.LastSeen = DateTimeOffset.Now;
         });
+        Authority?.OnResults(client.Id, report.Results);
     }
 
     public void ReportInventory(ClientRecord client, InventoryReport report)
@@ -371,6 +433,7 @@ public sealed partial class ServerStore
             client.InventoryAt = DateTimeOffset.Now;
             client.LastSeen = DateTimeOffset.Now;
         });
+        Authority?.OnInventory(client.Id);
     }
 
     public SelfServiceResponse SelfService(ClientRecord client, SelfServiceRequest req)
@@ -407,6 +470,85 @@ public sealed partial class ServerStore
                 ? new SelfServiceResponse { Decision = SelfServiceDecision.InstallNow, ReviewId = pending.Id, Message = "Installing now. Your administrator will review this request." }
                 : new SelfServiceResponse { Decision = SelfServiceDecision.PendingReview, ReviewId = pending.Id, Message = "Request sent to your administrator for approval. It will install automatically once approved." };
         }
+    }
+
+    // ------------------------------------------------------------------ deployment restrictions (compliance, emergency suspension)
+
+    static bool ChangesSoftware(AgentAction a) => a.Type is AgentActionType.Install or AgentActionType.Upgrade or AgentActionType.Uninstall;
+
+    static Compliance.DeploymentKind KindOf(AgentAction a) =>
+        a.Trigger.StartsWith("Compliance", StringComparison.Ordinal) ? Compliance.DeploymentKind.Rollout
+        : a.Trigger.StartsWith("Removed from policy", StringComparison.Ordinal) ? Compliance.DeploymentKind.AssignmentChange
+        : Compliance.DeploymentKind.Manual;
+
+    /// <summary>
+    /// Applies the central deployment eligibility rules to what this agent receives: automatic updates are switched off
+    /// while a Compliance Policy controls them or a suspension applies; software not yet installed isn't sent while
+    /// automatic changes are blocked; suspended apps are held per app; restarts follow the Compliance Policy (or are
+    /// stopped); queued jobs that are blocked stay queued (held) here. Older agents honour all of this through existing
+    /// fields; newer agents also confirm it and stop on their own if they lose touch with the server.
+    /// </summary>
+    void ApplyRestrictions(ClientRecord client, CheckInRequest req, CheckInResponse resp)
+    {
+        var auth = Authority!;
+        var nodes = _state.Policies;
+        Compliance.GateResult Gate(Compliance.DeploymentKind kind, string? app = null, string? version = null) =>
+            auth.Check(new Compliance.GateRequest { Linux = false, EndpointId = client.Id, PlacementId = client.PolicyNodeId, Kind = kind, AppKey = app, Version = version }, nodes);
+        var auto = Gate(Compliance.DeploymentKind.AutomaticUpdate);
+        var assign = Gate(Compliance.DeploymentKind.AssignmentChange);
+        var restart = Gate(Compliance.DeploymentKind.AutomaticRestart);
+        var manual = Gate(Compliance.DeploymentKind.Manual);
+        var suspendedApps = auth.SuspendedApps();
+        var cp = auth.ActiveFor(nodes, client.PolicyNodeId, linux: false);
+
+        var policy = Json.Deserialize<AgentPolicy>(Json.Serialize(_state.Policy))!;
+        if (!auto.Allowed) policy.AutoUpdateManaged = false;
+        resp.Policy = policy;
+
+        var managed = req.Managed.Select(m => m.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var withheld = new List<string>();
+        foreach (var item in resp.Desired.ToList())
+        {
+            if (suspendedApps.Contains(item.Key)) item.ManualUpdates = true;
+            if (cp != null) item.Schedule = Compliance.ComplianceService.EffectiveSchedule(cp, client, item.Schedule);
+            if (!restart.Allowed || (cp != null && cp.Mode != Compliance.EnforcementMode.Automatic))
+            {
+                var sch = (item.Schedule ?? new UpdateSchedule()).Clone();
+                sch.Reboot = RebootBehaviour.Never;
+                item.Schedule = sch;
+            }
+            if (!managed.Contains(item.Key) && (!assign.Allowed || suspendedApps.Contains(item.Key)))
+            {
+                resp.Desired.Remove(item);
+                withheld.Add(item.DisplayName);
+            }
+        }
+
+        var held = new List<string>();
+        foreach (var a in resp.Actions.Where(ChangesSoftware).ToList())
+        {
+            var g = Gate(KindOf(a), a.Item?.Key, a.Item?.Version);
+            if (g.Allowed) continue;
+            resp.Actions.Remove(a);
+            held.Add($"{a.Type} {a.Item?.DisplayName}: {string.Join("; ", g.Reasons)}");
+        }
+        client.HeldActions = held;
+        client.WithheldInstalls = withheld;
+
+        var r = new DeploymentRestrictions
+        {
+            AutomaticUpdatesBlocked = !auto.Allowed,
+            AutomaticChangesBlocked = !assign.Allowed,
+            RestartsBlocked = !restart.Allowed || (cp != null && cp.Mode != Compliance.EnforcementMode.Automatic),
+            ManualChangesBlocked = !manual.Allowed,
+            SuspendedApps = suspendedApps.OrderBy(x => x).ToList(),
+            Reasons = auto.Reasons.Concat(assign.Reasons).Concat(manual.Reasons).Distinct().ToList(),
+            // Agents controlled by compliance (or under a suspension) stop automatic changes if they lose touch for this long.
+            AuthorisationMinutes = cp != null || manual.Suspensions.Count > 0 || auto.Suspensions.Count > 0 ? 120 : null,
+        };
+        r.Version = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Json.Serialize(r))))[..16];
+        resp.Restrictions = r;
+        auth.RecordRestriction(client.Id, r.Version, req.Capabilities.Contains("restrictions-1"), req.RestrictionAck);
     }
 
     // ------------------------------------------------------------------ desired state
@@ -619,6 +761,15 @@ public sealed partial class ServerStore
 
             // Platform is fixed when a policy is created; policies hold only their platform's software; a policy can't
             // sit inside a policy of the other platform.
+            // Compliance: the assignment only changes through the assignment workflow, and while an enabled Compliance
+            // Policy is assigned its settings can't be changed here (the console, imports and the API all come through this).
+            foreach (var n in nodes)
+            {
+                var existing = _state.Policies.FirstOrDefault(o => o.Id == n.Id);
+                n.CompliancePolicyId = existing?.CompliancePolicyId;
+                if (existing is { IsPolicy: true } && Authority?.LockingPolicyName(existing.CompliancePolicyId) is { } cpName && LockedChange(existing, n) is { } what)
+                    return $"\"{n.Name}\" is managed by the Compliance Policy \"{cpName}\": {what} can't be changed until it's unassigned.";
+            }
             foreach (var n in nodes)
             {
                 var old = _state.Policies.FirstOrDefault(o => o.Id == n.Id && o.IsPolicy);
@@ -989,11 +1140,33 @@ public sealed partial class ServerStore
                     PolicyTree.MigrateV1(all);
                 }
                 var ids = f.Folders.Select(x => x.Id).Append(f.Policy.Id).ToHashSet();
+                var replaced = _state.Policies.Where(p => ids.Contains(p.Id)).ToDictionary(p => p.Id);
                 _state.Policies.RemoveAll(p => ids.Contains(p.Id));
                 var top = f.Policy.Clone();
                 top.ParentId = null;
-                _state.Policies.Add(top);
-                _state.Policies.AddRange(f.Folders.Select(x => x.Clone()));
+                var imported = f.Folders.Select(x => x.Clone()).Prepend(top).ToList();
+                foreach (var n in imported)
+                {
+                    // Imports never assign Compliance Policies, and can't change settings a Compliance Policy controls.
+                    var old = replaced.GetValueOrDefault(n.Id);
+                    n.CompliancePolicyId = old?.CompliancePolicyId;
+                    if (old != null && Authority?.LockingPolicyName(old.CompliancePolicyId) is { } cpName && LockedChange(old, n) != null)
+                    {
+                        n.UpdateMode = old.UpdateMode;
+                        n.Schedule = old.Schedule.Clone();
+                        n.Linux.CheckEveryHours = old.Linux.CheckEveryHours;
+                        n.Linux.Scope = old.Linux.Scope;
+                        foreach (var item in n.Items)
+                        {
+                            var o = old.Items.FirstOrDefault(i => i.Key == item.Key);
+                            item.HoldUpdates = o?.HoldUpdates ?? false;
+                            item.AutoApproveUpdates = o?.AutoApproveUpdates ?? false;
+                            item.ExcludedVersions = o?.ExcludedVersions.ToList() ?? new();
+                        }
+                        AuditLog.Warn("Compliance", $"Import of \"{n.Name}\": settings controlled by the Compliance Policy \"{cpName}\" were kept, not imported.");
+                    }
+                }
+                _state.Policies.AddRange(imported);
                 result.Policies++;
                 result.Folders += f.Folders.Count;
 

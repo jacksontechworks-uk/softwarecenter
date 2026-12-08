@@ -1,0 +1,356 @@
+using SoftwareCentre.Core.Compliance;
+using SoftwareCentre.Core.Linux;
+using SoftwareCentre.Core.Packages;
+using SoftwareCentre.Core.Protocol;
+using SoftwareCentre.Core.Server;
+using SoftwareCentre.Core.Util;
+
+// Automated tests for the 1.0.9 compliance framework. Exit code 0 = all passed.
+// Run: dotnet run --project tests/SoftwareCentre.Tests
+
+var failures = 0;
+var passed = 0;
+void Check(bool ok, string name)
+{
+    if (ok) { passed++; Console.WriteLine($"  ✓ {name}"); }
+    else { failures++; Console.WriteLine($"  ✗ FAILED: {name}"); }
+}
+void Section(string name) => Console.WriteLine($"\n{name}");
+
+var now = DateTimeOffset.Now;
+
+// ------------------------------------------------------------------ helpers
+
+PolicyNode Policy(string id, string name, bool linux = false, string? parent = null, string? cp = null) =>
+    new() { Id = id, Code = "POL-" + id.ToUpperInvariant(), Name = name, Kind = PolicyNodeKind.Policy, Platform = linux ? PolicyPlatform.Linux : PolicyPlatform.Windows, ParentId = parent, CompliancePolicyId = cp };
+PolicyNode Folder(string id, string name, string? parent = null) =>
+    new() { Id = id, Code = "FLD-" + id.ToUpperInvariant(), Name = name, Kind = PolicyNodeKind.Folder, ParentId = parent, InheritParent = true };
+ClientRecord Client(string id, string placement, params InstalledPackage[] inventory) => new()
+{
+    Id = id, Code = "SC-" + id, Hostname = id.ToUpperInvariant(), Status = ClientStatus.Approved, PolicyNodeId = placement, LastSeen = now, InventoryAt = now.AddHours(-1),
+    WingetAvailable = true, Inventory = inventory.ToList(), TokenHash = ServerStore.Hash("token-" + id), AgentVersion = "1.0.9",
+};
+InstalledPackage Pkg(string id, string version, string? available = null) => new() { Source = PackageSource.Winget, Id = id, Name = id, Version = version, Available = available };
+CompliancePolicy Cp(string id, string name, EnforcementMode mode = EnforcementMode.AuditOnly, bool linux = false) => new()
+{
+    Id = id, Name = name, Mode = mode, IncludeWindows = true, IncludeLinux = linux, Rings = CompliancePolicy.RingTemplate(1),
+    Maintenance = new MaintenanceSettings { Install = new TimeWindow { AnyTime = true }, Restart = new TimeWindow { AnyTime = true }, RandomDelayMinutes = 0 },
+    Scope = new ComplianceScope { AssignedApps = true, AllInstalled = true, SecurityCritical = false },
+};
+Dictionary<string, Detection> Detected(params (string key, DateTimeOffset first)[] d) => d.ToDictionary(x => x.key, x => new Detection { Key = x.key, FirstDetected = x.first, LastSeen = now });
+
+string TempDir()
+{
+    var dir = Path.Combine(Path.GetTempPath(), "sc-tests-" + Guid.NewGuid().ToString("N")[..8]);
+    Directory.CreateDirectory(dir);
+    return dir;
+}
+
+(ServerStore store, ComplianceService svc, string dir) Server(ServerState state, ComplianceState? cstate = null)
+{
+    var dir = TempDir();
+    state.SchemaVersion = 3;
+    Json.WriteFile(Path.Combine(dir, "state.json"), state);
+    if (cstate != null) Json.WriteFile(Path.Combine(dir, "compliance.json"), cstate);
+    var store = new ServerStore(Path.Combine(dir, "state.json"));
+    var svc = new ComplianceService(store, () => null, null, Path.Combine(dir, "compliance.json"));
+    store.Authority = svc;
+    return (store, svc, dir);
+}
+
+// ------------------------------------------------------------------ version comparison
+
+Section("Provider-specific version comparison");
+Check(VersionComparer.Deb("1:1.0", "2.0") > 0, "apt: an epoch beats a higher version");
+Check(VersionComparer.Deb("1.0~rc1", "1.0") < 0, "apt: ~ sorts before the release");
+Check(VersionComparer.Deb("1.2.10", "1.2.9") > 0, "apt: numbers compare numerically (1.2.10 > 1.2.9)");
+Check(VersionComparer.Deb("3.0.13-0ubuntu3.4", "3.0.13-0ubuntu3.10") < 0, "apt: Debian revisions compare numerically");
+Check(VersionComparer.Rpm("1.0-1.el9", "1.0-2.el9") < 0, "rpm: release compared after version");
+Check(VersionComparer.Rpm("1.10", "1.9") > 0, "rpm: 1.10 > 1.9");
+Check(VersionComparer.Rpm("2:1.0-1", "3.0-1") > 0, "rpm: epoch first");
+Check(VersionComparer.Compare("10.0.1", "9.9.9", null) > 0, "winget: numeric, not string, comparison (10.0.1 > 9.9.9)");
+Check(VersionComparer.Major("1:2.3.4") == 2 && VersionComparer.Major("120.0.6099") == 120, "major version is read past an epoch");
+
+// ------------------------------------------------------------------ policy architecture
+
+Section("Assignment and effective policy resolution");
+{
+    var nodes = new List<PolicyNode>
+    {
+        Policy("p1", "Workstations", cp: "cpA"), Folder("f1", "Accounts", "p1"), Policy("p2", "Accounts apps", parent: "f1", cp: "cpB"), Policy("p3", "Linux servers", linux: true, cp: "cpA"),
+    };
+    nodes.First(n => n.Id == "p2").InheritParent = true;
+    Check(ComplianceEngine.Resolve(nodes, "f1", false).CompliancePolicyId == "cpA", "a folder under an Operating Policy inherits its Compliance Policy");
+    Check(ComplianceEngine.Resolve(nodes, "p2", false).CompliancePolicyId == "cpB", "the nearest assignment wins (deterministic precedence)");
+    Check(ComplianceEngine.Resolve(nodes, "p2", false).OperatingPolicyId == "p2", "the governing Operating Policy is the nearest policy");
+    Check(ComplianceEngine.Resolve(nodes, "p3", true).CompliancePolicyId == "cpA", "one Compliance Policy can be assigned to several Operating Policies (Windows and Linux)");
+    Check(ComplianceEngine.Resolve(nodes, null, false).CompliancePolicyId == null, "unassigned computers have no Compliance Policy");
+}
+
+Section("Compliance assessment");
+{
+    var nodes = new List<PolicyNode> { Policy("p1", "Workstations", cp: "cp1") };
+    var cp = Cp("cp1", "Baseline");
+    cp.Deadlines.Standard.Hours = 24 * 14;
+    // Minor updates (same major version) use the standard deadline.
+    var overdue = Client("c1", "p1", Pkg("Google.Chrome", "120.0", "120.1"));
+    var pending = Client("c2", "p1", Pkg("Google.Chrome", "120.0", "120.1"));
+    var current = Client("c3", "p1", Pkg("Google.Chrome", "120.1"));
+    var offline = Client("c4", "p1", Pkg("Google.Chrome", "120.1"));
+    offline.LastSeen = now.AddDays(-10);
+    var fresh = Client("c5", "p1");
+    fresh.InventoryAt = null;
+    var input = new ComplianceInput
+    {
+        Nodes = nodes, Clients = new[] { overdue, pending, current, offline, fresh }, Policies = new[] { cp }, Now = now,
+        Detections = Detected(("c1|winget:google.chrome", now.AddDays(-20)), ("c2|winget:google.chrome", now.AddDays(-2))),
+    };
+    var a = ComplianceEngine.Assess(cp, input);
+    ComplianceStatus S(string id) => a.Endpoints.First(e => e.EndpointId == id).Status;
+    Check(S("c1") == ComplianceStatus.NonCompliant, "an update past its deadline is Non-compliant");
+    Check(S("c2") == ComplianceStatus.Pending, "an update within its deadline is Pending, not Non-compliant");
+    Check(S("c3") == ComplianceStatus.Compliant, "an up-to-date computer is Compliant");
+    Check(S("c4") == ComplianceStatus.Unknown, "an offline computer is Unknown, never Compliant");
+    Check(S("c5") == ComplianceStatus.NotEvaluated, "a computer without inventory is Not evaluated");
+    Check(a.Status == ComplianceStatus.NonCompliant, "one confirmed overdue computer makes the policy fail");
+    Check(a.Percent is 20, "percentage = compliant ÷ in-scope (unknown and not-evaluated stay in the denominator)");
+    Check(a.Coverage is 60, "coverage excludes unknown and not-evaluated computers");
+    Check(a.Endpoints.First(e => e.EndpointId == "c1").Apps[0].Explanation.Contains("non-compliant because"), "human-readable explanation for failures");
+
+    var empty = ComplianceEngine.Assess(Cp("cpX", "Empty"), input);
+    Check(empty.Status == ComplianceStatus.NotEvaluated && empty.Percent == null, "an empty or unassigned policy is never 100% compliant");
+
+    var withException = new ComplianceInput
+    {
+        Nodes = nodes, Clients = new[] { overdue }, Policies = new[] { cp }, Now = now, Detections = input.Detections,
+        Exceptions = new[] { new ComplianceException { Scope = ExceptionScope.Application, AppKey = "winget:google.chrome", Reason = "Vendor bug", ExpiresAt = now.AddDays(5) } },
+    };
+    Check(ComplianceEngine.Assess(cp, withException).Endpoints[0].Status == ComplianceStatus.Compliant
+          && ComplianceEngine.Assess(cp, withException).Endpoints[0].Apps[0].Status == ComplianceStatus.Exempt, "an approved app exception exempts the requirement (still listed)");
+    var expired = new ComplianceInput
+    {
+        Nodes = nodes, Clients = new[] { overdue }, Policies = new[] { cp }, Now = now, Detections = input.Detections,
+        Exceptions = new[] { new ComplianceException { Scope = ExceptionScope.Application, AppKey = "winget:google.chrome", Reason = "Old", ExpiresAt = now.AddDays(-1) } },
+    };
+    Check(ComplianceEngine.Assess(cp, expired).Endpoints[0].Status == ComplianceStatus.NonCompliant, "an expired exception no longer applies");
+
+    var observed = new List<Detection>();
+    ComplianceEngine.Assess(cp, new ComplianceInput { Nodes = nodes, Clients = new[] { Client("c1", "p1", Pkg("Google.Chrome", "120.0", "120.2")) }, Policies = new[] { cp }, Now = now, Detections = input.Detections }, observed);
+    Check(observed.First(o => o.Key == "c1|winget:google.chrome").FirstDetected == now.AddDays(-20), "a newer version doesn't reset the deadline (first detection kept)");
+
+    var linuxCp = Cp("cpL", "Linux", linux: true);
+    linuxCp.IncludeWindows = false;
+    linuxCp.Scope = new ComplianceScope { SecurityCritical = true, AssignedApps = false };
+    var host = new LinuxHost { Id = "h1", Name = "web01", PolicyNodeId = "pl", LastCheck = now, LastContact = now, Os = new LinuxOsInfo { Family = PackageFamily.Apt, PrettyName = "Ubuntu 24.04" },
+        Updates = new() { new LinuxUpdate { Name = "openssl", Installed = "3.0.13-0ubuntu3.1", Available = "3.0.13-0ubuntu3.4", Security = true } } };
+    var lin = ComplianceEngine.Assess(linuxCp, new ComplianceInput { Nodes = new[] { Policy("pl", "Servers", linux: true, cp: "cpL") }, Hosts = new[] { host }, Policies = new[] { linuxCp }, Now = now,
+        Detections = Detected(("h1|linux:openssl", now.AddDays(-20))) });
+    Check(lin.Endpoints.Count == 1 && lin.Endpoints[0].Apps[0].Category == UpdateCategory.OperatingSystem, "Linux: core OS packages use the operating-system deadline");
+    Check(lin.Endpoints[0].Status == ComplianceStatus.NonCompliant, "Linux: an overdue security/OS update is Non-compliant");
+    Check(ComplianceEngine.Assess(linuxCp, new ComplianceInput { Nodes = nodes, Clients = new[] { overdue }, Policies = new[] { linuxCp }, Now = now }).Total == 0, "a Linux-only policy ignores Windows computers");
+}
+
+// ------------------------------------------------------------------ gate (eligibility resolver)
+
+Section("Deployment eligibility (audit only, suspended, emergency)");
+{
+    var nodes = new List<PolicyNode> { Policy("p1", "Workstations", cp: "cp1"), Policy("p2", "Unmanaged"), Policy("pl", "Linux", linux: true) };
+    var audit = Cp("cp1", "Baseline", EnforcementMode.AuditOnly);
+    var policies = new List<CompliancePolicy> { audit };
+    GateResult G(DeploymentKind k, string placement = "p1", bool linux = false, string? app = null, List<EmergencySuspension>? s = null) =>
+        DeploymentGate.Check(new GateRequest { Kind = k, PlacementId = placement, EndpointId = "e", Linux = linux, AppKey = app, Now = now }, nodes, policies, s ?? new());
+    Check(!G(DeploymentKind.AutomaticUpdate).Allowed, "Audit Only blocks automatic updates (local schedules stay inactive)");
+    Check(!G(DeploymentKind.AssignmentChange).Allowed, "Audit Only blocks automatic installs and removals");
+    Check(!G(DeploymentKind.AutomaticRestart).Allowed, "Audit Only blocks automatic restarts");
+    Check(!G(DeploymentKind.Rollout).Allowed, "Audit Only blocks rollout deployments");
+    Check(G(DeploymentKind.Manual).Allowed, "Audit Only still allows an administrator's explicit action");
+    Check(G(DeploymentKind.AutomaticUpdate, "p2").Allowed, "policies without compliance keep their own automatic updates");
+    audit.Mode = EnforcementMode.Suspended;
+    Check(!G(DeploymentKind.Rollout).Allowed, "Temporarily Suspended blocks remediation");
+    audit.Mode = EnforcementMode.Automatic;
+    Check(G(DeploymentKind.Rollout).Allowed && !G(DeploymentKind.AutomaticUpdate).Allowed, "Automatic Enforcement deploys through rollouts only (no second schedule)");
+    audit.Maintenance.Install = new TimeWindow { AnyTime = false, Days = new(), StartHour = 1, EndHour = 2 };
+    Check(!G(DeploymentKind.Rollout).Allowed, "a closed maintenance window blocks deployment");
+    audit.Enabled = false;
+    Check(G(DeploymentKind.AutomaticUpdate).Allowed, "a disabled Compliance Policy hands control back to the Operating Policy");
+    audit.Enabled = true;
+    audit.Maintenance.Install = new TimeWindow { AnyTime = true };
+
+    var estate = new EmergencySuspension { Scope = SuspensionScope.Estate, Reason = "Incident" };
+    var win = new EmergencySuspension { Scope = SuspensionScope.Windows, Reason = "Windows issue" };
+    var app = new EmergencySuspension { Scope = SuspensionScope.Application, AppKey = "winget:google.chrome", Reason = "Bad Chrome" };
+    Check(!G(DeploymentKind.Manual, s: new() { estate }).Allowed, "emergency suspension blocks manual deployments too");
+    Check(!G(DeploymentKind.Rollout, s: new() { win }).Allowed && G(DeploymentKind.Manual, "pl", linux: true, s: new() { win }).Allowed, "a Windows-only suspension doesn't block Linux");
+    Check(!G(DeploymentKind.Manual, app: "winget:google.chrome", s: new() { app }).Allowed && G(DeploymentKind.Manual, app: "winget:7zip.7zip", s: new() { app }).Allowed, "an application suspension doesn't block other applications");
+    var both = new List<EmergencySuspension> { estate, win };
+    estate.State = SuspensionState.Resumed;
+    Check(!G(DeploymentKind.Manual, s: both).Allowed, "resuming one of two overlapping suspensions keeps the other in force");
+}
+
+// ------------------------------------------------------------------ server-side locking and the store
+
+Section("Operating Policy locking (server side)");
+{
+    var p1 = Policy("p1", "Workstations");
+    var (store, svc, dir) = Server(new ServerState { Policies = new() { p1 } });
+    var err = svc.Save(Cp("cp1", "Baseline"), new() { "p1" }, false, "tester", out var cpId);
+    Check(err == null && store.PoliciesSnapshot().First().CompliancePolicyId == cpId, "a new policy is created with its assignment in one step");
+    var tree = store.PoliciesSnapshot();
+    tree[0].Schedule.Timing = UpdateTiming.MaintenanceWindow;
+    Check(store.ApplyPolicyTree(new PolicyTreeUpdate { Nodes = tree }, "tester")?.Contains("managed by the Compliance Policy") == true, "changing a locked setting through the API is refused");
+    tree = store.PoliciesSnapshot();
+    tree[0].Name = "Renamed";
+    tree[0].Items.Add(new SoftwareItem { Source = PackageSource.Winget, Id = "7zip.7zip" });
+    Check(store.ApplyPolicyTree(new PolicyTreeUpdate { Nodes = tree }, "tester") == null, "operational settings (name, software) stay editable");
+    tree = store.PoliciesSnapshot();
+    tree[0].CompliancePolicyId = null;
+    store.ApplyPolicyTree(new PolicyTreeUpdate { Nodes = tree }, "tester");
+    Check(store.PoliciesSnapshot()[0].CompliancePolicyId == cpId, "the tree editor can't unassign a Compliance Policy (only the assignment workflow can)");
+    var original = store.PoliciesSnapshot()[0].Schedule.Timing;
+    Check(original == UpdateTiming.Immediately, "the original local settings are preserved");
+    Check(svc.Unassign("p1", "tester") == null && store.PoliciesSnapshot()[0].CompliancePolicyId == null, "unassigning through the workflow works");
+    tree = store.PoliciesSnapshot();
+    tree[0].Schedule.Timing = UpdateTiming.MaintenanceWindow;
+    Check(store.ApplyPolicyTree(new PolicyTreeUpdate { Nodes = tree }, "tester") == null, "after unassigning, local settings are editable again");
+    var linuxNode = Policy("pl", "Linux", linux: true);
+    var (store2, svc2, _) = Server(new ServerState { Policies = new() { linuxNode } });
+    Check(svc2.Save(Cp("cpW", "Windows only"), new() { "pl" }, false, "t", out _)?.Contains("doesn't include Linux") == true, "incompatible operating systems can't be assigned");
+    Check(svc2.PoliciesSnapshot().Count == 0, "a failed create-and-assign leaves nothing behind");
+    var auto = Cp("cpA", "Auto", EnforcementMode.Automatic);
+    Check(svc2.Save(auto, null, false, "t", out _) != null, "Automatic Enforcement needs explicit confirmation");
+    Check(svc2.Save(Cp("cpD", "Default"), null, false, "t", out var defId) == null && svc2.PoliciesSnapshot().First(p => p.Id == defId).Mode == EnforcementMode.AuditOnly, "new Compliance Policies default to Audit Only");
+}
+
+Section("Check-in gating (Windows agents) and acknowledgements");
+{
+    var p1 = Policy("p1", "Workstations");
+    p1.Items.Add(new SoftwareItem { Source = PackageSource.Winget, Id = "7zip.7zip", Name = "7-Zip" });
+    var c = Client("c1", "p1");
+    c.PendingActions.Add(new AgentAction { Type = AgentActionType.Install, Item = new SoftwareItem { Source = PackageSource.Winget, Id = "Mozilla.Firefox" }, Trigger = "Admin" });
+    c.PendingActions.Add(new AgentAction { Type = AgentActionType.Uninstall, Item = new SoftwareItem { Source = PackageSource.Winget, Id = "Old.App" }, Trigger = "Removed from policy Workstations" });
+    var (store, svc, _) = Server(new ServerState { Policies = new() { p1 }, Clients = new() { c } });
+    svc.Save(Cp("cp1", "Baseline"), new() { "p1" }, false, "t", out _);
+    var me = store.Authenticate("Bearer c1:token-c1")!;
+    var resp = store.CheckIn(me, new CheckInRequest { Capabilities = new() { "restrictions-1" } }, null);
+    Check(!resp.Policy.AutoUpdateManaged, "Audit Only switches off the agent's automatic updates (also for older agents)");
+    Check(resp.Desired.All(d => d.Id != "7zip.7zip"), "software not yet installed isn't sent for installation in Audit Only");
+    Check(resp.Actions.Any(a => a.Item?.Id == "Mozilla.Firefox") && resp.Actions.All(a => a.Item?.Id != "Old.App"), "manual jobs go out; automatic removals are held");
+    Check(store.ClientsSnapshot()[0].PendingActions.Any(a => a.Item?.Id == "Old.App"), "held jobs stay queued (not lost)");
+    Check(resp.Restrictions?.AutomaticChangesBlocked == true && resp.Restrictions.AuthorisationMinutes == 120, "restrictions are sent with an authorisation window");
+    Check(svc.AckStatuses()[0].State == "Awaiting acknowledgement", "not acknowledged until the agent confirms");
+    store.CheckIn(me, new CheckInRequest { Capabilities = new() { "restrictions-1" }, RestrictionAck = resp.Restrictions!.Version }, null);
+    Check(svc.AckStatuses()[0].State == "Acknowledged", "acknowledged after the agent echoes the version");
+    store.CheckIn(me, new CheckInRequest(), null);
+    Check(svc.AckStatuses()[0].State.StartsWith("Agent version incompatible"), "older agents are identified, never reported as acknowledging");
+
+    svc.Suspend(new EmergencySuspension { Scope = SuspensionScope.Estate, Reason = "Test incident" }, "t");
+    store.QueueAction("c1", new AgentAction { Type = AgentActionType.Install, Item = new SoftwareItem { Source = PackageSource.Winget, Id = "Notepad++.Notepad++" }, Trigger = "Admin" }, "t");
+    var r2 = store.CheckIn(me, new CheckInRequest { Capabilities = new() { "restrictions-1" } }, null);
+    Check(r2.Actions.All(a => a.Item?.Id != "Notepad++.Notepad++") && r2.Restrictions!.ManualChangesBlocked, "an emergency suspension holds even manual jobs");
+}
+
+Section("Emergency suspension persistence");
+{
+    var (store, svc, dir) = Server(new ServerState { Policies = new() { Policy("p1", "W") } });
+    svc.Suspend(new EmergencySuspension { Scope = SuspensionScope.Linux, Reason = "Kernel regression" }, "t");
+    var again = new ComplianceService(store, () => null, null, Path.Combine(dir, "compliance.json"));
+    Check(again.ActiveSuspensions().Count == 1 && again.ActiveSuspensions()[0].Reason == "Kernel regression", "suspensions survive a server restart");
+    Check(svc.Suspend(new EmergencySuspension { Scope = SuspensionScope.Estate, Reason = "" }, "t") != null, "a reason is mandatory");
+    var id = again.ActiveSuspensions()[0].Id;
+    Check(again.Resume(id, "t", "fixed", 2, 4) == null && again.ActiveSuspensions().Count == 0, "resuming clears only that suspension");
+}
+
+// ------------------------------------------------------------------ rollouts
+
+Section("Deployment rings, rollouts and failure protection");
+{
+    var p1 = Policy("p1", "Workstations");
+    var clients = Enumerable.Range(1, 6).Select(i => Client($"c{i}", "p1", Pkg("Google.Chrome", "100.0", "101.0"))).ToList();
+    clients.Add(Client("c7", "p1", Pkg("7zip.7zip", "23.0", "24.0")));
+    var (store, svc, _) = Server(new ServerState { Policies = new() { p1 }, Clients = clients });
+    var cp = Cp("cp1", "Baseline", EnforcementMode.Automatic);
+    cp.Rings = new()
+    {
+        new DeploymentRing { Id = "r0", Name = "Ring 0", DelayHours = 0, MinSuccess = 1, MinSamples = 1 },
+        new DeploymentRing { Id = "r1", Name = "Ring 1", DelayHours = 0 },
+    };
+    cp.DefaultRingId = "r1";
+    cp.RingAssignments = new() { new RingAssignment { Kind = RingTargetKind.Endpoint, TargetId = "c1", RingId = "r0" } };
+    cp.Failure = new FailureProtection { AutoSuspend = true, MaxFailurePercent = 10, MinSample = 2, MaxFailures = 0 };
+    cp.Maintenance.MaxConcurrent = 50;
+    Check(svc.Save(cp, new() { "p1" }, true, "t", out _) == null, "an automatically enforced policy is created after explicit confirmation");
+    await svc.EvaluateAllAsync("test");
+    var snap = svc.Snapshot();
+    var chrome = snap.Rollouts.First(r => r.AppId == "Google.Chrome");
+    var zip = snap.Rollouts.First(r => r.AppId == "7zip.7zip");
+    Check(chrome.TargetVersion == "101.0" && zip.Id != chrome.Id, "each application and version has its own rollout");
+    await svc.ProcessRolloutsAsync(CancellationToken.None);
+    var queued = store.ClientsSnapshot().Where(c => c.PendingActions.Any(a => a.Item?.Id == "Google.Chrome")).Select(c => c.Id).ToList();
+    Check(queued.SequenceEqual(new[] { "c1" }), "only Ring 0 receives the update first");
+    // Ring 0 result: success → Ring 1 may start (no observation period configured).
+    var me = store.Authenticate("Bearer c1:token-c1")!;
+    var resp = store.CheckIn(me, new CheckInRequest { Capabilities = new() { "restrictions-1" } }, null);
+    var act = resp.Actions.First(a => a.Item?.Id == "Google.Chrome");
+    Check(act.Item!.Version == "101.0", "the rollout's exact target version is deployed (no silent substitution)");
+    store.ReportResults(me, new ResultReport { Results = new() { new DeploymentResult { ActionId = act.Id, Source = PackageSource.Winget, Id = "Google.Chrome", Success = true, Action = PackageAction.Upgrade } } });
+    await svc.ProcessRolloutsAsync(CancellationToken.None);
+    await svc.ProcessRolloutsAsync(CancellationToken.None);
+    var ring1 = store.ClientsSnapshot().Where(c => c.PendingActions.Any(a => a.Item?.Id == "Google.Chrome")).Select(c => c.Id).OrderBy(x => x).ToList();
+    Check(ring1.Count == 5, "after Ring 0 meets its success criteria, Ring 1 starts");
+    // Two failures in Ring 1 out of two completed → 100% > 10% → pause.
+    foreach (var id in new[] { "c2", "c3" })
+    {
+        var cl = store.Authenticate($"Bearer {id}:token-{id}")!;
+        var a = store.CheckIn(cl, new CheckInRequest(), null).Actions.First(x => x.Item?.Id == "Google.Chrome");
+        store.ReportResults(cl, new ResultReport { Results = new() { new DeploymentResult { ActionId = a.Id, Source = PackageSource.Winget, Id = "Google.Chrome", Success = false, Message = "Installer error 1603" } } });
+        store.ReportResults(cl, new ResultReport { Results = new() { new DeploymentResult { ActionId = a.Id, Source = PackageSource.Winget, Id = "Google.Chrome", Success = false, Message = "retry" } } });
+    }
+    await svc.ProcessRolloutsAsync(CancellationToken.None);
+    var paused = svc.Snapshot().Rollouts.First(r => r.Id == chrome.Id);
+    Check(paused.Paused && paused.PauseAutomatic, "failure protection pauses the rollout automatically");
+    Check(paused.FailedCount == 2, "retries don't inflate failures (distinct computers counted)");
+    Check(!svc.Snapshot().Rollouts.First(r => r.Id == zip.Id).Paused, "an unrelated application's rollout is not paused");
+    Check(svc.RolloutAction(chrome.Id, "resume", null, "t", "fixed") == null && !svc.Snapshot().Rollouts.First(r => r.Id == chrome.Id).Paused, "an administrator can resume a paused rollout");
+
+    // Audit Only never deploys.
+    var (store3, svc3, _) = Server(new ServerState { Policies = new() { Policy("p1", "W") }, Clients = new() { Client("c1", "p1", Pkg("Google.Chrome", "100.0", "101.0")) } });
+    svc3.Save(Cp("cpA", "Audit"), new() { "p1" }, false, "t", out _);
+    await svc3.EvaluateAllAsync("test");
+    await svc3.ProcessRolloutsAsync(CancellationToken.None);
+    Check(svc3.Snapshot().Rollouts.Count == 1 && store3.ClientsSnapshot()[0].PendingActions.Count == 0, "Audit Only identifies rollouts but never dispatches them");
+    Check(svc3.Snapshot().Assessments[0].Status == ComplianceStatus.Pending, "Audit Only keeps assessing (pending within deadline)");
+}
+
+Section("Simulation is read-only and uses the production engine");
+{
+    var p1 = Policy("p1", "Workstations");
+    var (store, svc, dir) = Server(new ServerState { Policies = new() { p1 }, Clients = new() { Client("c1", "p1", Pkg("Google.Chrome", "100.0", "101.0")) } });
+    var before = File.ReadAllText(Path.Combine(dir, "state.json"));
+    var proposed = Cp("new", "Proposed");
+    proposed.Rings = CompliancePolicy.RingTemplate(4);
+    var sim = svc.Simulate(proposed, new() { "p1" }, "t");
+    Check(sim.Proposed.Total == 1 && sim.Proposed.Simulated, "an unsaved policy and a proposed assignment can be simulated");
+    Check(sim.Updates == 1, "estimated remediation actions are calculated");
+    Check(File.ReadAllText(Path.Combine(dir, "state.json")) == before, "simulation doesn't change Operating Policies or memberships");
+    Check(svc.PoliciesSnapshot().Count == 0 && svc.Snapshot().Assessments.Count == 0 && svc.Snapshot().Rollouts.Count == 0, "simulation creates no policy, assessment or job");
+    Check(store.ClientsSnapshot()[0].PendingActions.Count == 0, "simulation queues nothing on agents");
+    Check(sim.Rings.Count == 4 && sim.Rings.Any(r => r.Warnings.Any(w => w.Contains("Empty ring"))), "schedule forecast flags empty rings");
+    proposed.Rings[3].DelayHours = 24 * 30;
+    proposed.Deadlines.Standard.Hours = 24 * 7;
+    Check(svc.Simulate(proposed, new() { "p1" }, "t").Rings[3].Warnings.Any(w => w.Contains("longer than the shortest deadline")), "ring delays longer than deadlines are flagged");
+}
+
+// ------------------------------------------------------------------ the four independent states
+
+Section("Four independent states");
+{
+    var outcome = new Rollout { State = RolloutState.WaitingForRing };
+    var assessment = new EndpointAssessment { Status = ComplianceStatus.NonCompliant };
+    var policy = new CompliancePolicy { Mode = EnforcementMode.Automatic };
+    var suspension = new EmergencySuspension { Scope = SuspensionScope.Estate, Reason = "x" };
+    Check(assessment.Status == ComplianceStatus.NonCompliant && policy.Mode == EnforcementMode.Automatic && outcome.State == RolloutState.WaitingForRing && suspension.IsActive,
+        "compliance status, enforcement mode, rollout state and suspension are separate values and can all hold at once");
+}
+
+Console.WriteLine($"\n{passed} passed, {failures} failed.");
+return failures == 0 ? 0 : 1;

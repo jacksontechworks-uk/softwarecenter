@@ -37,6 +37,12 @@ public sealed class ClientRecord
     public bool WingetAvailable { get; set; }
     public bool ChocolateyAvailable { get; set; }
     public bool Busy { get; set; }
+    /// <summary>What the agent says it is doing (while busy).</summary>
+    public string? Activity { get; set; }
+    /// <summary>Queued jobs held back at the last check-in, with why (emergency suspension, compliance mode, window…).</summary>
+    public List<string> HeldActions { get; set; } = new();
+    /// <summary>Assigned software not sent for installation at the last check-in because automatic changes are blocked.</summary>
+    public List<string> WithheldInstalls { get; set; } = new();
 
     /// <summary>Policy or folder this computer sits in (null = Unassigned).</summary>
     public string? PolicyNodeId { get; set; }
@@ -129,6 +135,12 @@ public sealed class PolicyNode
     public LinuxPolicySettings Linux { get; set; } = new();
     /// <summary>Windows policies: the saved account used to install the agent on computers added to this policy by address.</summary>
     public string? DeployProfileId { get; set; }
+    /// <summary>
+    /// Operating Policies: the Compliance Policy assigned to it (one at a time). Changed only through the assignment
+    /// workflow, never by editing the policy tree. While an enabled Compliance Policy is assigned, its update settings
+    /// (UpdateMode, Schedule, per-app holds and auto-approval, Linux check frequency and scope) are kept but locked.
+    /// </summary>
+    public string? CompliancePolicyId { get; set; }
     [JsonIgnore] public bool IsLinux => IsPolicy && Platform == PolicyPlatform.Linux;
     /// <summary>When automatic updates run (immediately or in a maintenance window) and the restart behaviour.</summary>
     public UpdateSchedule Schedule { get; set; } = new();

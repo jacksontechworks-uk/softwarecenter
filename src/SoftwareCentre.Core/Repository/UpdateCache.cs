@@ -207,7 +207,19 @@ public sealed class UpdateCache
     /// Checks the latest version of every policy app; downloads new versions into the cache when it is on; then applies
     /// the retention rules. New versions are reported in the activity log (and appear on the Dashboard / Policies page).
     /// </summary>
+    /// <summary>Runs as a Software Centre task (shown in the Tasks bar and the Activity log).</summary>
     async Task ScanAsync(CancellationToken ct)
+    {
+        using var task = Linux.LinuxOperations.Current?.Begin("Checking for new app versions", "Update cache");
+        try { await ScanAsyncCore(ct); }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            task?.Fail(ex.Message);
+            throw;
+        }
+    }
+
+    async Task ScanAsyncCore(CancellationToken ct)
     {
         var s = _settings();
         var targets = _targets().Where(t => t.Source == PackageSource.Winget || t.Source == PackageSource.Chocolatey)

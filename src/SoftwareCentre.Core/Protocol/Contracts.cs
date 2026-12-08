@@ -192,6 +192,12 @@ public sealed class CheckInRequest
     public bool WingetAvailable { get; set; }
     public bool ChocolateyAvailable { get; set; }
     public bool Busy { get; set; }
+    /// <summary>What the agent is doing now (shown in the console's Tasks bar).</summary>
+    public string? Activity { get; set; }
+    /// <summary>Features this agent supports, e.g. "restrictions-1" (it enforces and confirms deployment restrictions).</summary>
+    public List<string> Capabilities { get; set; } = new();
+    /// <summary>Version of the deployment restrictions the agent applied from its previous check-in.</summary>
+    public string? RestrictionAck { get; set; }
 }
 
 public sealed class CheckInResponse
@@ -217,6 +223,26 @@ public sealed class CheckInResponse
     public List<string> Endpoints { get; set; } = new();
     /// <summary>Set when the server is holding this computer until its previous policy is imported.</summary>
     public string? AwaitingPolicyCode { get; set; }
+    /// <summary>Deployment restrictions from compliance and emergency suspensions (null from older servers).</summary>
+    public DeploymentRestrictions? Restrictions { get; set; }
+}
+
+/// <summary>
+/// What an agent may change on its own. Older agents ignore this (the server enforces it through AutoUpdateManaged,
+/// per-app ManualUpdates, restart settings and by holding jobs); newer agents also check it before every software
+/// change, stop automatic changes if they can't reach the server for AuthorisationMinutes, and confirm the Version.
+/// </summary>
+public sealed class DeploymentRestrictions
+{
+    public string Version { get; set; } = "";
+    public bool AutomaticUpdatesBlocked { get; set; }
+    public bool AutomaticChangesBlocked { get; set; }
+    public bool RestartsBlocked { get; set; }
+    /// <summary>An emergency suspension covers this computer: hold even jobs already received.</summary>
+    public bool ManualChangesBlocked { get; set; }
+    public List<string> SuspendedApps { get; set; } = new();
+    public List<string> Reasons { get; set; } = new();
+    public int? AuthorisationMinutes { get; set; }
 }
 
 public sealed class BrandingInfo

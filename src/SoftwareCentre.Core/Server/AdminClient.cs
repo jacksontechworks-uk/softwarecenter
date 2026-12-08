@@ -116,6 +116,30 @@ public sealed class AdminClient : IDisposable
     public Task<WindowsAccount> WindowsDeployAccountAsync(string profileId) => Get<WindowsAccount>($"api/admin/credentials/{Uri.EscapeDataString(profileId)}/windows");
     public Task EditLinuxHostDetailsAsync(string id, Linux.LinuxHostDetails d) => Send<object>(HttpMethod.Put, $"api/admin/linux/hosts/{Uri.EscapeDataString(id)}/details", d);
     public Task SetClientDetailsAsync(string id, ClientDetails d) => Send<object>(HttpMethod.Put, $"api/admin/clients/{Uri.EscapeDataString(id)}/details", d);
+    // ---------------- compliance
+    public Task<Compliance.ComplianceSnapshot> ComplianceAsync() => Get<Compliance.ComplianceSnapshot>("api/admin/compliance");
+    public async Task<string> SaveCompliancePolicyAsync(ComplianceSaveRequest r) => (await Send<ComplianceIdResponse>(HttpMethod.Post, "api/admin/compliance/policies", r))!.Id;
+    public Task DeleteCompliancePolicyAsync(string id) => Send<object>(HttpMethod.Delete, $"api/admin/compliance/policies/{id}", null);
+    public Task SetComplianceModeAsync(string id, ModeRequest r) => Post($"api/admin/compliance/policies/{id}/mode", r);
+    public Task SetComplianceEnabledAsync(string id, bool enabled) => Post($"api/admin/compliance/policies/{id}/enabled", new EnabledRequest { Enabled = enabled });
+    public Task RenameCompliancePolicyAsync(string id, string name) => Post($"api/admin/compliance/policies/{id}/rename", new NameRequest { Name = name });
+    public async Task<string> CloneCompliancePolicyAsync(string id, string name) => (await Send<ComplianceIdResponse>(HttpMethod.Post, $"api/admin/compliance/policies/{id}/clone", new NameRequest { Name = name }))!.Id;
+    public Task AssignComplianceAsync(string id, AssignRequest r) => Post($"api/admin/compliance/policies/{id}/assign", r);
+    public Task SetComplianceRingAsync(string id, RingRequest r) => Post($"api/admin/compliance/policies/{id}/ring", r);
+    public Task UnassignComplianceAsync(string nodeId) => Post($"api/admin/compliance/unassign/{nodeId}");
+    public async Task<Compliance.ReleaseImpact> ComplianceReleaseImpactAsync(List<string> nodeIds) => (await Send<Compliance.ReleaseImpact>(HttpMethod.Post, "api/admin/compliance/release-impact", new NodeIdsRequest { NodeIds = nodeIds }))!;
+    public async Task<Compliance.ComplianceEngine.SimulationResult> SimulateComplianceAsync(SimulateRequest r) => (await Send<Compliance.ComplianceEngine.SimulationResult>(HttpMethod.Post, "api/admin/compliance/simulate", r))!;
+    public Task EvaluateComplianceAsync() => Post("api/admin/compliance/evaluate");
+    public Task RefreshInventoryAsync(List<string> endpointIds) => Post("api/admin/compliance/refresh-inventory", new InventoryRefreshRequest { EndpointIds = endpointIds });
+    public Task RolloutActionAsync(string id, string action, string? ringId = null, string? reason = null) => Post($"api/admin/compliance/rollouts/{id}/{action}", new RolloutActionRequest { RingId = ringId, Reason = reason });
+    public Task AddComplianceExceptionAsync(Compliance.ComplianceException x) => Post("api/admin/compliance/exceptions", x);
+    public Task RevokeComplianceExceptionAsync(string id) => Send<object>(HttpMethod.Delete, $"api/admin/compliance/exceptions/{id}", null);
+    public Task SuspendDeploymentsAsync(Compliance.EmergencySuspension x) => Post("api/admin/compliance/suspensions", x);
+    public async Task<Compliance.SuspensionImpact> SuspensionImpactAsync(Compliance.EmergencySuspension x) => (await Send<Compliance.SuspensionImpact>(HttpMethod.Post, "api/admin/compliance/suspensions/impact", x))!;
+    public Task ResumeDeploymentsAsync(string id, ResumeRequest r) => Post($"api/admin/compliance/suspensions/{id}/resume", r);
+    public Task<List<Linux.LinuxOperationView>> TaskHistoryAsync(int hours) => Get<List<Linux.LinuxOperationView>>($"api/admin/tasks/history?hours={hours}");
+    public Task<Linux.LinuxOperationOutput> TaskOutputAsync(string id, int from) => Get<Linux.LinuxOperationOutput>($"api/admin/tasks/{Uri.EscapeDataString(id)}?from={from}");
+
     public Task SaveLinuxSettingsAsync(Linux.LinuxSettings r) => Send<object>(HttpMethod.Put, "api/admin/linux/settings", r);
 
     // Notifications

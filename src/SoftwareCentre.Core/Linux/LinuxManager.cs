@@ -24,6 +24,17 @@ public sealed class LinuxManager
     /// <summary>What the server is doing on each computer right now (shown in the console).</summary>
     public Dictionary<string, string> Activity => Ops.List().Where(o => o.IsRunning).GroupBy(o => o.HostId).ToDictionary(g => g.Key, g => g.First().Step);
 
+    /// <summary>Deployment eligibility (compliance enforcement and emergency suspensions); null = no restrictions.</summary>
+    public Compliance.IDeploymentAuthority? Authority { get; set; }
+
+    /// <summary>Asks the central deployment eligibility resolver whether a software change may run on this computer now.</summary>
+    Compliance.GateResult Gate(LinuxHost host, Compliance.DeploymentKind kind, string? app = null) =>
+        Authority?.Check(new Compliance.GateRequest { Linux = true, EndpointId = host.Id, PlacementId = host.PolicyNodeId, Kind = kind, AppKey = app == null ? null : PackageInfo.MakeKey(PackageSource.Linux, app) }, _store.PoliciesSnapshot())
+        ?? new Compliance.GateResult();
+
+    HashSet<string> SuspendedPackages() =>
+        (Authority?.SuspendedApps() ?? new HashSet<string>()).Where(k => k.StartsWith("linux:", StringComparison.OrdinalIgnoreCase)).Select(k => k[6..]).ToHashSet();
+
     public LinuxManager(ServerStore store, NotificationHub hub, Func<int?> proxyPort)
     {
         _store = store;
@@ -47,20 +58,23 @@ public sealed class LinuxManager
                 {
                     if (Ops.IsRunningOn(host.Id)) continue;
                     var policy = PolicyTree.GoverningLinuxPolicy(policies, host.PolicyNodeId);
-                    var every = TimeSpan.FromHours(Math.Max(1, policy?.Linux.CheckEveryHours ?? 6));
+                    // Under an enabled Compliance Policy the check frequency comes from it (inventory freshness).
+                    var every = TimeSpan.FromHours(Math.Max(1, Authority?.LinuxCheckHours(policies, host.PolicyNodeId) ?? policy?.Linux.CheckEveryHours ?? 6));
                     var checkDue = host.LastCheck == null || DateTimeOffset.Now - host.LastCheck > every;
                     var sc = policy?.Schedule ?? new UpdateSchedule();
                     var now = DateTime.Now;
                     var windowKey = sc.Timing == UpdateTiming.Immediately ? null : sc.WindowKey(now);
                     var updateDue = policy is { Enabled: true, UpdateMode: PolicyUpdateMode.Automatic } && host.Updates.Count > 0 && sc.IsOpen(now)
-                                    && (windowKey == null || host.LastWindowKey != windowKey) && !host.IdentityMismatch;
+                                    && (windowKey == null || host.LastWindowKey != windowKey) && !host.IdentityMismatch
+                                    // Compliance rollouts or an emergency suspension take over automatic updates.
+                                    && Gate(host, Compliance.DeploymentKind.AutomaticUpdate).Allowed;
                     if (!checkDue && !updateDue) continue;
                     tasks.Add(Task.Run(async () =>
                     {
                         if (checkDue) await CheckAsync(host.Id, "Scheduled check", ct);
                         if (updateDue)
                         {
-                            await UpdateAsync(host.Id, new List<string>(), "Automatic update", ct);
+                            await UpdateAsync(host.Id, new List<string>(), "Automatic update", ct, Compliance.DeploymentKind.AutomaticUpdate);
                             if (windowKey != null) _store.UpdateLinuxHost(host.Id, h => h.LastWindowKey = windowKey);
                         }
                     }, ct));
@@ -263,6 +277,16 @@ public sealed class LinuxManager
         return string.Join("\n", lines.Skip(Math.Max(0, lines.Length - 6))).Trim();
     }
 
+    /// <summary>Stops a task before it changes anything because a restriction applies (recorded with the reasons).</summary>
+    void Blocked(Context ctx, OpScope op, Compliance.GateResult gate, string trigger)
+    {
+        var why = string.Join("; ", gate.Reasons);
+        op.Info("Deployment blocked: " + why);
+        _store.UpdateLinuxHost(ctx.Host.Id, h => AddHistory(h, "software change", PackageAction.Upgrade, false, "Deployment blocked: " + why, trigger));
+        AuditLog.Warn("Linux", $"{ctx.Host.Name}: {trigger.ToLowerInvariant()} blocked — {why}.");
+        throw new LinuxTaskFailedException("Deployment blocked: " + why);
+    }
+
     // ------------------------------------------------------------------ check (and keep the policy's packages installed)
 
     async Task<LinuxOsInfo> ProbeOsAsync(Context ctx, SshSession ssh, OpScope op, CancellationToken ct)
@@ -299,8 +323,9 @@ public sealed class LinuxManager
         return updates;
     }
 
-    public Task<bool> CheckAsync(string hostId, string trigger, CancellationToken stopping) =>
-        WithSessionAsync(hostId, "Checking for updates", trigger, CheckStages, async (ctx, ssh, op, ct) =>
+    /// <param name="readOnly">Inventory only: never install or remove policy packages (e.g. before a simulation).</param>
+    public Task<bool> CheckAsync(string hostId, string trigger, CancellationToken stopping, bool readOnly = false) =>
+        WithSessionAsync(hostId, readOnly ? "Refreshing inventory" : "Checking for updates", trigger, CheckStages, async (ctx, ssh, op, ct) =>
         {
             var os = await ProbeOsAsync(ctx, ssh, op, ct);
             var updates = await RefreshAndListAsync(ctx, ssh, op, os, ct);
@@ -329,7 +354,30 @@ public sealed class LinuxManager
             var toRemove = removed.Where(n => state.FirstOrDefault(s => s.Name == n)?.Version != null).ToList();
 
             var log = new List<(string Name, PackageAction Action, bool Ok, string Message)>();
-            if (missing.Count + toRemove.Count == 0) op.End(SPackages, TaskStageState.Skipped, names.Count == 0 ? "no policy packages" : "all installed");
+            var packagesBlocked = false;
+            if (readOnly && missing.Count + toRemove.Count > 0)
+            {
+                op.Info($"Read-only inventory: not installing {string.Join(", ", missing)}{(toRemove.Count > 0 ? $" or removing {string.Join(", ", toRemove)}" : "")}.");
+                missing.Clear();
+                toRemove.Clear();
+                op.End(SPackages, TaskStageState.Skipped, "read-only inventory");
+                packagesBlocked = true;
+            }
+            if (missing.Count + toRemove.Count > 0)
+            {
+                // Installing or removing policy packages is an automatic change: compliance mode and suspensions apply.
+                var gate = Gate(ctx.Host, Compliance.DeploymentKind.AssignmentChange);
+                var suspendedPkgs = SuspendedPackages();
+                var blockedNames = missing.Concat(toRemove).Where(n => suspendedPkgs.Contains(n)).ToList();
+                if (!gate.Allowed || blockedNames.Count > 0)
+                {
+                    var why = gate.Allowed ? $"emergency suspension of {string.Join(", ", blockedNames)}" : string.Join("; ", gate.Reasons);
+                    op.Info($"Deployment blocked: {why}. Not installing/removing {string.Join(", ", (gate.Allowed ? blockedNames : missing.Concat(toRemove)))}.");
+                    if (!gate.Allowed) { missing.Clear(); toRemove.Clear(); op.End(SPackages, TaskStageState.Skipped, "blocked: " + why); packagesBlocked = true; }
+                    else { missing.RemoveAll(blockedNames.Contains); toRemove.RemoveAll(blockedNames.Contains); }
+                }
+            }
+            if (missing.Count + toRemove.Count == 0 && !packagesBlocked) op.End(SPackages, TaskStageState.Skipped, names.Count == 0 ? "no policy packages" : "nothing to change");
             else op.Stage(SPackages);
             if (missing.Count > 0)
             {
@@ -386,14 +434,21 @@ public sealed class LinuxManager
     // ------------------------------------------------------------------ updates
 
     /// <summary>Installs updates (all allowed by the policy, or just <paramref name="only"/>), verifies them, then restarts if the policy says so.</summary>
-    public Task<bool> UpdateAsync(string hostId, List<string> only, string trigger, CancellationToken stopping) =>
+    public Task<bool> UpdateAsync(string hostId, List<string> only, string trigger, CancellationToken stopping, Compliance.DeploymentKind kind = Compliance.DeploymentKind.Manual) =>
         WithSessionAsync(hostId, only.Count > 0 ? $"Updating {(only.Count == 1 ? only[0] : $"{only.Count} packages")}" : "Updating packages", trigger, UpdateStages, async (ctx, ssh, op, ct) =>
         {
+            // Re-check eligibility right before changing anything (it may have changed while queued).
+            var gate = Gate(ctx.Host, kind, only.Count == 1 ? only[0] : null);
+            if (!gate.Allowed) Blocked(ctx, op, gate, trigger);
             var os = await ProbeOsAsync(ctx, ssh, op, ct);
             var available = await RefreshAndListAsync(ctx, ssh, op, os, ct);
             var policies = _store.PoliciesSnapshot();
             var held = PolicyTree.EffectiveItems(policies, ctx.Host.PolicyNodeId, linux: true).Where(e => e.Item.HoldUpdates)
                 .Select(e => LinuxOps.NameFor(os.Family, e.Item.Id, e.Item.RpmName)).ToList();
+            // Packages under an application-specific emergency suspension are held too.
+            var suspended = SuspendedPackages().Where(p => available.Any(u => u.Name == p)).ToList();
+            if (suspended.Count > 0) op.Info($"Held by emergency suspension: {string.Join(", ", suspended)}");
+            held = held.Concat(suspended).Distinct().ToList();
             var scope = ctx.Policy?.Linux.Scope ?? LinuxUpdateScope.All;
             var pending = available.Where(u => (only.Count == 0 || only.Contains(u.Name)) && !held.Contains(u.Name) && (scope == LinuxUpdateScope.All || u.Security || only.Count > 0)).ToList();
             if (held.Count > 0) op.Info($"Held (not updated): {string.Join(", ", held)}");
@@ -481,6 +536,11 @@ public sealed class LinuxManager
         {
             var names = packages.Where(LinuxOps.IsSafePackageName).Distinct().ToList();
             if (names.Count == 0) throw new LinuxTaskFailedException("No valid package names.");
+            foreach (var n in names)
+            {
+                var gate = Gate(ctx.Host, Compliance.DeploymentKind.Manual, n);
+                if (!gate.Allowed) Blocked(ctx, op, gate, $"Installed by {by}");
+            }
             var os = await ProbeOsAsync(ctx, ssh, op, ct);
             if (os.Family == PackageFamily.Apt)
             {
@@ -532,6 +592,13 @@ public sealed class LinuxManager
             op.End(SRestart, TaskStageState.Skipped, sc.Reboot == RebootBehaviour.Never ? "policy never restarts" : "not needed");
             return null;
         }
+        var gate = Gate(ctx.Host, Compliance.DeploymentKind.AutomaticRestart);
+        if (!gate.Allowed)
+        {
+            op.Info($"Restart not scheduled: {string.Join("; ", gate.Reasons)}. A restart is still needed and is reported as pending.");
+            op.End(SRestart, TaskStageState.Skipped, "blocked: " + string.Join("; ", gate.Reasons));
+            return "Restart needed but blocked (" + string.Join("; ", gate.Reasons) + ").";
+        }
         op.Stage(SRestart);
         string when, text;
         DateTimeOffset at;
@@ -567,6 +634,8 @@ public sealed class LinuxManager
     public Task<bool> RestartNowAsync(string hostId, string by, CancellationToken stopping) =>
         WithSessionAsync(hostId, "Restarting", $"Requested by {by}", RestartStages, async (ctx, ssh, op, ct) =>
         {
+            var gate = Gate(ctx.Host, Compliance.DeploymentKind.Manual);
+            if (!gate.Allowed) Blocked(ctx, op, gate, $"Requested by {by}");
             var text = $"This computer will restart in 1 minute (requested by {by} in Software Centre).";
             op.Stage(SNotify);
             await ssh.RunAsync(LinuxOps.WallCommand(text), TimeSpan.FromSeconds(15), ct);
