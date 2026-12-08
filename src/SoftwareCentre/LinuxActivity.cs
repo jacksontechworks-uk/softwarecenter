@@ -222,10 +222,24 @@ public sealed class TaskDetailView : Grid
         _follow.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    public void Show(string? opId)
+    /// <summary>Shows a message instead of a task (e.g. a Windows agent's activity, which has no server-side output).</summary>
+    public void ShowMessage(string message)
+    {
+        OpId = null;
+        _op = null;
+        _shownOp = null;
+        _lines.Clear();
+        _empty.Text = message;
+        _content.Visibility = Visibility.Collapsed;
+        _empty.Visibility = Visibility.Visible;
+    }
+
+    /// <param name="known">The task as already known (e.g. from the Activity log's history), if it isn't a recent one.</param>
+    public void Show(string? opId, LinuxOperationView? known = null)
     {
         OpId = opId;
-        _op = opId == null ? null : LinuxOpsMonitor.Ops.FirstOrDefault(o => o.Id == opId);
+        _op = opId == null ? null : LinuxOpsMonitor.Ops.FirstOrDefault(o => o.Id == opId) ?? (known?.Id == opId ? known : null);
+        _empty.Text = "Select a task to see its stages and output.";
         _content.Visibility = opId == null ? Visibility.Collapsed : Visibility.Visible;
         _empty.Visibility = opId == null ? Visibility.Visible : Visibility.Collapsed;
         if (opId != _shownOp)
@@ -243,7 +257,7 @@ public sealed class TaskDetailView : Grid
         var op = _op;
         if (op == null) return;
         _host.Text = op.HostName;
-        _hostInfo.Text = op.HostInfo ?? $"{op.Platform} · managed over SSH";
+        _hostInfo.Text = op.HostInfo ?? (op.Category == "Software Centre" ? "Work done by the management server" : $"{op.Platform} · managed over SSH");
         _conn.Text = op.Connection;
         var (bg, fg) = op.Connection switch
         {
@@ -318,8 +332,8 @@ public sealed class TaskDetailView : Grid
         var fresh = LinuxOpsMonitor.Ops.FirstOrDefault(o => o.Id == OpId);
         if (fresh != null) _op = fresh;
         Render();
-        if (_fetching || _op == null || _showOutput.IsChecked != true) return;
-        if (_next >= _op.LineCount && !_op.IsRunning && _lines.Count > 0) return;
+        if (_fetching || _showOutput.IsChecked != true) return;
+        if (_op != null && _next >= _op.LineCount && !_op.IsRunning && _lines.Count > 0) return;
         _fetching = true;
         try
         {
@@ -328,7 +342,8 @@ public sealed class TaskDetailView : Grid
             var id = OpId;
             for (var page = 0; page < 5; page++)
             {
-                var output = await client.LinuxOpOutputAsync(id, _next);
+                // Works for recent tasks and for older ones in the saved history.
+                var output = await client.TaskOutputAsync(id, _next);
                 if (id != OpId) return;
                 if (output.Operation != null) { _op = output.Operation; Render(); }
                 foreach (var l in output.Lines)
@@ -348,7 +363,7 @@ public sealed class TaskDetailView : Grid
     {
         var op = _op;
         var head = op == null ? "" :
-            $"Software Centre task: {op.Title}\nComputer: {op.HostName} ({op.HostInfo})\nTrigger: {op.Trigger}\nStarted: {op.Started:yyyy-MM-dd HH:mm:ss}  Finished: {op.Finished:yyyy-MM-dd HH:mm:ss}  Elapsed: {LinuxOperations.Elapsed(op)}\n" +
+            $"Software Centre task: {op.Title}\n{(op.Category == "Software Centre" ? "Source" : "Computer")}: {op.HostName} ({op.HostInfo})\nTrigger: {op.Trigger}\nStarted: {op.Started:yyyy-MM-dd HH:mm:ss}  Finished: {op.Finished:yyyy-MM-dd HH:mm:ss}  Elapsed: {LinuxOperations.Elapsed(op)}\n" +
             $"State: {op.State}{(op.ExitCode is int c ? $"  Exit code: {c}" : "")}\nResult: {op.Result}\n\nStages:\n" +
             string.Join("\n", op.Stages.Select(s => $"  [{s.State}] {s.Title}{(string.IsNullOrEmpty(s.Detail) ? "" : " — " + s.Detail)}")) + "\n\nOutput:\n";
         return head + string.Join("\n", _lines.Select(l => (l.Brush == "DangerBrush" ? "stderr " : l.Brush == "AccentBrush" ? "info   " : "stdout ") + l.Text));
@@ -367,21 +382,42 @@ public sealed class TaskDetailView : Grid
     }
 }
 
+
 /// <summary>
-/// The pull-up Tasks bar at the bottom of the console: running and recent tasks (Linux computers for now; the model is
-/// shared so agents can report into it later), each with stages, timing and output. Tasks run on the server, so you
-/// can go elsewhere in the app (or close it) and come back. Alerts when a computer needs a restart.
+/// The pull-up Tasks bar at the bottom of the console: everything happening now, in two sections. "Software Centre"
+/// is the server's own work (catalogue and update-cache refreshes, repository syncs, vulnerability scans, compliance
+/// assessments); "Computers" is work on computers (Linux tasks over SSH, and what Windows agents report they're doing).
+/// Finished tasks clear themselves after a short while (failures stay until cleared); the Activity log keeps the
+/// history. Tasks run on the server, so you can leave the page or close the app and come back.
 /// </summary>
 public sealed class ActivityBar
 {
+    const string ServerSection = "Software Centre";
+    const string ComputerSection = "Computers";
+    /// <summary>How long a successful task stays in the bar after it finishes.</summary>
+    static readonly TimeSpan KeepSucceeded = TimeSpan.FromSeconds(45);
+    /// <summary>Failed or stopped tasks stay until cleared, up to this long.</summary>
+    static readonly TimeSpan KeepFailed = TimeSpan.FromHours(12);
+
+    /// <summary>A row: a server-side task, or a Windows agent's reported activity.</summary>
+    sealed record Row(LinuxOperationView? Op, ClientView? Agent);
+
     readonly Border _drawer;
     readonly ListBox _list = new() { BorderThickness = new Thickness(0), Background = Brushes.Transparent };
     readonly TaskDetailView _detail = new();
-    readonly ToggleButton _toggle = new() { Padding = new Thickness(10, 2, 10, 2), Margin = new Thickness(12, 0, 0, 0), ToolTip = "Show running and recent tasks" };
+    readonly ToggleButton _toggle = new() { Padding = new Thickness(10, 2, 10, 2), Margin = new Thickness(12, 0, 0, 0), ToolTip = "Show what Software Centre and your computers are doing" };
     readonly StackPanel _toggleContent = new() { Orientation = Orientation.Horizontal };
     readonly TextBlock _toggleText = new() { VerticalAlignment = VerticalAlignment.Center, FontSize = 12 };
     readonly ContentControl _toggleSpin = new() { Focusable = false, Margin = new Thickness(0, 0, 6, 0) };
-    readonly ComboBox _filter = new() { Width = 120, Margin = new Thickness(8, 0, 0, 0) };
+    readonly RadioButton _serverTab = new() { GroupName = "TaskSections", Padding = new Thickness(10, 3, 10, 3) };
+    readonly RadioButton _computerTab = new() { GroupName = "TaskSections", Padding = new Thickness(10, 3, 10, 3), Margin = new Thickness(4, 0, 0, 0) };
+    readonly Button _clear = new() { Content = "Clear finished", Padding = new Thickness(8, 2, 8, 2), ToolTip = "Remove finished tasks from this list (the Activity log keeps them)" };
+    readonly TextBlock _emptyText = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(4, 10, 4, 0), FontSize = 12 };
+    readonly HashSet<string> _dismissed = new();
+    /// <summary>Tasks opened explicitly stay listed even if finished long ago.</summary>
+    readonly HashSet<string> _pinned = new();
+    string _section = ComputerSection;
+    string? _selectedAgent;
     bool _rendering;
 
     public ActivityBar(Panel buttonHost, Decorator drawerHost)
@@ -393,14 +429,37 @@ public sealed class ActivityBar
         _toggle.Unchecked += (_, _) => Open(false);
         buttonHost.Children.Add(_toggle);
 
-        foreach (var f in new[] { "All tasks", "Running", "Failed" }) _filter.Items.Add(f);
-        _filter.SelectedIndex = 0;
-        _filter.SelectionChanged += (_, _) => Refresh();
+        foreach (var tab in new[] { _serverTab, _computerTab })
+        {
+            tab.SetResourceReference(FrameworkElement.StyleProperty, "Segment");
+            tab.Checked += (_, _) =>
+            {
+                if (_rendering) return;
+                _section = tab == _serverTab ? ServerSection : ComputerSection;
+                _detail.Show(null);
+                _selectedAgent = null;
+                Refresh();
+            };
+        }
+        _computerTab.IsChecked = true;
+        _clear.SetResourceReference(FrameworkElement.StyleProperty, "GhostButton");
+        _clear.Click += (_, _) =>
+        {
+            foreach (var o in LinuxOpsMonitor.Ops.Where(o => !o.IsRunning)) _dismissed.Add(o.Id);
+            _pinned.Clear();
+            _detail.Show(null);
+            Refresh();
+        };
         _list.SelectionChanged += (_, _) =>
         {
             if (_rendering) return;
-            if (_list.SelectedItem is FrameworkElement { Tag: LinuxOperationView op } && op.Id != _detail.OpId) _detail.Show(op.Id);
+            switch ((_list.SelectedItem as FrameworkElement)?.Tag)
+            {
+                case LinuxOperationView op when op.Id != _detail.OpId: _selectedAgent = null; _detail.Show(op.Id); break;
+                case ClientView c: _selectedAgent = c.Id; ShowAgent(c); break;
+            }
         };
+        _emptyText.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
 
         var left = new DockPanel { Margin = new Thickness(0, 0, 12, 0) };
         var head = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
@@ -409,20 +468,31 @@ public sealed class ActivityBar
         close.Click += (_, _) => _toggle.IsChecked = false;
         DockPanel.SetDock(close, Dock.Right);
         head.Children.Add(close);
-        var title = new StackPanel { Orientation = Orientation.Horizontal };
-        title.Children.Add(new TextBlock { Text = "Tasks", FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
-        title.Children.Add(_filter);
-        head.Children.Add(title);
+        var tabs = new StackPanel { Orientation = Orientation.Horizontal };
+        tabs.Children.Add(_serverTab);
+        tabs.Children.Add(_computerTab);
+        var tabsBorder = new Border { Child = tabs, CornerRadius = new CornerRadius(7), Padding = new Thickness(2), HorizontalAlignment = HorizontalAlignment.Left };
+        tabsBorder.SetResourceReference(Border.BackgroundProperty, "SurfaceAltBrush");
+        head.Children.Add(tabsBorder);
         DockPanel.SetDock(head, Dock.Top);
         left.Children.Add(head);
-        var note = new TextBlock { Text = "Tasks run on the server: you can leave this page or close the app, and come back to them.", FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0) };
-        note.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
-        DockPanel.SetDock(note, Dock.Bottom);
-        left.Children.Add(note);
-        left.Children.Add(_list);
+
+        var foot = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
+        var history = new Button { Content = "Task history…", Padding = new Thickness(8, 2, 8, 2), ToolTip = "Finished tasks over a time window you choose (Activity log)" };
+        history.SetResourceReference(FrameworkElement.StyleProperty, "GhostButton");
+        history.Click += (_, _) => { ActivityPageTasks.Requested = true; MainWindow.Current?.Navigate("activity"); };
+        DockPanel.SetDock(history, Dock.Right);
+        foot.Children.Add(history);
+        foot.Children.Add(_clear);
+        DockPanel.SetDock(foot, Dock.Bottom);
+        left.Children.Add(foot);
+        var listArea = new Grid();
+        listArea.Children.Add(_list);
+        listArea.Children.Add(_emptyText);
+        left.Children.Add(listArea);
 
         var body = new Grid();
-        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(320) });
+        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(340) });
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         Grid.SetColumn(_detail, 1);
         body.Children.Add(left);
@@ -433,6 +503,7 @@ public sealed class ActivityBar
 
         LinuxOpsMonitor.Changed += Refresh;
         LinuxOpsMonitor.Finished += OnFinished;
+        ServerContext.Changed += Refresh;
         LinuxOpsMonitor.Start();
         Refresh();
     }
@@ -442,14 +513,29 @@ public sealed class ActivityBar
     public void Show(string? opId = null, string? hostId = null, bool starting = false)
     {
         _toggle.IsChecked = true;
-        if (starting && hostId != null) { _pendingHost = hostId; _pendingSince = DateTimeOffset.Now.AddSeconds(-5); }
+        if (starting) { _pendingHost = hostId ?? ""; _pendingSince = DateTimeOffset.Now.AddSeconds(-5); }
         opId ??= hostId != null ? LinuxOpsMonitor.LatestFor(hostId)?.Id : null;
-        if (opId != null) _detail.Show(opId);
+        if (opId != null)
+        {
+            _dismissed.Remove(opId);
+            _pinned.Add(opId);
+            if (LinuxOpsMonitor.Ops.FirstOrDefault(o => o.Id == opId) is { } op) SelectSection(op.Category == ServerSection ? ServerSection : ComputerSection);
+            _detail.Show(opId);
+        }
+        else if (starting) SelectSection(ComputerSection);
         Refresh();
     }
 
     string? _pendingHost;
     DateTimeOffset _pendingSince;
+
+    void SelectSection(string section)
+    {
+        _section = section;
+        _rendering = true;
+        try { (section == ServerSection ? _serverTab : _computerTab).IsChecked = true; }
+        finally { _rendering = false; }
+    }
 
     void Open(bool open)
     {
@@ -457,35 +543,113 @@ public sealed class ActivityBar
         if (open) LinuxOpsMonitor.Kick();
     }
 
+    bool Visible(LinuxOperationView o)
+    {
+        if (o.IsRunning || _pinned.Contains(o.Id)) return true;
+        if (_dismissed.Contains(o.Id)) return false;
+        var age = DateTimeOffset.Now - (o.Finished ?? o.Started);
+        return o.State == LinuxOperationState.Succeeded ? age < KeepSucceeded : age < KeepFailed;
+    }
+
+    static string SectionOf(LinuxOperationView o) => o.Category == ServerSection ? ServerSection : ComputerSection;
+
+    /// <summary>Windows computers whose agents report they're installing or updating something right now.</summary>
+    static List<ClientView> BusyAgents() =>
+        ServerContext.Snapshot?.Clients.Where(c => c.Online && c.Record.Busy && !c.IsServer).OrderBy(c => c.Name).ToList() ?? new();
+
     void Refresh()
     {
         var ops = LinuxOpsMonitor.Ops;
-        var running = ops.Count(o => o.IsRunning);
-        _toggle.Visibility = ops.Count > 0 || _toggle.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-        _toggleText.Text = running > 0 ? $"▲ Tasks · {running} running" : $"▲ Tasks ({ops.Count})";
+        var agents = BusyAgents();
+        var shown = ops.Where(Visible).ToList();
+        var runningServer = ops.Count(o => o.IsRunning && SectionOf(o) == ServerSection);
+        var runningComputers = ops.Count(o => o.IsRunning && SectionOf(o) == ComputerSection) + agents.Count;
+        var running = runningServer + runningComputers;
+        var visibleServer = shown.Count(o => SectionOf(o) == ServerSection);
+        var visibleComputers = shown.Count(o => SectionOf(o) == ComputerSection) + agents.Count;
+
+        _toggleText.Text = running > 0 ? $"▲ Tasks · {running} running" : visibleServer + visibleComputers > 0 ? $"▲ Tasks ({visibleServer + visibleComputers})" : "▲ Tasks";
         if (running > 0) { if (_toggleSpin.Content == null) _toggleSpin.Content = new Spinner(12); }
         else _toggleSpin.Content = null;
+        _serverTab.Content = SectionLabel("Software Centre", runningServer, visibleServer);
+        _computerTab.Content = SectionLabel("Computers", runningComputers, visibleComputers);
+        // Clearing only makes sense when nothing's running (so a running task can't be hidden by accident).
+        _clear.Visibility = running == 0 && shown.Any(o => !o.IsRunning) ? Visibility.Visible : Visibility.Collapsed;
 
-        if (_pendingHost != null && LinuxOpsMonitor.LatestFor(_pendingHost) is { } started && started.Started >= _pendingSince)
+        // A task just started: follow it (and its section) when it appears.
+        if (_pendingHost != null)
         {
-            _detail.Show(started.Id);
-            _pendingHost = null;
+            var started = ops.Where(o => o.Started >= _pendingSince && (_pendingHost.Length == 0 || o.HostId == _pendingHost)).OrderByDescending(o => o.Started).FirstOrDefault();
+            if (started != null)
+            {
+                _pinned.Add(started.Id);
+                SelectSection(SectionOf(started));
+                _detail.Show(started.Id);
+                _pendingHost = null;
+            }
+            else if (DateTimeOffset.Now - _pendingSince > TimeSpan.FromMinutes(1)) _pendingHost = null;
         }
-        var shown = ops.Where(o => _filter.SelectedIndex switch { 1 => o.IsRunning, 2 => o.State == LinuxOperationState.Failed, _ => true })
-            .OrderByDescending(o => o.IsRunning).ThenByDescending(o => o.Started).Take(150).ToList();
+
+        var rows = new List<Row>();
+        if (_section == ComputerSection) rows.AddRange(agents.Select(a => new Row(null, a)));
+        rows.AddRange(shown.Where(o => SectionOf(o) == _section).OrderByDescending(o => o.IsRunning).ThenByDescending(o => o.Started).Take(150).Select(o => new Row(o, null)));
+
         _rendering = true;
         try
         {
-            var rows = shown.Select(Item).ToList();
-            _list.ItemsSource = rows;
-            if (_detail.OpId == null && shown.FirstOrDefault() is { } first) _detail.Show(first.Id);
-            _list.SelectedItem = rows.FirstOrDefault(r => (r.Tag as LinuxOperationView)?.Id == _detail.OpId);
+            var items = rows.Select(Item).ToList();
+            _list.ItemsSource = items;
+            _emptyText.Text = _section == ServerSection
+                ? "Software Centre isn't doing anything in the background right now. Catalogue and cache refreshes, repository syncs, vulnerability scans and compliance assessments show here while they run."
+                : "No computer is doing anything right now. Linux tasks and Windows agents installing or updating software show here while they run.";
+            _emptyText.Visibility = items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (_detail.OpId != null && !shown.Any(o => o.Id == _detail.OpId) && !_pinned.Contains(_detail.OpId)) _detail.Show(null);
+            if (_detail.OpId == null && _selectedAgent == null && rows.FirstOrDefault() is { } first)
+            {
+                if (first.Op != null) _detail.Show(first.Op.Id);
+                else if (first.Agent != null) { _selectedAgent = first.Agent.Id; ShowAgent(first.Agent); }
+            }
+            if (_selectedAgent != null && agents.FirstOrDefault(a => a.Id == _selectedAgent) is { } sel) ShowAgent(sel);
+            else if (_selectedAgent != null) { _selectedAgent = null; _detail.Show(null); }
+            _list.SelectedItem = items.FirstOrDefault(r => r.Tag is LinuxOperationView o ? o.Id == _detail.OpId : r.Tag is ClientView c && c.Id == _selectedAgent);
         }
         finally { _rendering = false; }
     }
 
-    FrameworkElement Item(LinuxOperationView o)
+    static object SectionLabel(string name, int running, int visible)
     {
+        var p = new StackPanel { Orientation = Orientation.Horizontal };
+        if (running > 0) p.Children.Add(new Spinner(11) { Margin = new Thickness(0, 0, 5, 0) });
+        p.Children.Add(new TextBlock { Text = visible > 0 ? $"{name} ({visible})" : name, VerticalAlignment = VerticalAlignment.Center });
+        return p;
+    }
+
+    void ShowAgent(ClientView c) =>
+        _detail.ShowMessage($"{c.Name} (Windows)\n\n{c.Record.Activity ?? "Installing or updating software"}\n\n" +
+                            "Windows agents do the work themselves and report what they're doing at each check-in; the results appear on the Computers page and in the Activity log.");
+
+    FrameworkElement Item(Row row)
+    {
+        if (row.Agent is { } a)
+        {
+            var ap = new DockPanel { Margin = new Thickness(2, 4, 2, 4), Tag = a };
+            var spin = new Spinner(13) { Margin = new Thickness(0, 2, 8, 0), VerticalAlignment = VerticalAlignment.Top, Width = 14 };
+            DockPanel.SetDock(spin, Dock.Left);
+            ap.Children.Add(spin);
+            var badge = new TextBlock { Text = "Windows", FontSize = 11, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(6, 2, 0, 0) };
+            badge.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
+            DockPanel.SetDock(badge, Dock.Right);
+            ap.Children.Add(badge);
+            var at = new StackPanel();
+            at.Children.Add(new TextBlock { Text = a.Name, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+            var act = new TextBlock { Text = a.Record.Activity ?? "Installing or updating software", TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 11.5 };
+            act.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
+            at.Children.Add(act);
+            ap.Children.Add(at);
+            return ap;
+        }
+
+        var o = row.Op!;
         var panel = new DockPanel { Margin = new Thickness(2, 4, 2, 4), Tag = o };
         var icon = o.IsRunning ? (FrameworkElement)new Spinner(13) : new TextBlock
         {
@@ -502,11 +666,11 @@ public sealed class ActivityBar
         DockPanel.SetDock(time, Dock.Right);
         panel.Children.Add(time);
         var text = new StackPanel();
-        text.Children.Add(new TextBlock { Text = $"{o.HostName}: {o.Title}", FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+        text.Children.Add(new TextBlock { Text = SectionOf(o) == ServerSection ? o.Title : $"{o.HostName}: {o.Title}", FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
         var done = o.Stages.Count(s => s.State is TaskStageState.Done or TaskStageState.Skipped);
         var detail = new TextBlock
         {
-            Text = o.IsRunning ? $"{o.Step} · stage {Math.Min(done + 1, Math.Max(1, o.Stages.Count))} of {o.Stages.Count}" : o.Result ?? "",
+            Text = o.IsRunning ? (o.Stages.Count > 1 ? $"{o.Step} · stage {Math.Min(done + 1, o.Stages.Count)} of {o.Stages.Count}" : o.Step) : o.Result ?? "",
             TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 11.5,
         };
         detail.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
@@ -518,6 +682,12 @@ public sealed class ActivityBar
     void OnFinished(LinuxOperationView op)
     {
         Refresh();
+        if (SectionOf(op) == ServerSection)
+        {
+            if (op.State == LinuxOperationState.Failed)
+                MainWindow.Current?.ShowBanner("danger", $"{op.Title} failed — {op.Result}", "Show details", () => { MainWindow.Current?.HideBanner(); Show(op.Id); });
+            return;
+        }
         if (op.RestartNeeded && op.State != LinuxOperationState.Running)
             MainWindow.Current?.ShowBanner("warning", $"{op.HostName} needs a restart to finish installing updates. {op.Result}", "Restart now", async () =>
             {
@@ -532,4 +702,10 @@ public sealed class ActivityBar
         else if (op.State == LinuxOperationState.Failed)
             MainWindow.Current?.ShowBanner("danger", $"{op.HostName}: {op.Title} failed — {op.Result}", "Show details", () => { MainWindow.Current?.HideBanner(); Show(op.Id); });
     }
+}
+
+/// <summary>Lets the Tasks bar open the Activity log on its task history.</summary>
+public static class ActivityPageTasks
+{
+    public static bool Requested { get; set; }
 }

@@ -33,16 +33,82 @@ public partial class ActivityPage : UserControl, IPage
         if (MainWindow.Current?.Mode != AppMode.Server) ((ComboBoxItem)SourceFilter.Items[1]).Visibility = Visibility.Collapsed;
         if (MainWindow.Current?.Mode != AppMode.Client) ((ComboBoxItem)SourceFilter.Items[2]).Visibility = Visibility.Collapsed;
         if (MainWindow.Current?.Mode != AppMode.Server) ((ComboBoxItem)SourceFilter.Items[5]).Visibility = Visibility.Collapsed;
+        if (MainWindow.Current?.Mode != AppMode.Server) ((ComboBoxItem)SourceFilter.Items[6]).Visibility = Visibility.Collapsed;
 
         LoadLocal();
         AuditLog.EntryAdded += e => Dispatcher.BeginInvoke(() => { if (_filePrefix == null) Add(e); });
         _tail.Tick += (_, _) => TailFiles();
     }
 
-    public Task OnShownAsync()
+    public async Task OnShownAsync()
     {
+        if (ActivityPageTasks.Requested)
+        {
+            ActivityPageTasks.Requested = false;
+            if (SourceFilter.SelectedIndex != 6) SourceFilter.SelectedIndex = 6; else await LoadTasksAsync();
+        }
         Scroll();
-        return Task.CompletedTask;
+    }
+
+    // ------------------------------------------------------------------ task history
+
+    public sealed record TaskRow(Core.Linux.LinuxOperationView Op)
+    {
+        public DateTimeOffset Started => Op.Started;
+        public string Section => Op.Category;
+        public string Source => Op.HostName;
+        public string Title => Op.Title;
+        public string Took => Op.IsRunning ? "running" : Core.Linux.LinuxOperations.Elapsed(Op);
+        public string Outcome => Op.IsRunning ? Op.Step : Op.Result ?? "";
+        public string StateText => Op.State switch { Core.Linux.LinuxOperationState.Running => "Running", Core.Linux.LinuxOperationState.Succeeded => "Succeeded", Core.Linux.LinuxOperationState.Failed => "Failed", _ => "Stopped" };
+        public string Tone => Op.State switch { Core.Linux.LinuxOperationState.Running => "info", Core.Linux.LinuxOperationState.Succeeded => "success", Core.Linux.LinuxOperationState.Failed => "danger", _ => "warning" };
+    }
+
+    List<TaskRow> _tasks = new();
+    bool TasksMode => SourceFilter.SelectedIndex == 6;
+
+    async Task LoadTasksAsync()
+    {
+        var hours = int.TryParse((TaskWindow.SelectedItem as ComboBoxItem)?.Tag as string, out var h) ? h : 24;
+        Info.Text = "Loading task history…";
+        var list = await ServerContext.GetAsync(c => c.TaskHistoryAsync(hours));
+        if (!TasksMode) return;
+        _tasks = (list ?? new()).Select(o => new TaskRow(o)).ToList();
+        ApplyTaskFilter();
+    }
+
+    void ApplyTaskFilter()
+    {
+        var f = Filter.Text.Trim();
+        var shown = _tasks.Where(t => LevelFilter.SelectedIndex switch
+            {
+                1 => t.Op.State is Core.Linux.LinuxOperationState.Failed or Core.Linux.LinuxOperationState.Stopped,
+                2 => t.Op.State == Core.Linux.LinuxOperationState.Failed,
+                3 => t.Op.State == Core.Linux.LinuxOperationState.Succeeded,
+                _ => true,
+            })
+            .Where(t => f.Length == 0 || t.Title.Contains(f, StringComparison.OrdinalIgnoreCase) || t.Source.Contains(f, StringComparison.OrdinalIgnoreCase) || t.Outcome.Contains(f, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        TasksTable.ItemsSource = shown;
+        Info.Text = $"{shown.Count:N0} task(s) started in the {((TaskWindow.SelectedItem as ComboBoxItem)?.Content as string ?? "").ToLowerInvariant()} · double-click a task for its stages and output · task output is kept for 30 days";
+    }
+
+    async void TaskWindow_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (IsLoaded && TasksMode) await LoadTasksAsync();
+    }
+
+    void TasksTable_DoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (TasksTable.SelectedItem is not TaskRow row) return;
+        var view = new TaskDetailView { Margin = new Thickness(16) };
+        var w = new Window
+        {
+            Title = $"{row.Source}: {row.Title}", Width = 1000, Height = 560, Owner = Window.GetWindow(this), WindowStartupLocation = WindowStartupLocation.CenterOwner, Content = view,
+        };
+        w.SetResourceReference(Window.BackgroundProperty, "SurfaceBrush");
+        w.Loaded += (_, _) => view.Show(row.Op.Id, row.Op);
+        w.Show();
     }
 
     void LoadLocal()
@@ -86,11 +152,25 @@ public partial class ActivityPage : UserControl, IPage
         return f.Length == 0 || e.Message.Contains(f, StringComparison.OrdinalIgnoreCase) || e.Category.Contains(f, StringComparison.OrdinalIgnoreCase);
     }
 
-    void Filter_Changed(object sender, RoutedEventArgs e) => _view?.Refresh();
+    void Filter_Changed(object sender, RoutedEventArgs e)
+    {
+        if (TasksTable != null && TasksMode) { ApplyTaskFilter(); return; }
+        _view?.Refresh();
+    }
 
     void Source_Changed(object sender, SelectionChangedEventArgs e)
     {
         if (_view == null) return;
+        var tasks = TasksMode;
+        TasksTable.Visibility = TaskWindow.Visibility = tasks ? Visibility.Visible : Visibility.Collapsed;
+        Table.Visibility = AutoScroll.Visibility = ShowDetail.Visibility = tasks ? Visibility.Collapsed : Visibility.Visible;
+        if (tasks)
+        {
+            _tail.Stop();
+            _filePrefix = "tasks";
+            _ = LoadTasksAsync();
+            return;
+        }
         _filePrefix = SourceFilter.SelectedIndex switch { 1 or 5 => "server", 2 => "agent", 3 => "setup", 4 => "autoupdate", _ => null };
         _linuxOnly = SourceFilter.SelectedIndex == 5;
         _fileOffsets.Clear();
@@ -133,6 +213,16 @@ public partial class ActivityPage : UserControl, IPage
 
     void Export_Click(object sender, RoutedEventArgs e)
     {
+        if (TasksMode)
+        {
+            var save = new Microsoft.Win32.SaveFileDialog { Filter = "CSV file|*.csv", FileName = $"SoftwareCentre-tasks-{DateTime.Now:yyyyMMdd-HHmm}.csv" };
+            if (save.ShowDialog() != true) return;
+            var csv = new StringBuilder("Started,Finished,Result,Section,Source,Task,Trigger,Took,Exit code,Outcome\r\n");
+            foreach (var t in TasksTable.ItemsSource?.Cast<TaskRow>() ?? Enumerable.Empty<TaskRow>())
+                csv.Append($"{t.Op.Started:O},{t.Op.Finished:O},{t.StateText},{Csv(t.Section)},{Csv(t.Source)},{Csv(t.Title)},{Csv(t.Op.Trigger)},{Csv(t.Took)},{t.Op.ExitCode},{Csv(t.Outcome)}\r\n");
+            File.WriteAllText(save.FileName, csv.ToString(), Encoding.UTF8);
+            return;
+        }
         var dlg = new Microsoft.Win32.SaveFileDialog { Filter = "CSV file|*.csv", FileName = $"SoftwareCentre-activity-{DateTime.Now:yyyyMMdd-HHmm}.csv" };
         if (dlg.ShowDialog() != true) return;
         var sb = new StringBuilder("Timestamp,Level,Category,Message,User,Machine\r\n");

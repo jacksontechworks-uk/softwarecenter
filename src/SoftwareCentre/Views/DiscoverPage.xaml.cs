@@ -41,7 +41,11 @@ public partial class DiscoverPage : UserControl, IPage
             Suggestions.Children.Add(b);
         }
         UpdateInfo();
-        if (MainWindow.Current?.Mode == AppMode.Server) PlatformPanel.Visibility = Visibility.Visible;
+        if (MainWindow.Current?.Mode == AppMode.Server)
+        {
+            PlatformPanel.Visibility = Visibility.Visible;
+            Platform_Checked(this, new RoutedEventArgs());
+        }
     }
 
     public Task OnShownAsync()

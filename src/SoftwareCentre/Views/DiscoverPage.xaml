@@ -32,14 +32,21 @@
                 </StackPanel>
                 <Border x:Name="PlatformPanel" DockPanel.Dock="Left" Margin="0,0,10,0" Background="{DynamicResource NeutralSoftBrush}" CornerRadius="7" Padding="2" VerticalAlignment="Center" Visibility="Collapsed">
                     <StackPanel Orientation="Horizontal">
-                        <RadioButton x:Name="PlatformWindows" Style="{StaticResource Segment}" GroupName="platform" Content="Windows" IsChecked="True" Checked="Platform_Checked" />
-                        <RadioButton x:Name="PlatformLinux" Style="{StaticResource Segment}" GroupName="platform" Content="Linux" Checked="Platform_Checked"
-                                     ToolTip="Search Linux repositories (through your managed Linux computers, or public package indexes) to check package names and add them to Linux policies" />
+                        <RadioButton x:Name="PlatformWindows" Style="{StaticResource ColorSegment}" GroupName="platform" Content="Windows" IsChecked="True" Checked="Platform_Checked"
+                                     ToolTip="Search the Windows catalogues (winget and Chocolatey)">
+                            <RadioButton.Tag><SolidColorBrush Color="#0078D4" /></RadioButton.Tag>
+                        </RadioButton>
+                        <RadioButton x:Name="PlatformLinux" Style="{StaticResource ColorSegment}" GroupName="platform" Content="Linux" Checked="Platform_Checked"
+                                     ToolTip="Search Linux repositories (through your managed Linux computers, or public package indexes) to check package names and add them to Linux policies">
+                            <RadioButton.Tag><SolidColorBrush Color="#E95420" /></RadioButton.Tag>
+                        </RadioButton>
                     </StackPanel>
                 </Border>
                 <Grid>
                     <TextBox x:Name="QueryBox" Padding="34,8,8,8" KeyDown="QueryBox_KeyDown" TextChanged="QueryBox_TextChanged" />
-                    <TextBlock Text="&#xE721;" Style="{StaticResource Icon}" Foreground="{DynamicResource TextMutedBrush}" Margin="11,0,0,0" HorizontalAlignment="Left" IsHitTestVisible="False" />
+                    <!-- Coloured edge and icon: which repository you're searching (Windows blue, Linux orange) -->
+                    <Border x:Name="SearchEdge" Width="4" HorizontalAlignment="Left" CornerRadius="4,0,0,4" Background="#0078D4" IsHitTestVisible="False" Visibility="Collapsed" />
+                    <TextBlock x:Name="SearchIcon" Text="&#xE721;" Style="{StaticResource Icon}" Foreground="{DynamicResource TextMutedBrush}" Margin="11,0,0,0" HorizontalAlignment="Left" IsHitTestVisible="False" />
                     <TextBlock x:Name="Placeholder" Text="Search for software, e.g. Chrome, 7-Zip, VLC, Notepad++…" Foreground="{DynamicResource TextMutedBrush}"
                                Margin="36,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False" />
                 </Grid>

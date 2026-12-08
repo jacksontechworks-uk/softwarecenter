@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Media;
 using SoftwareCentre.Core.Linux;
 using SoftwareCentre.Core.Packages;
 using SoftwareCentre.Core.Protocol;
@@ -19,7 +20,13 @@ public partial class DiscoverPage
         LinuxSources.Visibility = LinuxActions.Visibility = linux ? Visibility.Visible : Visibility.Collapsed;
         LinuxResultsBorder.Visibility = linux && LinuxResults.Items.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         Results.Visibility = linux ? Visibility.Collapsed : Visibility.Visible;
-        Placeholder.Text = linux ? "Search Linux packages, e.g. htop, nginx, git, python3…" : "Search for software, e.g. Chrome, 7-Zip, VLC, Notepad++…";
+        Placeholder.Text = linux ? "Search Linux repositories, e.g. htop, nginx, git, python3…" : "Search Windows software (winget, Chocolatey), e.g. Chrome, 7-Zip, VLC…";
+        // Make it obvious which repository is being searched.
+        var colour = new SolidColorBrush(linux ? Color.FromRgb(0xE9, 0x54, 0x20) : Color.FromRgb(0x00, 0x78, 0xD4));
+        colour.Freeze();
+        SearchEdge.Background = colour;
+        SearchEdge.Visibility = PlatformPanel.Visibility;
+        SearchIcon.Foreground = colour;
         EmptyState.Visibility = (linux ? LinuxResults.Items.Count : _rows.Count) == 0 ? Visibility.Visible : Visibility.Collapsed;
         EmptyTitle.Text = linux ? "Find Linux packages" : "Find software";
         EmptyText.Text = linux

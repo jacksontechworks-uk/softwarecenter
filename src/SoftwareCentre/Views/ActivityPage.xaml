@@ -35,6 +35,13 @@
                     <ComboBoxItem Content="Agent setup" />
                     <ComboBoxItem Content="Scheduled auto-updates" />
                     <ComboBoxItem Content="Linux computers" />
+                    <ComboBoxItem Content="Tasks (history)" />
+                </ComboBox>
+                <ComboBox x:Name="TaskWindow" Width="140" Margin="10,0,0,0" Visibility="Collapsed" SelectionChanged="TaskWindow_Changed" ToolTip="Show tasks started within this time">
+                    <ComboBoxItem Content="Last hour" Tag="1" />
+                    <ComboBoxItem Content="Last 24 hours" Tag="24" IsSelected="True" />
+                    <ComboBoxItem Content="Last 7 days" Tag="168" />
+                    <ComboBoxItem Content="Last 30 days" Tag="720" />
                 </ComboBox>
                 <CheckBox x:Name="ShowDetail" Content="Show installer output" Margin="14,0,0,0" Checked="Filter_Changed" Unchecked="Filter_Changed" />
             </StackPanel>
@@ -62,6 +69,27 @@
                              Visibility="{Binding Detail, Converter={StaticResource NullToCollapsed}}" />
                 </DataTemplate>
             </DataGrid.RowDetailsTemplate>
+        </DataGrid>
+
+        <!-- Task history: Software Centre's own tasks and computer tasks, finished or running. Double-click for stages and output. -->
+        <DataGrid x:Name="TasksTable" Grid.Row="1" RowHeight="32" SelectionMode="Single" Visibility="Collapsed" MouseDoubleClick="TasksTable_DoubleClick">
+            <DataGrid.Columns>
+                <DataGridTextColumn Header="Started" Binding="{Binding Started, StringFormat='dd MMM HH:mm:ss'}" Width="130" />
+                <DataGridTemplateColumn Header="Result" Width="100">
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <Border Style="{StaticResource Badge}" Background="{Binding Tone, Converter={StaticResource ToneSoft}}">
+                                <TextBlock Text="{Binding StateText}" FontSize="11" Foreground="{Binding Tone, Converter={StaticResource Tone}}" />
+                            </Border>
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+                <DataGridTextColumn Header="Section" Binding="{Binding Section}" Width="120" />
+                <DataGridTextColumn Header="Computer / source" Binding="{Binding Source}" Width="170" />
+                <DataGridTextColumn Header="Task" Binding="{Binding Title}" Width="220" />
+                <DataGridTextColumn Header="Took" Binding="{Binding Took}" Width="80" />
+                <DataGridTextColumn Header="Outcome" Binding="{Binding Outcome}" Width="*" />
+            </DataGrid.Columns>
         </DataGrid>
 
         <TextBlock x:Name="Info" Grid.Row="2" Style="{StaticResource Caption}" Margin="0,8,0,0" />

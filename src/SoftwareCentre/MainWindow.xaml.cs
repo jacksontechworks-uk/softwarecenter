@@ -640,18 +640,18 @@ public partial class MainWindow : Window
         var snap = ServerContext.Snapshot!;
         var pendingClients = snap.Clients.Count(c => c.Record.Status == ClientStatus.Pending);
         var pendingReviews = snap.Reviews.Count(r => r.Status == ReviewStatus.Pending);
-        var unreachable = snap.Clients.Where(c => c.Record.Status == ClientStatus.Approved && !c.Online).ToList();
         SetBadge("clients", pendingClients);
         SetBadge("review", pendingReviews);
         SetBadge("notifications", snap.UnreadNotifications);
 
+        // Counts only: a list of names doesn't scale (the Computers page has the detail).
         var agents = snap.Clients.Where(c => c.Record.Status == ClientStatus.Approved && !c.IsServer).ToList();
+        var online = agents.Count(c => c.Online) + snap.LinuxHosts.Count(h => h.Reachable);
+        var offline = agents.Count(c => !c.Online) + snap.LinuxHosts.Count(h => !h.Reachable);
         AgentCounts.Visibility = Visibility.Visible;
-        OnlineCount.Text = $"{agents.Count(c => c.Online)} connected";
-        OfflineCount.Text = $"{unreachable.Count(c => !c.IsServer)} disconnected";
-        AgentCounts.ToolTip = unreachable.Count > 0
-            ? "Disconnected:\n" + string.Join("\n", unreachable.Take(15).Select(c => $"{c.Name} (last seen {Ui.Relative(c.Record.LastSeen)})")) + (unreachable.Count > 15 ? "\n…" : "") + "\n\nClick to open Computers."
-            : "All agents are connected. Click to open Computers.";
+        OnlineCount.Text = $"{online} online";
+        OfflineCount.Text = $"{offline} offline";
+        AgentCounts.ToolTip = "Computers online and offline (Windows agents and Linux computers). Click to open Computers.";
 
         // Space used on this server by the update cache and the local repository.
         StoragePanel.Visibility = Visibility.Visible;
