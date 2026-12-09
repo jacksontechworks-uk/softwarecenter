@@ -1,3 +1,4 @@
+using SoftwareCentre.Core.Agent;
 using SoftwareCentre.Core.Compliance;
 using SoftwareCentre.Core.Linux;
 using SoftwareCentre.Core.Packages;
@@ -397,6 +398,87 @@ Section("Folders under a policy keep their computers in that policy");
     Json.WriteFile(Path.Combine(bdir, "state.json"), broken);
     var repaired = new ServerStore(Path.Combine(bdir, "state.json")).PoliciesSnapshot();
     Check(repaired.First(n => n.Id == "b").InheritParent, "a folder cut off from its policy is repaired at start-up");
+}
+
+// ------------------------------------------------------------------ troubleshooting, recheck and run modes (1.0.9.1)
+
+Section("Troubleshooting: why a deployment failed");
+{
+    var vc = Troubleshooter.Diagnose(PackageSource.Winget, unchecked((int)0xC0000135), "winget exited with 0xC0000135.");
+    Check(vc.Code == ProblemCode.VcRuntimeMissing && vc.AutoFix && vc.Fix == FixAction.InstallVcRuntime, "0xC0000135 = Visual C++ runtime missing, fixed automatically");
+    Check(Troubleshooter.Diagnose(PackageSource.Winget, -1, "winget exited with 0xC0000135.").Code == ProblemCode.VcRuntimeMissing, "recognised from the message of older agents too");
+    Check(Troubleshooter.Diagnose(PackageSource.Winget, -1073741515, "").Code == ProblemCode.VcRuntimeMissing, "recognised from the signed exit code");
+    Check(Troubleshooter.Diagnose(PackageSource.Winget, unchecked((int)0x8A150014), "No package found matching input criteria.").Code == ProblemCode.PackageNotFound, "package not found");
+    Check(Troubleshooter.Diagnose(PackageSource.Winget, 1618, "").Code == ProblemCode.InstallInProgress, "1618 = another installation in progress");
+    Check(Troubleshooter.Diagnose(PackageSource.Winget, unchecked((int)0xC0000142), "").Fix == FixAction.UseHybridMode, "0xC0000142 suggests Hybrid run mode");
+    Check(Troubleshooter.Diagnose(PackageSource.Winget, 1234567, "something odd").Code == ProblemCode.Unknown, "unknown failures are labelled as such (not guessed)");
+    Check(Enum.GetValues<ProblemCode>().All(c => Troubleshooter.Describe(c).Why.Length > 0 && Troubleshooter.Describe(c).WhatToDo.Length > 0), "every cause explains why and what to do");
+}
+
+Section("Recheck re-applies policies to computers in folders below");
+{
+    var p1 = Policy("p1", "Office");
+    p1.Items.Add(new SoftwareItem { Source = PackageSource.Winget, Id = "Mozilla.Firefox", Name = "Firefox" });
+    var f1 = Folder("f1", "Finance", "p1");
+    var oldAgent = Client("c1", "f1");
+    oldAgent.AgentVersion = "1.0.9";
+    var newAgent = Client("c2", "f1");
+    newAgent.Capabilities = new() { "actions-2", "runmode-1" };
+    var other = Client("c3", "p9");
+    var pl = Policy("pl", "Servers", linux: true);
+    var host = new LinuxHost { Id = "h1", Name = "web01", PolicyNodeId = "pl" };
+    var (store, _, _) = Server(new ServerState { Policies = new() { p1, f1, pl, Policy("p9", "Other") }, Clients = new() { oldAgent, newAgent, other }, LinuxHosts = new() { host } });
+    var outcome = store.Recheck(new[] { "p1" }, Array.Empty<string>(), "tester");
+    var clients = store.ClientsSnapshot();
+    Check(clients.First(c => c.Id == "c1").PendingActions.Any(a => a.Type == AgentActionType.Install && a.Item?.Id == "Mozilla.Firefox" && a.Trigger == "Recheck by tester"),
+        "older agent: the missing app is queued for installation (no need to re-add it to the policy)");
+    Check(clients.First(c => c.Id == "c2").PendingActions.Any(a => a.Type == AgentActionType.Recheck), "1.0.9.1 agent: told to re-apply its policy");
+    Check(clients.First(c => c.Id == "c3").PendingActions.Count == 0, "computers outside the policy are left alone");
+    Check(outcome.Agents == 1 && outcome.OlderAgents == 1 && outcome.LinuxHostIds.Count == 0, "Recheck covers folders at any depth below the policy");
+    Check(store.Recheck(new[] { "pl" }, Array.Empty<string>(), "tester").LinuxHostIds.SequenceEqual(new[] { "h1" }), "Linux computers in the policy are checked");
+
+    var me1 = store.Authenticate("Bearer c1:token-c1")!;
+    var r1 = store.CheckIn(me1, new CheckInRequest(), null);
+    Check(r1.Actions.All(a => a.Type != AgentActionType.Recheck), "new job types are never sent to agents that can't read them");
+    var me2 = store.Authenticate("Bearer c2:token-c2")!;
+    var r2 = store.CheckIn(me2, new CheckInRequest { Capabilities = new() { "actions-2", "runmode-1" } }, null);
+    Check(r2.Actions.Any(a => a.Type == AgentActionType.Recheck), "…and are sent to agents that can");
+
+    // A failure with 0xC0000135: explained, recorded on the computer, with a Fix it suggestion.
+    var notes = new List<NotificationItem>();
+    store.NotifyItem = notes.Add;
+    store.ReportResults(me1, new ResultReport { Results = new() { new DeploymentResult { Source = PackageSource.Winget, Id = "Mozilla.Firefox", Name = "Mozilla Firefox (en-US)", Action = PackageAction.Install, Success = false, ExitCode = -1, Message = "winget exited with 0xC0000135." } } });
+    Check(notes.Count == 1 && notes[0].Cause == "VcRuntimeMissing" && notes[0].Fix == "InstallVcRuntime" && notes[0].Body.Contains("Why:") && notes[0].ClientId == "c1",
+        "the failure notification says why, what to do, and which computer and package (for Retry and Fix it)");
+    Check(store.ClientsSnapshot().First(c => c.Id == "c1").Problems.Any(p => p.Code == "VcRuntimeMissing"), "the problem is recorded on the computer");
+
+    var fixOld = store.QueueFix(new[] { "c1" }, FixAction.InstallVcRuntime, "tester");
+    Check(store.ClientsSnapshot().First(c => c.Id == "c1").PendingActions.Any(a => a.Type == AgentActionType.UpdateAgent) && fixOld[0].Contains("updated"),
+        "Fix it on an older agent updates the agent (which then fixes it by itself)");
+    store.QueueFix(new[] { "c2" }, FixAction.InstallVcRuntime, "tester");
+    Check(store.ClientsSnapshot().First(c => c.Id == "c2").PendingActions.Any(a => a.Type == AgentActionType.Remediate && a.Fix == "InstallVcRuntime"), "Fix it on a 1.0.9.1 agent queues the fix");
+    Check(store.Retry("c1", PackageSource.Winget, "Mozilla.Firefox", PackageAction.Install, "tester") == null
+          && store.ClientsSnapshot().First(c => c.Id == "c1").PendingActions.Count(a => a.Trigger == "Retry by tester") == 1, "Retry queues the failed job again");
+}
+
+Section("Agent run mode: server and workstation");
+{
+    var cfg = new SoftwareCentre.Core.Agent.AgentConfig();
+    Check(cfg.EffectiveRunMode() == (AgentRunMode.System, "default"), "System by default");
+    cfg.ServerRunMode = AgentRunMode.Hybrid; cfg.ServerRunModeAt = now.AddHours(-1);
+    Check(cfg.EffectiveRunMode() == (AgentRunMode.Hybrid, "server"), "the server's choice applies");
+    cfg.LocalRunMode = AgentRunMode.UserSession; cfg.LocalRunModeAt = now;
+    Check(cfg.EffectiveRunMode() == (AgentRunMode.UserSession, "workstation"), "a newer change on the workstation wins");
+    cfg.ServerRunModeAt = now.AddMinutes(1);
+    Check(cfg.EffectiveRunMode().Mode == AgentRunMode.Hybrid, "a newer change on the server wins");
+    cfg.ServerRunModeAt = now.AddHours(-5); cfg.RunModeLocked = true;
+    Check(cfg.EffectiveRunMode() == (AgentRunMode.Hybrid, "server"), "when the server locks it, the workstation can't override it");
+
+    var (store, _, _) = Server(new ServerState { Policies = new() { Policy("p1", "Office") }, Clients = new() { Client("c1", "p1") } });
+    store.SetRunMode(new[] { "c1" }, AgentRunMode.Hybrid, true, "tester");
+    var resp = store.CheckIn(store.Authenticate("Bearer c1:token-c1")!, new CheckInRequest { RunMode = AgentRunMode.Hybrid, RunModeSource = "server" }, null);
+    Check(resp.RunMode == AgentRunMode.Hybrid && resp.RunModeLocked && resp.RunModeSetAt != null, "the server sends its run mode and lock to the agent");
+    Check(store.ClientsSnapshot()[0].ReportedRunMode == AgentRunMode.Hybrid && store.ClientsSnapshot()[0].RunModeSource == "server", "the agent's mode in effect is shown on the server");
 }
 
 // ------------------------------------------------------------------ the four independent states

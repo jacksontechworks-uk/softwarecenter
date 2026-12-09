@@ -52,6 +52,10 @@ public sealed class JobResult
     public int ExitCode { get; set; }
     public string Message { get; set; } = "";
     public bool RebootRequired { get; set; }
+    /// <summary>Why it failed (a ProblemCode name), what was done about it, and how it ran ("System" / "UserSession").</summary>
+    public string? Cause { get; set; }
+    public string? Remediation { get; set; }
+    public string? RanAs { get; set; }
 }
 
 public interface IPackageProvider

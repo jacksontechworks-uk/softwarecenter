@@ -67,6 +67,50 @@ public static class DependencyBootstrapper
         return false;
     }
 
+    /// <summary>Re-installs (as SYSTEM: re-provisions) App Installer and its dependencies even if winget is present.</summary>
+    public static async Task<(bool Ok, string Log)> RepairWingetAsync(CancellationToken ct = default)
+    {
+        AuditLog.Info("Dependencies", "Repairing App Installer (winget)…");
+        var log = new System.Text.StringBuilder();
+        var r = await ProcessRunner.RunPowerShellAsync(WingetScript, l => { log.AppendLine(l); AuditLog.Debug("Dependencies", l); }, TimeSpan.FromMinutes(20), ct);
+        PackageManager.Winget.Refresh();
+        return (r.Success && PackageManager.Winget.IsAvailable, (log + r.Error).Trim());
+    }
+
+    /// <summary>
+    /// Installs the Microsoft Visual C++ 2015–2022 Redistributable (x64/x86/arm64 to match Windows). winget needs it when
+    /// it runs as SYSTEM, outside App Installer's package context. Exit codes 0, 1638 (newer present) and 3010 are success.
+    /// </summary>
+    public static async Task<(bool Ok, string Message)> InstallVcRuntimeAsync(CancellationToken ct = default)
+    {
+        var arch = System.Runtime.InteropServices.RuntimeInformation.OSArchitecture switch
+        {
+            System.Runtime.InteropServices.Architecture.Arm64 => "arm64",
+            System.Runtime.InteropServices.Architecture.X86 => "x86",
+            _ => "x64",
+        };
+        var script = $$"""
+            $ErrorActionPreference = 'Stop'
+            $ProgressPreference = 'SilentlyContinue'
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+            $file = Join-Path $env:TEMP ('vc_redist-' + [guid]::NewGuid().ToString('N') + '.exe')
+            Invoke-WebRequest 'https://aka.ms/vs/17/release/vc_redist.{{arch}}.exe' -OutFile $file -UseBasicParsing
+            $sig = Get-AuthenticodeSignature $file
+            if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { Remove-Item $file -Force; Write-Output "The download isn't signed by Microsoft ($($sig.Status))."; exit 2 }
+            $p = Start-Process $file -ArgumentList '/install','/quiet','/norestart' -Wait -PassThru
+            Remove-Item $file -Force -ErrorAction SilentlyContinue
+            Write-Output "vc_redist exit code $($p.ExitCode)"
+            exit $p.ExitCode
+            """;
+        AuditLog.Info("Dependencies", $"Installing the Microsoft Visual C++ runtime ({arch})…");
+        var r = await ProcessRunner.RunPowerShellAsync(script, l => AuditLog.Debug("Dependencies", l), TimeSpan.FromMinutes(15), ct);
+        var ok = r.ExitCode is 0 or 1638 or 3010;
+        var msg = ok ? $"Installed the Microsoft Visual C++ runtime ({arch}){(r.ExitCode == 3010 ? "; a restart finishes it" : r.ExitCode == 1638 ? " (a newer version was already there)" : "")}."
+                     : $"Couldn't install the Visual C++ runtime: {(r.Output + " " + r.Error).Trim()}";
+        if (ok) AuditLog.Success("Dependencies", msg); else AuditLog.Error("Dependencies", msg);
+        return (ok, msg);
+    }
+
     /// <summary>Installs Chocolatey. Must run elevated (or as SYSTEM).</summary>
     public static async Task<bool> EnsureChocolateyAsync(string? installScriptUrl = null, CancellationToken ct = default)
     {

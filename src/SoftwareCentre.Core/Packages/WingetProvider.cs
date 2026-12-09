@@ -205,33 +205,69 @@ public sealed class WingetProvider : IPackageProvider
 
     public bool RequiresElevation(PackageJob job) => job.Scope == InstallScope.Machine && !SystemInfo.IsElevated;
 
-    public async Task<OperationResult> ExecuteAsync(PackageJob job, Action<string>? onLine, CancellationToken ct = default)
+    /// <summary>winget arguments for a job (<paramref name="scope"/> null = the package's default scope).</summary>
+    static string Args(PackageJob job, string? scope)
     {
-        if (!IsAvailable) return new OperationResult(false, -1, "winget is not installed on this system.");
         // A search result whose Id winget truncated ("Vendor.LongNa…") is matched by prefix instead of exactly.
         var exact = IsTruncated(job.Id) ? "" : " --exact";
         var id = ProcessRunner.Quote(job.Id.TrimEnd('\u2026', '.'));
-        var scope = job.Scope == InstallScope.Machine ? "machine" : "user";
         var version = string.IsNullOrWhiteSpace(job.Version) ? "" : $" --version {ProcessRunner.Quote(job.Version)}";
         if (job.AllowDowngrade) version += " --force";
-        string args = job.Action switch
+        return job.Action switch
         {
-            PackageAction.Install => $"install --id {id}{exact} --source winget --scope {scope} --silent --accept-package-agreements {Common}{version}",
+            PackageAction.Install => $"install --id {id}{exact} --source winget{(scope != null ? $" --scope {scope}" : "")} --silent --accept-package-agreements {Common}{version}",
             PackageAction.Upgrade => $"upgrade --id {id}{exact} --silent --accept-package-agreements {Common}{version}",
             PackageAction.Uninstall => $"uninstall --id {id}{exact} --silent {Common}",
             _ => throw new ArgumentOutOfRangeException(),
         };
+    }
 
-        var r = await Run(args, onLine, TimeSpan.FromMinutes(60), ct);
+    public async Task<OperationResult> ExecuteAsync(PackageJob job, Action<string>? onLine, CancellationToken ct = default)
+    {
+        if (!IsAvailable) return new OperationResult(false, -1, "winget is not installed on this system.");
+        var scope = job.Scope == InstallScope.Machine ? "machine" : "user";
+        var r = await Run(Args(job, scope), onLine, TimeSpan.FromMinutes(60), ct);
 
         // Some packages only ship a machine (or only a user) installer. Retry once without forcing scope.
         if (job.Action == PackageAction.Install && r.ExitCode == NoApplicableInstaller)
         {
             onLine?.Invoke($"No {scope}-scope installer is published for {job.Id}; retrying with the package's default scope.");
-            r = await Run($"install --id {id}{exact} --source winget --silent --accept-package-agreements {Common}{version}", onLine, TimeSpan.FromMinutes(60), ct);
+            r = await Run(Args(job, null), onLine, TimeSpan.FromMinutes(60), ct);
         }
 
         return Interpret(job, r);
+    }
+
+    /// <summary>
+    /// Runs the job with winget in the signed-in user's session (agent User session / Hybrid run modes). An administrator's
+    /// full token is used, so machine-wide installs still work; for a standard user the package's default scope is used
+    /// (often a per-user install). Returns null if nobody is signed in.
+    /// </summary>
+    public async Task<OperationResult?> ExecuteInUserSessionAsync(PackageJob job, Action<string>? onLine, CancellationToken ct = default)
+    {
+        var user = UserSession.Current();
+        if (user == null) return null;
+        var scope = job.Scope == InstallScope.Machine && user.Admin ? "machine" : null;
+        onLine?.Invoke($"Running winget in {user.Name}'s session{(user.Admin ? " (administrator)" : " (standard user: the package's default scope, which may be per-user)")}.");
+        var run = await UserSession.RunAsync("winget " + Args(job, scope), TimeSpan.FromMinutes(60), ct);
+        if (run == null) return null;
+        var r = run.Value.Result;
+        if (job.Action == PackageAction.Install && r.ExitCode == NoApplicableInstaller && scope != null)
+        {
+            var again = await UserSession.RunAsync("winget " + Args(job, null), TimeSpan.FromMinutes(60), ct);
+            if (again != null) r = again.Value.Result;
+        }
+        foreach (var line in r.Output.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 1).TakeLast(20)) onLine?.Invoke(line);
+        var result = Interpret(job, r);
+        return result with { Message = $"{result.Message} (ran in {user.Name}'s session)" };
+    }
+
+    /// <summary>Runs "winget --version" and returns the exit code and output (as this process, i.e. SYSTEM in the agent).</summary>
+    public async Task<ProcessResult?> SelfTestAsync(CancellationToken ct = default)
+    {
+        if (!IsAvailable) return null;
+        try { return await Run("--version", timeout: TimeSpan.FromSeconds(60), ct: ct); }
+        catch (Exception ex) { return new ProcessResult(-1, "", ex.Message); }
     }
 
     /// <summary>Installs from a local manifest file (server repository). Requires the LocalManifestFiles admin setting.</summary>

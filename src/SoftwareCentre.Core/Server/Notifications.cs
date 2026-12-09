@@ -84,6 +84,14 @@ public sealed class NotificationItem
     public string Body { get; set; } = "";
     public string? Computer { get; set; }
     public bool Read { get; set; }
+    // A failed deployment (1.0.9.1): which computer and package, why, and the suggested fix (for Retry / Fix it).
+    public string? ClientId { get; set; }
+    public Packages.PackageSource? Source { get; set; }
+    public string? PackageId { get; set; }
+    public string? PackageName { get; set; }
+    public Packages.PackageAction? Action { get; set; }
+    public string? Cause { get; set; }
+    public string? Fix { get; set; }
     /// <summary>Where it was sent (e.g. "email, ntfy"), filled in once delivered.</summary>
     public string? SentTo { get; set; }
 }
@@ -109,9 +117,12 @@ public sealed class NotificationHub
         _markSent = markSent;
     }
 
-    public void Raise(NotifyEvent ev, NotifySeverity severity, string title, string body, string? computer = null)
+    public void Raise(NotifyEvent ev, NotifySeverity severity, string title, string body, string? computer = null) =>
+        Raise(new NotificationItem { Event = ev, Severity = severity, Title = title, Body = body, Computer = computer });
+
+    public void Raise(NotificationItem item)
     {
-        var item = new NotificationItem { Event = ev, Severity = severity, Title = title, Body = body, Computer = computer };
+        var ev = item.Event;
         _store(item);
         var s = _settings();
         if ((s.Smtp.Enabled && s.EmailEvents.Contains(ev)) || (s.Ntfy.Enabled && s.NtfyEvents.Contains(ev)))

@@ -43,6 +43,19 @@ public sealed class ClientRecord
     public List<string> HeldActions { get; set; } = new();
     /// <summary>Assigned software not sent for installation at the last check-in because automatic changes are blocked.</summary>
     public List<string> WithheldInstalls { get; set; } = new();
+    /// <summary>Features the agent reported at its last check-in (e.g. "actions-2" = understands Recheck/Remediate).</summary>
+    public List<string> Capabilities { get; set; } = new();
+    /// <summary>Run mode chosen on the server (null = not set: the agent's own choice or System), when, and whether locked.</summary>
+    public Protocol.AgentRunMode? RunMode { get; set; }
+    public DateTimeOffset? RunModeSetAt { get; set; }
+    public bool RunModeLocked { get; set; }
+    /// <summary>Run mode the agent reported, and where it was set ("server", "workstation", "default").</summary>
+    public Protocol.AgentRunMode? ReportedRunMode { get; set; }
+    public string? RunModeSource { get; set; }
+    /// <summary>Problems the agent reported (health check), and the latest diagnosed failures (one per cause).</summary>
+    public List<Protocol.AgentProblem> Health { get; set; } = new();
+    public List<Protocol.AgentProblem> Problems { get; set; } = new();
+    public bool Supports(string capability) => Capabilities.Contains(capability);
 
     /// <summary>Policy or folder this computer sits in (null = Unassigned).</summary>
     public string? PolicyNodeId { get; set; }

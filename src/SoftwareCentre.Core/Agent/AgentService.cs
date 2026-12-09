@@ -16,7 +16,7 @@ namespace SoftwareCentre.Core.Agent;
 ///  • installs missing software, keeps managed software up to date, reports results and inventory
 ///  • serves the local named pipe used by the tray icon and the Software Centre UI for self-service requests
 /// </summary>
-public sealed class AgentService
+public sealed partial class AgentService
 {
     AgentConfig _cfg = AgentConfig.Load();
     HttpClient? _http;
@@ -264,8 +264,12 @@ public sealed class AgentService
             ChocolateyAvailable = PackageManager.Chocolatey.IsAvailable,
             Busy = _status.Busy,
             Activity = _status.Busy ? _status.CurrentActivity : null,
-            Capabilities = new List<string> { "restrictions-1" },
+            Capabilities = new List<string> { "restrictions-1", "actions-2", "runmode-1", "health-1" },
             RestrictionAck = _appliedRestrictions,
+            RunMode = _cfg.EffectiveRunMode().Mode,
+            RunModeSource = _cfg.EffectiveRunMode().Source,
+            LocalRunModeAt = _cfg.LocalRunModeAt,
+            Health = HealthList(),
         }, Json.Options, ct);
 
         if (resp.StatusCode == System.Net.HttpStatusCode.Unauthorized)
@@ -304,6 +308,7 @@ public sealed class AgentService
         if (ci.Restrictions?.Version != _appliedRestrictions && ci.Restrictions != null && ci.Restrictions.Reasons.Count > 0)
             AuditLog.Warn("Agent", $"Deployment restrictions from the server: {string.Join("; ", ci.Restrictions.Reasons)}.");
         _appliedRestrictions = ci.Restrictions?.Version;
+        ApplyServerRunMode(ci);
         _status.ServerReachable = true;
         _status.LastError = null;
         _status.Desired = ci.Desired;
@@ -431,6 +436,8 @@ public sealed class AgentService
             {
                 ActionId = actionId, Source = job.Source, Id = job.Id, Name = job.Name, Action = job.Action,
                 Success = r.Success, ExitCode = r.ExitCode, Message = r.Message, Trigger = trigger,
+                Cause = r.Success ? null : r.Cause ?? Troubleshooter.Diagnose(job.Source, r.ExitCode, r.Message).Code.ToString(),
+                Remediation = r.Remediation, RanAs = r.RanAs,
             });
         }
     }
@@ -509,6 +516,23 @@ public sealed class AgentService
                 case AgentActionType.VerifyPolicy:
                     await VerifyPolicyAsync(ct);
                     break;
+                case AgentActionType.Recheck:
+                    // An administrator asked to re-apply the policy now: forget failure back-off, check winget, then
+                    // install anything missing below (as a manual deployment: emergency suspensions still apply).
+                    AuditLog.Info("Agent", $"Recheck requested ({action.Trigger}): re-applying the policy.");
+                    _failures.Clear();
+                    _recheck = true;
+                    _lastHealthCheck = DateTimeOffset.MinValue;
+                    _lastInventory = DateTimeOffset.MinValue;
+                    break;
+                case AgentActionType.Remediate when action.Fix != null:
+                    await RemediateAsync(action, ct);
+                    break;
+                case AgentActionType.SetRunMode when action.RunMode != null:
+                    _cfg.ServerRunMode = action.RunMode;
+                    _cfg.ServerRunModeAt = DateTimeOffset.Now;
+                    _cfg.Save();
+                    break;
                 case AgentActionType.AdoptManaged when action.Item != null:
                     // The administrator ticked "managed" in this computer's inventory: raise a request so it goes through Review.
                     await SelfServiceAsync(new SelfServiceRequest
@@ -547,19 +571,28 @@ public sealed class AgentService
             }
         }
 
+        // Is winget working as SYSTEM? Finds (and where safe fixes) problems that would fail every job.
+        await CheckHealthAsync(ct);
+
         // 2. Reconcile desired state: install anything assigned that is not yet managed here.
+        //    A Recheck from the console is an administrator's request: it isn't held by Audit Only / automatic
+        //    restrictions, only by emergency suspensions (manual changes blocked).
         var managed = ManagedPackageStore.Machine.Load().Select(m => m.Key).ToHashSet();
         var restrictions = _last.Restrictions;
-        var noAutomatic = AuthorisationExpired() || restrictions?.AutomaticChangesBlocked == true;
+        var recheck = _recheck;
+        _recheck = false;
+        var noAutomatic = recheck
+            ? restrictions?.ManualChangesBlocked == true
+            : AuthorisationExpired() || restrictions?.AutomaticChangesBlocked == true;
         foreach (var item in desired.Where(d => !managed.Contains(d.Key) && !noAutomatic && restrictions?.SuspendedApps.Contains(d.Key, StringComparer.OrdinalIgnoreCase) != true))
         {
             ct.ThrowIfCancellationRequested();
             if (_failures.TryGetValue(item.Key, out var f) && DateTimeOffset.Now - f.Last < TimeSpan.FromHours(Math.Min(24, f.Count)))
                 continue;
-            var job = new PackageJob { Action = PackageAction.Install, Source = item.Source, Id = item.Id, Name = item.DisplayName, Scope = InstallScope.Machine, Version = item.Version, Origin = "Assignment" };
+            var job = new PackageJob { Action = PackageAction.Install, Source = item.Source, Id = item.Id, Name = item.DisplayName, Scope = InstallScope.Machine, Version = item.Version, Origin = recheck ? "Recheck" : "Assignment" };
             _status.CurrentActivity = job.Describe();
             var r = await RunJobAsync(job, ct);
-            Record(job, r, "Assignment");
+            Record(job, r, recheck ? "Recheck" : "Assignment");
             if (r.Success) _failures.Remove(item.Key);
             else _failures[item.Key] = (f.Count + 1, DateTimeOffset.Now);
             await FlushResultsAsync(ct);
@@ -600,6 +633,10 @@ public sealed class AgentService
             {
                 var results = await AutoUpdater.UpdateManagedAsync(machine: true, origin: "Auto-update", skip: skip, ct: ct,
                     skipIf: u => IsExcluded(u.Key, u.AvailableVersion), beforeEach: BeforeEach);
+                // Updates that failed as SYSTEM go through the same troubleshooting (fixes, Hybrid retry) as installs.
+                for (var i = 0; i < results.Count; i++)
+                    if (!results[i].Success && results[i].Job.Source == PackageSource.Winget)
+                        results[i] = await TroubleshootAsync(results[i].Job, results[i], ct);
                 foreach (var r in results)
                 {
                     Record(r.Job, r, "Auto-update");
@@ -944,8 +981,23 @@ public sealed class AgentService
     // ------------------------------------------------------------------ server repository
 
     /// <summary>Runs a job, installing winget packages from the server's local repository when the policy says so.</summary>
+    /// <summary>Runs a job in the computer's run mode; if it fails, works out why, fixes what it safely can and retries.</summary>
     async Task<JobResult> RunJobAsync(PackageJob job, CancellationToken ct)
     {
+        var r = await RunJobOnceAsync(job, ct);
+        return r.Success ? r : await TroubleshootAsync(job, r, ct);
+    }
+
+    async Task<JobResult> RunJobOnceAsync(PackageJob job, CancellationToken ct, bool? userSession = null)
+    {
+        var inUserSession = job.Source == PackageSource.Winget && (userSession ?? _cfg.EffectiveRunMode().Mode == AgentRunMode.UserSession);
+        if (inUserSession)
+        {
+            // User session mode: winget runs as the signed-in user (cache and repository installs aren't used).
+            var u = await JobRunner.RunOneAsync(job, ct, inUserSession: true);
+            u.RanAs = "UserSession";
+            return u;
+        }
         var policy = _last?.Policy ?? new AgentPolicy();
         var viaCache = await TryCacheInstallAsync(job, ct);
         if (viaCache != null) return viaCache;
@@ -961,7 +1013,9 @@ public sealed class AgentService
             }
             AuditLog.Info(job.Action.ToString(), $"{job.Name} is not in the server repository; installing from the internet.");
         }
-        return await JobRunner.RunOneAsync(job, ct);
+        var sys = await JobRunner.RunOneAsync(job, ct);
+        sys.RanAs = "System";
+        return sys;
     }
 
     async Task<JobResult?> TryRepositoryInstallAsync(PackageJob job, CancellationToken ct)
@@ -1112,6 +1166,20 @@ public sealed class AgentService
                 AuditLog.Info("Agent", $"{pipeUser ?? "A user"} answered an update prompt: {req.Answer}.");
                 return new PipeResponse { Status = Snapshot() };
 
+            case "runmode" when req.RunMode != null:
+                if (!req.CallerIsAdmin)
+                    return new PipeResponse { Ok = false, Error = "Changing the run mode needs an administrator (run Software Centre as administrator).", Status = Snapshot() };
+                if (_cfg.RunModeLocked)
+                    return new PipeResponse { Ok = false, Error = "The run mode is locked by the management server. Ask your administrator to change it on the Computers page.", Status = Snapshot() };
+                _cfg.LocalRunMode = req.RunMode;
+                _cfg.LocalRunModeAt = DateTimeOffset.Now;
+                _cfg.Save();
+                AuditLog.Info("Agent", $"{pipeUser ?? "An administrator"} set the agent run mode to {req.RunMode} on this computer.");
+                _failures.Clear();
+                _checkInSignal.Release();
+                _workSignal.Release();
+                return new PipeResponse { Status = Snapshot() };
+
             default:
                 return new PipeResponse { Status = Snapshot() };
         }
@@ -1123,6 +1191,9 @@ public sealed class AgentService
         _status.ServerUrl = _cfg.ServerUrl;
         _status.Thumbprint = _cfg.Thumbprint;
         _status.KnownEndpoints = _cfg.KnownEndpoints.ToList();
+        (_status.RunMode, _status.RunModeSource) = _cfg.EffectiveRunMode();
+        _status.RunModeLocked = _cfg.RunModeLocked;
+        _status.Health = HealthList();
         return _status;
     }
 

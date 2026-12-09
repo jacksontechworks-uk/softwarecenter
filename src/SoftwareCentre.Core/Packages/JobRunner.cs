@@ -44,7 +44,8 @@ public static class JobRunner
     }
 
     /// <summary>Runs one job in this process and records it in the managed store.</summary>
-    public static async Task<JobResult> RunOneAsync(PackageJob job, CancellationToken ct = default)
+    /// <param name="inUserSession">Run winget in the signed-in user's session (agent User session / Hybrid run modes).</param>
+    public static async Task<JobResult> RunOneAsync(PackageJob job, CancellationToken ct = default, bool inUserSession = false)
     {
         var provider = PackageManager.Get(job.Source);
         var label = string.IsNullOrWhiteSpace(job.Name) ? job.Id : job.Name;
@@ -54,7 +55,11 @@ public static class JobRunner
         OperationResult r;
         try
         {
-            r = await provider.ExecuteAsync(job, line => AuditLog.Debug(category, $"[{label}] {line}"), ct);
+            if (inUserSession && provider is WingetProvider winget)
+                r = await winget.ExecuteInUserSessionAsync(job, line => AuditLog.Debug(category, $"[{label}] {line}"), ct)
+                    ?? new OperationResult(false, -1, "This computer is in User session mode and nobody is signed in, so it couldn't run. It will try again.");
+            else
+                r = await provider.ExecuteAsync(job, line => AuditLog.Debug(category, $"[{label}] {line}"), ct);
         }
         catch (Exception ex)
         {

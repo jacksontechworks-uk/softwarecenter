@@ -381,6 +381,16 @@ public sealed partial class ServerStore
             client.ChocolateyAvailable = req.ChocolateyAvailable;
             client.Busy = req.Busy;
             client.Activity = req.Busy ? req.Activity : null;
+            client.Capabilities = req.Capabilities ?? new();
+            client.ReportedRunMode = req.RunMode;
+            client.RunModeSource = req.RunModeSource;
+            if (req.Health != null)
+            {
+                foreach (var p in req.Health.Where(p => !p.Fixed && client.Health.All(h => h.Code != p.Code || h.Fixed)))
+                    Notify?.Invoke(NotifyEvent.UpdateFailed, NotifySeverity.Error, $"{client.Name}: {p.Title}",
+                        $"{p.Detail}\nWhat to do: {Agent.Troubleshooter.Describe(Enum.TryParse<Agent.ProblemCode>(p.Code, out var pc) ? pc : Agent.ProblemCode.Unknown).WhatToDo}", client.Hostname);
+                client.Health = req.Health;
+            }
 
             if (client.AwaitingPolicyCode != null)
             {
@@ -402,7 +412,12 @@ public sealed partial class ServerStore
             if (client.Status == ClientStatus.Approved)
             {
                 resp.Desired = DesiredFor(client);
-                resp.Actions = client.PendingActions.ToList();
+                // Actions added in 1.0.9.1 only go to agents that understand them (older agents can't read them); the
+                // rest wait in the queue until the agent is updated.
+                resp.Actions = client.PendingActions.Where(a => a.Type is not (AgentActionType.Recheck or AgentActionType.Remediate or AgentActionType.SetRunMode) || client.Supports("actions-2")).ToList();
+                resp.RunMode = client.RunMode;
+                resp.RunModeSetAt = client.RunModeSetAt;
+                resp.RunModeLocked = client.RunModeLocked;
                 if (Authority != null) ApplyRestrictions(client, req, resp);
                 client.PendingActions.RemoveAll(a => resp.Actions.Any(x => x.Id == a.Id));
             }
@@ -423,7 +438,22 @@ public sealed partial class ServerStore
                 if (r.Name == "Restart" && r.Success)
                     Notify?.Invoke(NotifyEvent.Restart, NotifySeverity.Info, $"{client.Hostname}: restart scheduled", r.Message, client.Hostname);
                 else if (!r.Success)
-                    Notify?.Invoke(NotifyEvent.UpdateFailed, NotifySeverity.Error, $"{client.Hostname}: {r.Action.ToString().ToLowerInvariant()} of {r.Name} failed", r.Message, client.Hostname);
+                {
+                    // Why it failed (from the agent, or worked out here for older agents) and what to do about it.
+                    var d = r.Cause != null && Enum.TryParse<Agent.ProblemCode>(r.Cause, out var code) && code != Agent.ProblemCode.Unknown
+                        ? Agent.Troubleshooter.Describe(code) : Agent.Troubleshooter.Diagnose(r.Source, r.ExitCode, r.Message);
+                    r.Cause = d.Code.ToString();
+                    RecordProblem(client, d, r);
+                    var item = new NotificationItem
+                    {
+                        Event = NotifyEvent.UpdateFailed, Severity = NotifySeverity.Error, Computer = client.Hostname,
+                        Title = $"{client.Name}: {r.Action.ToString().ToLowerInvariant()} of {r.Name} failed — {d.Title}",
+                        Body = $"{r.Message}\nWhy: {d.Why}\nWhat to do: {d.WhatToDo}{(r.Remediation != null ? $"\nAlready tried: {r.Remediation}." : "")}",
+                        ClientId = client.Id, Source = r.Source, PackageId = r.Id, PackageName = r.Name, Action = r.Action, Cause = d.Code.ToString(), Fix = d.Fix.ToString(),
+                    };
+                    if (NotifyItem != null) NotifyItem(item);
+                    else Notify?.Invoke(item.Event, item.Severity, item.Title, item.Body, item.Computer);
+                }
             }
             if (client.History.Count > 300) client.History.RemoveRange(300, client.History.Count - 300);
             client.LastSeen = DateTimeOffset.Now;

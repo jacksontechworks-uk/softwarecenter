@@ -102,6 +102,7 @@ public sealed partial class ServerHost : IAsyncDisposable
         try { _selfSha = Updates.AppUpdater.Sha256(AppPaths.ExePath); } catch { }
         Hub = new NotificationHub(() => Store.NotificationSettings, Store.AddNotification, Store.MarkNotificationSent);
         Store.Notify = (ev, sev, title, body, computer) => Hub.Raise(ev, sev, title, body, computer);
+        Store.NotifyItem = item => Hub.Raise(item);
         // The task registry (Tasks bar / Activity log) is shared by the server's own work and work on computers.
         LinuxMgr = new Linux.LinuxManager(Store, Hub, () => _proxyPort);
         Linux.LinuxOperations.Current = LinuxMgr.Ops;
@@ -474,6 +475,7 @@ public sealed partial class ServerHost : IAsyncDisposable
         IResult Admin(HttpRequest http, Func<IResult> f) => IsAdmin(http) ? f() : Results.Unauthorized();
         IResult OkOr404(bool ok) => ok ? Results.Ok() : Results.NotFound();
         MapCompliance(app, s, IsAdmin, By);
+        MapTroubleshooting(app, s, IsAdmin, By);
 
         // ---------------- Linux computers (agentless, over SSH)
         app.MapGet("/api/admin/linux/activity", (HttpRequest h) => Admin(h, () => Results.Ok(LinuxMgr!.Activity.ToDictionary(k => k.Key, k => k.Value))));

@@ -8,7 +8,34 @@ namespace SoftwareCentre.Core.Protocol;
 public enum ClientStatus { PreStaged, Pending, Approved, Rejected }
 public enum SelfServiceMode { RequireApproval, InstallThenReview }
 public enum ReviewStatus { Pending, Approved, Rejected }
-public enum AgentActionType { Install, Upgrade, Uninstall, Inventory, UpdateAll, CheckIn, UpdateAgent, VerifyPolicy, AdoptManaged }
+public enum AgentActionType
+{
+    Install, Upgrade, Uninstall, Inventory, UpdateAll, CheckIn, UpdateAgent, VerifyPolicy, AdoptManaged,
+    // 1.0.9.1 (sent only to agents reporting the "actions-2" capability; older agents can't read them):
+    /// <summary>Re-apply the policy now: forget failure back-off and install anything missing (an administrator's request).</summary>
+    Recheck,
+    /// <summary>Run a fix (<see cref="AgentAction.Fix"/>), e.g. install the Visual C++ runtime or repair winget.</summary>
+    Remediate,
+    /// <summary>Change the agent run mode (<see cref="AgentAction.RunMode"/>).</summary>
+    SetRunMode,
+}
+
+/// <summary>
+/// How the agent runs package managers. System: as the agent service (LocalSystem). UserSession: in the signed-in
+/// user's session (needs someone signed in). Hybrid: as SYSTEM first, then in the user's session if SYSTEM can't.
+/// </summary>
+public enum AgentRunMode { System, UserSession, Hybrid }
+
+/// <summary>A problem the agent found on its computer (e.g. winget can't start as SYSTEM), with any fix it applied.</summary>
+public sealed class AgentProblem
+{
+    public string Code { get; set; } = "";
+    public string Title { get; set; } = "";
+    public string? Detail { get; set; }
+    public DateTimeOffset At { get; set; } = DateTimeOffset.Now;
+    public bool Fixed { get; set; }
+    public string? Remediation { get; set; }
+}
 public enum AgentUpdateMode { Manual, Scheduled, Automatic }
 public enum SelfServiceDecision { PendingReview, InstallNow, AlreadyAssigned, Rejected, NotApproved }
 
@@ -183,6 +210,10 @@ public sealed class AgentAction
     public bool AllowDowngrade { get; set; }
     public string Trigger { get; set; } = "Admin";
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.Now;
+    /// <summary>For <see cref="AgentActionType.Remediate"/>: the fix to run (a <c>FixAction</c> name).</summary>
+    public string? Fix { get; set; }
+    /// <summary>For <see cref="AgentActionType.SetRunMode"/>.</summary>
+    public AgentRunMode? RunMode { get; set; }
 }
 
 public sealed class CheckInRequest
@@ -198,6 +229,13 @@ public sealed class CheckInRequest
     public List<string> Capabilities { get; set; } = new();
     /// <summary>Version of the deployment restrictions the agent applied from its previous check-in.</summary>
     public string? RestrictionAck { get; set; }
+    /// <summary>The run mode in effect, and where it was set ("server", "workstation" or "default").</summary>
+    public AgentRunMode? RunMode { get; set; }
+    public string? RunModeSource { get; set; }
+    /// <summary>When the mode was last changed on the workstation (so the newer of server and workstation wins).</summary>
+    public DateTimeOffset? LocalRunModeAt { get; set; }
+    /// <summary>Problems the agent found on this computer (current state; empty when healthy).</summary>
+    public List<AgentProblem>? Health { get; set; }
 }
 
 public sealed class CheckInResponse
@@ -225,6 +263,10 @@ public sealed class CheckInResponse
     public string? AwaitingPolicyCode { get; set; }
     /// <summary>Deployment restrictions from compliance and emergency suspensions (null from older servers).</summary>
     public DeploymentRestrictions? Restrictions { get; set; }
+    /// <summary>Run mode chosen on the server (null = not set there), when, and whether the workstation may change it.</summary>
+    public AgentRunMode? RunMode { get; set; }
+    public DateTimeOffset? RunModeSetAt { get; set; }
+    public bool RunModeLocked { get; set; }
 }
 
 /// <summary>
@@ -426,6 +468,12 @@ public sealed class DeploymentResult
     public string Message { get; set; } = "";
     public string Trigger { get; set; } = "Assignment";
     public DateTimeOffset Timestamp { get; set; } = DateTimeOffset.Now;
+    /// <summary>Why it failed (a <c>ProblemCode</c> name; set by 1.0.9.1+ agents, otherwise worked out by the server).</summary>
+    public string? Cause { get; set; }
+    /// <summary>What the agent did about it (e.g. "Installed the Visual C++ runtime and retried").</summary>
+    public string? Remediation { get; set; }
+    /// <summary>How it ran: "System" or "UserSession".</summary>
+    public string? RanAs { get; set; }
 }
 
 public sealed class ResultReport
@@ -457,6 +505,10 @@ public sealed class PipeRequest
     /// <summary>Answer to a user prompt shown by the tray: "now" or "later".</summary>
     public string? PromptId { get; set; }
     public string? Answer { get; set; }
+    /// <summary>For "runmode": the mode to use on this computer.</summary>
+    public AgentRunMode? RunMode { get; set; }
+    /// <summary>Set by the agent from the caller's token (never trusted from the request): an elevated administrator.</summary>
+    public bool CallerIsAdmin { get; set; }
 }
 
 public sealed class AgentStatus
@@ -487,6 +539,10 @@ public sealed class AgentStatus
     public List<SoftwareItem> Desired { get; set; } = new();
     public List<LocalRequest> Requests { get; set; } = new();
     public string? AgentVersion { get; set; }
+    public AgentRunMode RunMode { get; set; }
+    public string? RunModeSource { get; set; }
+    public bool RunModeLocked { get; set; }
+    public List<AgentProblem> Health { get; set; } = new();
 }
 
 public sealed class LocalRequest

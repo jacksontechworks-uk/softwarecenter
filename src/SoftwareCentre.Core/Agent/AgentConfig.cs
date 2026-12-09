@@ -24,6 +24,24 @@ public sealed class AgentConfig
     /// <summary>Addresses the server said it can be reached on (tried, with the same certificate pin, if the usual one fails).</summary>
     public List<string> KnownEndpoints { get; set; } = new();
 
+    // Run mode (1.0.9.1). Set on the server (Computers page) or on the workstation (by an administrator). The newer
+    // choice wins, unless the server has locked it.
+    public Protocol.AgentRunMode? LocalRunMode { get; set; }
+    public DateTimeOffset? LocalRunModeAt { get; set; }
+    public Protocol.AgentRunMode? ServerRunMode { get; set; }
+    public DateTimeOffset? ServerRunModeAt { get; set; }
+    public bool RunModeLocked { get; set; }
+
+    /// <summary>The run mode in effect and where it came from ("server", "workstation" or "default").</summary>
+    public (Protocol.AgentRunMode Mode, string Source) EffectiveRunMode()
+    {
+        if (ServerRunMode is { } locked && RunModeLocked) return (locked, "server");
+        if (LocalRunMode is { } local && (ServerRunMode == null || (LocalRunModeAt ?? DateTimeOffset.MinValue) >= (ServerRunModeAt ?? DateTimeOffset.MinValue)))
+            return (local, "workstation");
+        if (ServerRunMode is { } server) return (server, "server");
+        return (Protocol.AgentRunMode.System, "default");
+    }
+
     static string FilePath => Path.Combine(AppPaths.AgentData, "agent.json");
 
     public bool HasServer => !string.IsNullOrWhiteSpace(ServerUrl);

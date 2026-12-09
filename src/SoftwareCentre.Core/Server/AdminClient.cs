@@ -116,6 +116,15 @@ public sealed class AdminClient : IDisposable
     public Task<WindowsAccount> WindowsDeployAccountAsync(string profileId) => Get<WindowsAccount>($"api/admin/credentials/{Uri.EscapeDataString(profileId)}/windows");
     public Task EditLinuxHostDetailsAsync(string id, Linux.LinuxHostDetails d) => Send<object>(HttpMethod.Put, $"api/admin/linux/hosts/{Uri.EscapeDataString(id)}/details", d);
     public Task SetClientDetailsAsync(string id, ClientDetails d) => Send<object>(HttpMethod.Put, $"api/admin/clients/{Uri.EscapeDataString(id)}/details", d);
+    // ---------------- troubleshooting (1.0.9.1)
+    public async Task<List<string>> RecheckAsync(List<string> nodeIds, List<string> clientIds) =>
+        (await Send<LinesResponse>(HttpMethod.Post, "api/admin/recheck", new RecheckRequest { NodeIds = nodeIds, ClientIds = clientIds }))?.Lines ?? new();
+    public async Task<List<string>> FixAsync(List<string> clientIds, Agent.FixAction fix) =>
+        (await Send<LinesResponse>(HttpMethod.Post, "api/admin/clients/fix", new FixRequest { ClientIds = clientIds, Fix = fix }))?.Lines ?? new();
+    public Task SetRunModeAsync(List<string> clientIds, Protocol.AgentRunMode? mode, bool locked) =>
+        Post("api/admin/clients/runmode", new RunModeRequest { ClientIds = clientIds, Mode = mode, Locked = locked });
+    public Task RetryAsync(RetryRequest r) => Post("api/admin/clients/retry", r);
+
     // ---------------- compliance
     public Task<Compliance.ComplianceSnapshot> ComplianceAsync() => Get<Compliance.ComplianceSnapshot>("api/admin/compliance");
     public async Task<string> SaveCompliancePolicyAsync(ComplianceSaveRequest r) => (await Send<ComplianceIdResponse>(HttpMethod.Post, "api/admin/compliance/policies", r))!.Id;

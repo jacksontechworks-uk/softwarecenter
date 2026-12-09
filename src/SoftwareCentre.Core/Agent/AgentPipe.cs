@@ -76,6 +76,17 @@ public static class AgentPipe
                 string? user = null;
                 try { user = pipe.GetImpersonationUserName(); } catch { }
                 var req = Json.Deserialize<PipeRequest>(line) ?? new PipeRequest();
+                // Elevated administrator? Read from the caller's own token, never from the request.
+                req.CallerIsAdmin = false;
+                try
+                {
+                    pipe.RunAsClient(() =>
+                    {
+                        using var id = System.Security.Principal.WindowsIdentity.GetCurrent();
+                        req.CallerIsAdmin = new System.Security.Principal.WindowsPrincipal(id).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
+                    });
+                }
+                catch { }
                 PipeResponse resp;
                 try { resp = await handler(req, user); }
                 catch (Exception ex) { resp = new PipeResponse { Ok = false, Error = ex.Message }; }
