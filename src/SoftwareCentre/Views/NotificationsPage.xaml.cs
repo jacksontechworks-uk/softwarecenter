@@ -17,6 +17,33 @@ public partial class NotificationsPage : UserControl
         public string Body => N.Body;
         public string Computer => N.Computer ?? "";
         public string SentTo => N.SentTo ?? "";
+        Core.Agent.Diagnosis? D => N.Cause != null && Enum.TryParse<Core.Agent.ProblemCode>(N.Cause, out var c) ? Core.Agent.Troubleshooter.Describe(c) : null;
+        public string CauseText => D?.Title ?? "";
+        Core.Agent.FixAction FixAction => Enum.TryParse<Core.Agent.FixAction>(N.Fix, out var f) ? f : Core.Agent.FixAction.None;
+        public bool CanFix => N.ClientId != null && FixAction is not (Core.Agent.FixAction.None or Core.Agent.FixAction.Retry or Core.Agent.FixAction.RestartComputer);
+        public bool CanRetry => N.ClientId != null && N.PackageId != null;
+        public string FixLabel => "Fix it: " + Core.Agent.Troubleshooter.FixText(FixAction);
+        public Visibility FixVisibility => CanFix ? Visibility.Visible : Visibility.Collapsed;
+        public Visibility RetryVisibility => CanRetry ? Visibility.Visible : Visibility.Collapsed;
+        public Visibility ActionsVisibility => CanFix || CanRetry ? Visibility.Visible : Visibility.Collapsed;
+        public Core.Agent.FixAction Fix => FixAction;
+    }
+
+    static Row? RowOf(object sender) => (sender as FrameworkElement)?.DataContext as Row;
+
+    async void FixIt_Click(object sender, RoutedEventArgs e)
+    {
+        if (RowOf(sender) is { N.ClientId: { } id } row) await TroubleshootUi.FixAsync(new List<string> { id }, row.Fix);
+    }
+
+    async void Retry_Click(object sender, RoutedEventArgs e)
+    {
+        if (RowOf(sender) is { } row) await TroubleshootUi.RetryAsync(row.N);
+    }
+
+    void Troubleshoot_Click(object sender, RoutedEventArgs e)
+    {
+        if (RowOf(sender) is { N.ClientId: { } id }) TroubleshootUi.Open(id);
     }
 
     public NotificationsPage()

@@ -450,6 +450,8 @@ public partial class PoliciesPage : UserControl, IPage
             {
                 case TreeKind.Folder:
                 case TreeKind.Policy:
+                    Item("Recheck now", () => _ = RecheckNodeAsync(vm.Id));
+                    menu.Items.Add(new Separator());
                     Item("New policy here", () => CreateNode(vm.Id, PolicyNodeKind.Policy));
                     Item("New sub-folder here", () => CreateNode(vm.Id, PolicyNodeKind.Folder));
                     menu.Items.Add(new Separator());
@@ -474,6 +476,9 @@ public partial class PoliciesPage : UserControl, IPage
                     Item("Remove from Software Centre", () => _ = RemoveLinuxAsync(vm.Id));
                     break;
                 case TreeKind.Computer:
+                    Item("Recheck now", () => _ = TroubleshootUi.RecheckAsync(new(), new List<string> { vm.Id }));
+                    Item("Troubleshoot…", () => TroubleshootUi.Open(vm.Id));
+                    menu.Items.Add(new Separator());
                     Item("Move to…", () => MoveComputers(new List<string> { vm.Id }));
                     Item("Verify policy", () => VerifyThis_Click(this, new RoutedEventArgs()));
                     Item("Reinstall agent…", () => Reinstall_Click(this, new RoutedEventArgs()));
@@ -487,6 +492,33 @@ public partial class PoliciesPage : UserControl, IPage
         menu.PlacementTarget = Tree;
         menu.IsOpen = true;
         e.Handled = true;
+    }
+
+    /// <summary>
+    /// "Recheck now" on a policy or folder: every computer in it, at any depth, re-applies its policy straight away —
+    /// failed installs are retried and anything newly added is installed (no need to re-add an app to kick it).
+    /// </summary>
+    async Task RecheckNodeAsync(string nodeId)
+    {
+        if (_changes > 0)
+        {
+            Ui.Info("Recheck", "Apply (or discard) your pending policy changes first, so the computers recheck against what you see here.");
+            return;
+        }
+        var node = Node(nodeId);
+        var count = _clients.Count(c => PolicyTree.Receives(_nodes, _placements.GetValueOrDefault(c.Id), nodeId) || IsAtOrUnder(_placements.GetValueOrDefault(c.Id), nodeId))
+                    + _linux.Count(h => IsAtOrUnder(_placements.GetValueOrDefault(h.Id), nodeId));
+        if (!Ui.Confirm("Recheck now", $"Re-apply "{node?.Name}" on its {count} computer(s) now? Failed installs are retried and anything missing is installed. " +
+                                       "It counts as a manual deployment: Compliance Policies in Audit Only don't hold it, emergency suspensions do.", "Recheck")) return;
+        await TroubleshootUi.RecheckAsync(new List<string> { nodeId }, new());
+    }
+
+    bool IsAtOrUnder(string? placement, string nodeId)
+    {
+        var guard = 0;
+        for (var cur = placement; cur != null && guard++ < 64; cur = Node(cur)?.ParentId)
+            if (cur == nodeId) return true;
+        return false;
     }
 
     // ------------------------------------------------------------------ drag & drop

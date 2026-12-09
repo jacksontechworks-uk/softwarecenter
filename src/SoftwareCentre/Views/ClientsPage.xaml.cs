@@ -57,6 +57,17 @@ public sealed class ClientRow
     /// <summary>Problems first when sorting by status.</summary>
     public int StatusRank => Tone switch { "danger" => 0, "warning" => 1, "accent" => 2, "neutral" => 3, _ => 4 };
     public string Ip => Lx?.Address ?? R.IpAddresses.FirstOrDefault() ?? "";
+    /// <summary>The most recent unresolved problem (health check or failed deployment), or "" when none.</summary>
+    public string ProblemText
+    {
+        get
+        {
+            if (Lx != null) return "";
+            var open = R.Health.Where(h => !h.Fixed).Concat(R.Problems.Where(p => p.At > DateTimeOffset.Now.AddDays(-7) && R.Health.All(h => h.Code != p.Code || h.Fixed))).OrderByDescending(p => p.At).ToList();
+            return open.Count == 0 ? "" : open.Count == 1 ? open[0].Title : $"{open[0].Title} (+{open.Count - 1})";
+        }
+    }
+    public string RunModeText => Lx != null ? "SSH" : TroubleshootUi.RunModeText(R.ReportedRunMode ?? R.RunMode ?? Core.Protocol.AgentRunMode.System) + (R.RunModeSource == "workstation" ? " (local)" : R.RunModeLocked ? " (locked)" : "");
     /// <summary>Compliance status from the Compliance Policy that assesses this computer ("—" when none does).</summary>
     public string ComplianceText => ComplianceContext.Endpoint(Id) is { } e
         ? ComplianceContext.StatusText(e.Status) + (e.Overdue > 0 ? $" ({e.Overdue})" : "")
@@ -446,6 +457,27 @@ public partial class ClientsPage : UserControl, IPage
 
     async void UpdateAll_Click(object sender, RoutedEventArgs e) => await QueueAsync(AgentActionType.UpdateAll);
     async void Inventory_Click(object sender, RoutedEventArgs e) => await QueueAsync(AgentActionType.Inventory);
+
+    async void Recheck_Click(object sender, RoutedEventArgs e)
+    {
+        var sel = RequireSelection();
+        if (sel.Count == 0) return;
+        await TroubleshootUi.RecheckAsync(new(), sel.Select(r => r.Id).ToList());
+    }
+
+    void Troubleshoot_Click(object sender, RoutedEventArgs e)
+    {
+        var sel = RequireSelection();
+        foreach (var r in sel.Where(r => !r.IsLinux).Take(5)) TroubleshootUi.Open(r.Id);
+        if (sel.Count > 0 && sel.All(r => r.IsLinux)) Ui.Info("Troubleshoot", "Linux computers show their task stages and output in the Tasks bar (Details and output on the computer).");
+    }
+
+    async void RunMode_Click(object sender, RoutedEventArgs e)
+    {
+        var sel = RequireSelection().Where(r => !r.IsLinux).Select(r => r.R).ToList();
+        if (sel.Count == 0) { Ui.Info("Agent run mode", "Select one or more Windows computers (Linux computers are managed over SSH)."); return; }
+        await TroubleshootUi.RunModeDialogAsync(sel);
+    }
 
     void ComplianceDetails_Click(object sender, RoutedEventArgs e)
     {

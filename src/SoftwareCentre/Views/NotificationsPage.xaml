@@ -41,12 +41,20 @@
                 </DataGridTemplateColumn>
                 <DataGridTextColumn Header="" Binding="{Binding Dot}" Width="22" />
                 <DataGridTextColumn Header="Notification" Binding="{Binding Title}" Width="*" />
+                <DataGridTextColumn Header="Why" Binding="{Binding CauseText}" Width="190" />
                 <DataGridTextColumn Header="Computer" Binding="{Binding Computer}" Width="170" />
                 <DataGridTextColumn Header="Sent to" Binding="{Binding SentTo}" Width="150" />
             </DataGrid.Columns>
             <DataGrid.RowDetailsTemplate>
                 <DataTemplate>
-                    <TextBox Text="{Binding Body, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" Margin="12,0,12,8" BorderThickness="0" Background="{DynamicResource SurfaceAltBrush}" />
+                    <StackPanel Margin="12,0,12,8">
+                        <TextBox Text="{Binding Body, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" BorderThickness="0" Background="{DynamicResource SurfaceAltBrush}" />
+                        <StackPanel Orientation="Horizontal" Margin="0,6,0,0" Visibility="{Binding ActionsVisibility}">
+                            <Button Content="{Binding FixLabel}" Click="FixIt_Click" Visibility="{Binding FixVisibility}" Style="{StaticResource PrimaryButton}" Margin="0,0,8,0" />
+                            <Button Content="Retry" Click="Retry_Click" Visibility="{Binding RetryVisibility}" Margin="0,0,8,0" ToolTip="Queue the same job again for this computer" />
+                            <Button Content="Troubleshoot computer…" Click="Troubleshoot_Click" Visibility="{Binding RetryVisibility}" />
+                        </StackPanel>
+                    </StackPanel>
                 </DataTemplate>
             </DataGrid.RowDetailsTemplate>
         </DataGrid>

@@ -54,6 +54,7 @@
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
                     <TextBlock Text="Computer" Style="{StaticResource Muted}" Margin="0,3" />
                     <TextBlock x:Name="HostText" Grid.Column="1" FontWeight="SemiBold" Margin="0,3" />
@@ -67,6 +68,12 @@
                     <TextBlock x:Name="CheckInText" Grid.Row="4" Grid.Column="1" Margin="0,3" />
                     <TextBlock Grid.Row="5" Text="Agent" Style="{StaticResource Muted}" Margin="0,3" />
                     <TextBlock x:Name="AgentText" Grid.Row="5" Grid.Column="1" Margin="0,3" />
+                    <TextBlock Grid.Row="6" Text="Run mode" Style="{StaticResource Muted}" Margin="0,3" />
+                    <StackPanel Grid.Row="6" Grid.Column="1" Orientation="Horizontal" Margin="0,1">
+                        <TextBlock x:Name="RunModeText" VerticalAlignment="Center" />
+                        <Button x:Name="RunModeButton" Content="Change…" Click="RunMode_Click" Margin="10,0,0,0" Padding="8,1"
+                                ToolTip="How the agent runs winget: as SYSTEM, in the signed-in user's session, or both (needs an administrator)" />
+                    </StackPanel>
                 </Grid>
             </Border>
 

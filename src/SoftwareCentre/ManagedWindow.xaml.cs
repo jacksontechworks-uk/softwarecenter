@@ -69,6 +69,9 @@ public partial class ManagedWindow : Window
         PolicyText.Text = s.PolicyPath ?? "Not yet placed in a policy";
         CheckInText.Text = s.LastCheckIn == null ? "never" : $"{Ui.Relative(s.LastCheckIn)} ({s.LastCheckIn.Value.LocalDateTime:HH:mm})";
         AgentText.Text = $"Version {s.AgentVersion} · running";
+        RunModeText.Text = $"{Views.TroubleshootUi.RunModeText(s.RunMode)}{(s.RunModeSource switch { "server" => s.RunModeLocked ? " (set by your administrator, locked)" : " (set by your administrator)", "workstation" => " (set on this computer)", _ => "" })}";
+        RunModeButton.IsEnabled = !s.RunModeLocked;
+        var problem = s.Health.FirstOrDefault(h => !h.Fixed);
 
         _last = s;
         if (s.IdentityMismatch) State("danger", "Server identity could not be verified, so this computer is not connecting. If the server was moved or re-installed, an administrator can enter its new details under Server details → Change server.");
@@ -78,6 +81,7 @@ public partial class ManagedWindow : Window
         else if (s.Status == ClientStatus.Pending) State("warning", "Joined. Waiting for the administrator to approve this computer.");
         else if (s.AwaitingPolicyCode != null) State("warning", $"Connected. Waiting for policy {s.AwaitingPolicyCode} to be imported on the server; nothing changes on this computer until then.");
         else if (s.Busy) State("warning", $"Installing software: {s.CurrentActivity}");
+        else if (problem != null) State("warning", $"{problem.Title}. {problem.Detail}");
         else State("success", "Connected. Software is up to date with your organisation's policy.");
 
         RequestButton.Visibility = s.Status == ClientStatus.Approved && s.AllowSelfService ? Visibility.Visible : Visibility.Collapsed;
@@ -110,6 +114,46 @@ public partial class ManagedWindow : Window
                 "Change server…").Note(string.Join("\n", lines));
         if (!form.ShowForm()) return;
         if (await Views.RoleSetup.ChangeServerAsync(this)) await RefreshAsync();
+    }
+
+    /// <summary>
+    /// Changes how the agent runs package managers on this computer. Needs an administrator: if this window isn't
+    /// elevated, a UAC prompt starts a small elevated helper that asks the agent. A server lock overrides it.
+    /// </summary>
+    async void RunMode_Click(object sender, RoutedEventArgs e)
+    {
+        var s = _last;
+        if (s == null) return;
+        var form = new Dialogs.FormDialog(this, "Agent run mode", "How the Software Centre agent runs winget on this computer. Your administrator can also set this from the server; the newer choice applies unless they've locked it.", "Change")
+            .Choice("mode", "Run mode", new[]
+            {
+                ("System — as the agent service (works with nobody signed in)", Core.Protocol.AgentRunMode.System),
+                ("Hybrid — as SYSTEM first, then in the signed-in user's session", Core.Protocol.AgentRunMode.Hybrid),
+                ("User session — always as the signed-in user (needs someone signed in)", Core.Protocol.AgentRunMode.UserSession),
+            }, s.RunMode, Views.TroubleshootUi.RunModeHelp);
+        if (!form.ShowForm()) return;
+        var mode = form.V<Core.Protocol.AgentRunMode>("mode");
+        string? error = null;
+        if (SystemInfo.IsElevated)
+        {
+            var resp = await AgentPipe.SendAsync(new PipeRequest { Type = "runmode", RunMode = mode });
+            error = resp == null ? "The agent service didn't answer." : resp.Ok ? null : resp.Error;
+        }
+        else
+        {
+            var p = SystemInfo.StartElevated($"--set-run-mode {mode}");
+            if (p == null) return;     // UAC prompt cancelled
+            await p.WaitForExitAsync();
+            error = p.ExitCode switch
+            {
+                0 => null,
+                1 => "The agent refused the change (the run mode may be locked by your administrator).",
+                _ => "The agent service didn't answer.",
+            };
+        }
+        if (error != null) Ui.Info("Agent run mode", error);
+        await Task.Delay(800);
+        await RefreshAsync();
     }
 
     async void CheckIn_Click(object sender, RoutedEventArgs e)

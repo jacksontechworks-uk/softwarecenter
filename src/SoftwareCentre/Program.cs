@@ -63,6 +63,14 @@ public static class Program
                 return JobRunner.RunElevatedHelperAsync(a.Value("--elevated-job")!, a.Value("--log")!, a.Value("--result")!).GetAwaiter().GetResult();
             }
 
+            if (a.Has("--set-run-mode"))
+            {
+                // Started elevated by the workstation window: ask the agent service to change its run mode.
+                if (!Enum.TryParse<Core.Protocol.AgentRunMode>(a.Value("--set-run-mode"), out var mode)) return 2;
+                var resp = Core.Agent.AgentPipe.SendAsync(new Core.Protocol.PipeRequest { Type = "runmode", RunMode = mode }).GetAwaiter().GetResult();
+                return resp == null ? 3 : resp.Ok ? 0 : 1;
+            }
+
             if (a.Has("--elevated-action"))
             {
                 var log = a.Value("--log");

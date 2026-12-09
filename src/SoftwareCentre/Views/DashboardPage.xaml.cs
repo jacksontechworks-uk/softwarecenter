@@ -95,6 +95,17 @@ public partial class DashboardPage : UserControl, IPage
         var lxReboot = s.LinuxHosts.Where(h => h.RebootRequired).ToList();
         if (lxReboot.Count > 0)
             attention.Add(new AttentionItem($"{lxReboot.Count} Linux computer(s) need a restart", string.Join(", ", lxReboot.Take(6).Select(h => h.Name)), "\uE756", B("WarningBrush"), () => OpenPolicyItem(lxReboot[0].Id)));
+        // Troubleshooting: problems that stop deployments on a computer (from its health check or failed jobs), with a fix.
+        foreach (var c in approved)
+        {
+            var open = c.Record.Health.Where(h => !h.Fixed).Concat(c.Record.Problems.Where(p => p.At > DateTimeOffset.Now.AddDays(-2) && Core.Agent.Troubleshooter.BlocksEverything(Enum.TryParse<Core.Agent.ProblemCode>(p.Code, out var pc) ? pc : Core.Agent.ProblemCode.Unknown)
+                                                                                    && c.Record.Health.All(h => h.Code != p.Code || h.Fixed))).FirstOrDefault();
+            if (open == null) continue;
+            var id = c.Id;
+            var d = Core.Agent.Troubleshooter.Describe(Enum.TryParse<Core.Agent.ProblemCode>(open.Code, out var code) ? code : Core.Agent.ProblemCode.Unknown);
+            attention.Add(new AttentionItem($"{c.Name}: {d.Title}", $"{d.Why} Click to troubleshoot (Fix it: {Core.Agent.Troubleshooter.FixText(d.Fix).ToLowerInvariant()}).", "\uE90F", B("DangerBrush"), () => TroubleshootUi.Open(id)));
+        }
+
         // Compliance: suspensions, paused rollouts, approvals and non-compliant computers.
         var cs = ComplianceContext.Snapshot;
         foreach (var x in ComplianceContext.ActiveSuspensions)

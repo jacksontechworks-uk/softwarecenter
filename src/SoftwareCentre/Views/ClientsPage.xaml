@@ -35,6 +35,10 @@
                 <Button x:Name="ActionsButton" Content="Actions ▾" Click="Actions_Click" Margin="8,0,0,0">
                     <Button.ContextMenu>
                         <ContextMenu>
+                            <MenuItem Header="Recheck now" Click="Recheck_Click" ToolTip="Re-apply the policy now: retry failed installs and install anything missing" />
+                            <MenuItem Header="Troubleshoot…" Click="Troubleshoot_Click" ToolTip="Why deployments failed on this computer, what's been fixed, and Fix it" />
+                            <MenuItem Header="Agent run mode…" Click="RunMode_Click" ToolTip="System, Hybrid or User session (how the agent runs winget)" />
+                            <Separator />
                             <MenuItem Header="Install software now…" Click="InstallNow_Click" />
                             <MenuItem Header="Uninstall software…" Click="Uninstall_Click" />
                             <MenuItem Header="Update all managed software now" Click="UpdateAll_Click" />
@@ -119,6 +123,8 @@
                 <DataGridTextColumn Header="Software" Binding="{Binding SoftwareText}" Width="75" />
                 <DataGridTextColumn Header="Verified" Binding="{Binding VerifiedText}" Width="80" />
                 <DataGridTextColumn Header="Compliance" Binding="{Binding ComplianceText}" Width="115" />
+                <DataGridTextColumn Header="Problems" Binding="{Binding ProblemText}" Width="170" />
+                <DataGridTextColumn Header="Run mode" Binding="{Binding RunModeText}" Width="110" />
             </DataGrid.Columns>
         </DataGrid>
 
