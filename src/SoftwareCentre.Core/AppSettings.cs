@@ -21,7 +21,13 @@ public sealed class AppSettings
     /// <summary>Dark colour scheme for the console and self-service windows.</summary>
     public bool DarkMode { get; set; }
     public bool IncludePreReleases { get; set; }
-    public string UpdateRepository { get; set; } = "jacksontechworks-uk/softwarecenter";
+    /// <summary>The GitHub repository updates come from (renamed to "softwarecentre" in December 2026; the old name is mapped).</summary>
+    public string UpdateRepository
+    {
+        get => _updateRepository;
+        set => _updateRepository = string.Equals(value?.Trim(), "jacksontechworks-uk/softwarecenter", StringComparison.OrdinalIgnoreCase) ? "jacksontechworks-uk/softwarecentre" : value?.Trim() ?? "";
+    }
+    string _updateRepository = "jacksontechworks-uk/softwarecentre";
     public string? SkippedVersion { get; set; }
     /// <summary>Optional NVD API key (raises the CVE lookup rate limit).</summary>
     public string? NvdApiKey { get; set; }

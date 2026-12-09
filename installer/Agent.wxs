@@ -24,7 +24,7 @@
 
     <Icon Id="AppIcon" SourceFile="$(var.IconPath)" />
     <Property Id="ARPPRODUCTICON" Value="AppIcon" />
-    <Property Id="ARPURLINFOABOUT" Value="https://github.com/jacksontechworks-uk/softwarecenter" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/jacksontechworks-uk/softwarecentre" />
 
     <Property Id="SERVERURL" Secure="yes" />
     <Property Id="THUMBPRINT" Secure="yes" />

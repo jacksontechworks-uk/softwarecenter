@@ -1,3 +1,65 @@
+## Software Centre 1.0.9.1
+
+Troubleshooting and automatic repair, Recheck and Retry, agent run modes, and a fix for folders under policies.
+
+### Fixed: folders under a policy
+- Dragging a folder under a policy, then computers into the folder, cut those computers off from the policy. The policy showed them as unassigned, and Linux computers lost their policy.
+  - **Cause:** the folder had been created at the top level, where there was nothing to inherit, so it wasn't set to inherit.
+- **Folders below a policy now only sort computers**, at any depth: their computers keep the policy above.
+  - This applies when you move a folder, when the server applies changes, and when policies are imported.
+  - Existing trees are **repaired automatically** when the server starts, and the repair is noted in the Activity log.
+  - "Don't inherit" can still be chosen for a folder that has its own policy inside.
+- A policy's **Computers in this policy** list now includes computers in folders below it, showing which folder each one is in.
+
+### Why did it fail? (troubleshooting)
+- **Every failed deployment is explained** with a cause, why it happened and what to do. Examples: Visual C++ runtime missing (`0xC0000135`), winget missing or broken, package not found, no applicable installer, hash mismatch, another installation running (1618), restart needed, no network, disk full, access denied, cancelled, blocked by policy, timed out.
+  - Older agents' results are explained too: the server works the cause out from the exit code and message.
+- **Where you see it:**
+  - **Notifications** has a *Why* column; selecting a notification shows the details with **Fix it**, **Retry** and **Troubleshoot computer…**.
+  - **Computers** has *Problems* and *Run mode* columns, plus **Actions → Troubleshoot…**, which lists each problem with what's already been tried.
+  - The Dashboard lists computers where deployments can't work.
+- **Automatic repair (1.0.9.1 agents):**
+  - Every hour, the agent checks that winget runs as SYSTEM.
+  - If the **Visual C++ runtime** is missing, it downloads Microsoft's redistributable, checks it's signed by Microsoft, installs it and **retries the job**.
+  - It can also repair App Installer or reset the winget source.
+  - Each fix is tried at most once every 6 hours, so a failing fix can't loop.
+  - What was done is reported back ("Already tried: …").
+- **Fix it** from the console runs the suggested fix on the computer. Older agents can't run fixes, so Fix it updates the agent first; once updated, it fixes the problem itself.
+
+### Recheck and Retry
+- **Recheck now**: right-click a policy or folder, or use **Computers → Actions → Recheck now**. Every computer in it, at any depth, re-applies its policy straight away:
+  - failed installs are retried and newly added apps installed, so there's no need to re-add an app to kick it;
+  - Linux computers are checked and their policy packages installed;
+  - progress shows in the Tasks bar.
+  - Recheck is an administrator's request, so it counts as a manual deployment: Audit Only doesn't hold it, emergency suspensions do.
+- **Retry** on a failed notification queues the same job again for that computer.
+
+### Agent run modes
+- Each Windows computer has a run mode for how the agent runs winget:
+  - **System** (default): as the agent service.
+  - **Hybrid**: as SYSTEM, then retried in the signed-in user's session if SYSTEM can't work.
+  - **User session**: always as the signed-in user.
+- **Where it's set:**
+  - on the server: **Computers → Actions → Agent run mode…**, or **Fix it**;
+  - on the computer: by an administrator, in its Software Centre window (*Run mode → Change…*, with a UAC prompt).
+- **Precedence:** the newer choice applies. The server can **lock** the mode, and the Computers page shows the mode in effect and where it was set.
+- **Trade-offs:**
+  - User session needs someone signed in (otherwise jobs wait and retry).
+  - Administrators' installs run with their full rights.
+  - Standard users get the package's default scope, so some apps install for that user only.
+  - User session mode doesn't use the update cache or the server repository.
+
+### Other
+- **Repository renamed:** the GitHub repository is now **jacksontechworks-uk/softwarecentre**. Update checks, links and the installer point to the new name, and existing settings that use the old name are mapped automatically.
+- **Tests:** 36 new automated tests (122 in total) cover folders under policies, failure diagnosis, Recheck, Retry and Fix it on old and new agents, run mode precedence and locking, and making sure new job types never reach agents that can't read them.
+
+### Known limitations
+- **Automatic updates of managed apps** still list available updates as SYSTEM. In Hybrid and User session modes, an update that fails as SYSTEM is retried in the user's session. But if winget can't run as SYSTEM at all, no updates are found until the Visual C++ runtime is fixed (which 1.0.9.1 agents do automatically).
+- **Downloads:** the Visual C++ runtime and App Installer repairs download from Microsoft (aka.ms and GitHub). Computers without internet access need them installed another way.
+- **Older agents:** Recheck queues installs for software they're missing, but they don't report health, can't run fixes, and ignore run modes until updated.
+- **Restarts:** "Restart needed first" can't be fixed from the console. Restart the computer, then Retry.
+- **Testing:** the console and the run modes were compiled and packaged by CI, but not run interactively before release. User session mode in particular needs testing on a real workstation.
+
 ## Software Centre 1.0.9
 
 Compliance management: Compliance Policies, deployment rings, simulation and emergency deployment controls. Also a Tasks bar for everything Software Centre is doing.

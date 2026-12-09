@@ -129,7 +129,7 @@ public static class LinuxPackageSearch
 
     static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(12) };
 
-    static LinuxPackageSearch() => Http.DefaultRequestHeaders.UserAgent.ParseAdd("SoftwareCentre (+https://github.com/jacksontechworks-uk/softwarecenter)");
+    static LinuxPackageSearch() => Http.DefaultRequestHeaders.UserAgent.ParseAdd("SoftwareCentre (+https://github.com/jacksontechworks-uk/softwarecentre)");
 
     public static async Task<(List<LinuxPackageHit> Hits, string Note)> OnlineAsync(RepoFamily family, string q, CancellationToken ct)
     {

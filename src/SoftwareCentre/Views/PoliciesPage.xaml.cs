@@ -508,7 +508,7 @@ public partial class PoliciesPage : UserControl, IPage
         var node = Node(nodeId);
         var count = _clients.Count(c => PolicyTree.Receives(_nodes, _placements.GetValueOrDefault(c.Id), nodeId) || IsAtOrUnder(_placements.GetValueOrDefault(c.Id), nodeId))
                     + _linux.Count(h => IsAtOrUnder(_placements.GetValueOrDefault(h.Id), nodeId));
-        if (!Ui.Confirm("Recheck now", $"Re-apply "{node?.Name}" on its {count} computer(s) now? Failed installs are retried and anything missing is installed. " +
+        if (!Ui.Confirm("Recheck now", $"Re-apply \"{node?.Name}\" on its {count} computer(s) now? Failed installs are retried and anything missing is installed. " +
                                        "It counts as a manual deployment: Compliance Policies in Audit Only don't hold it, emergency suspensions do.", "Recheck")) return;
         await TroubleshootUi.RecheckAsync(new List<string> { nodeId }, new());
     }

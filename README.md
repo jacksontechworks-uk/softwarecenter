@@ -25,7 +25,7 @@ One self-contained <code>SoftwareCentre.exe</code>, with no installer and no .NE
 
 ## Download
 
-Get the latest release from **[Releases](https://github.com/jacksontechworks-uk/softwarecenter/releases)**:
+Get the latest release from **[Releases](https://github.com/jacksontechworks-uk/softwarecentre/releases)**:
 
 | File | Use |
 |---|---|
@@ -40,6 +40,7 @@ Requires Windows 10 1809+, Windows 11, or Windows Server 2019+ (x64).
 **Policies (server)**
 - A tree of **policies** and **folders**, with drag and drop. Policies are **Windows** or **Linux**.
 - **Linux computers** managed over SSH (apt, dnf, zypper), with FreeIPA sign-in and import, staged tasks with their output in the Tasks bar, package-name search, and an optional apt package cache. See [Linux computers](#linux-computers).
+- **Troubleshooting**: failures explained with a cause and a fix, automatic repairs on 1.0.9.1 agents, **Recheck now** on policies and folders, and per-computer agent run modes. See [Troubleshooting, Recheck and agent run modes](#troubleshooting-recheck-and-agent-run-modes).
 - **Compliance Policies**: reusable deadlines, deployment rings, maintenance windows and failure protection, assigned to Operating Policies. They come with a simulation, Audit Only and Automatic Enforcement modes, exceptions, history and an **Emergency Stop**. See [Compliance Policies](#compliance-policies).
 - **Notifications** in the app, by email (SMTP) and ntfy. See [Notifications](#notifications). See [How policies and folders work](#how-policies-and-folders-work).
 - Approved self-service requests can be added to a policy, or to individual computers.
@@ -179,6 +180,40 @@ Running tasks have **Stop**. There are no percentages, because package managers 
 **Supported**: apt (Debian, Ubuntu), dnf / yum (Rocky, Alma, RHEL, Fedora) and zypper (openSUSE, SLES). Security-only updates use each package manager's security metadata. Held apps are kept at their version with apt-mark hold, dnf `--exclude` or zypper locks. Before updates and restarts, signed-in users are warned with `wall`.
 
 **Package cache**: optionally, the server acts as an **apt caching proxy** on a plain-HTTP port (default 8532, opened in the Windows Firewall). Only Linux computers you've added may use it. Packages are still verified by apt's signatures. Policies with *Use the package cache* ticked get `/etc/apt/apt.conf.d/90softwarecentre-proxy` pointing at the server. HTTPS sources still download directly, and dnf / zypper aren't cached yet.
+
+## Troubleshooting, Recheck and agent run modes
+
+**Why did it fail?** Every failed deployment gets a cause in plain English: why it happened and what to do. You'll see it in **Notifications** (the *Why* column; select one for details), under **Computers → Actions → Troubleshoot…**, and in the Dashboard's *Needs attention*. Causes include:
+- the Visual C++ runtime missing (winget `0xC0000135` when run as SYSTEM);
+- winget missing or broken, or a winget source problem;
+- package not found, or no installer for the computer;
+- a hash mismatch;
+- another installation running, or a restart needed first;
+- no network, disk full, access denied, cancelled, or blocked by policy.
+
+**Fixing it**:
+- **Agents 1.0.9.1+ fix problems themselves:**
+  - Every hour they check that winget can run as SYSTEM.
+  - If the Visual C++ runtime is missing, they download Microsoft's redistributable, check that it's signed by Microsoft, install it, and retry the job.
+  - They can also repair App Installer or reset the winget source.
+  - Each automatic fix is tried at most once every 6 hours.
+- **From the console:** **Fix it** runs the suggested fix, and **Retry** queues the failed job again.
+- **Older agents** can't run fixes, so Fix it updates the agent first.
+
+**Recheck now**: right-click a policy or folder in Policies (or **Computers → Actions → Recheck now**). Every computer in it, at any depth, re-applies its policy straight away: failed installs are retried and newly added apps are installed. Linux computers are checked and their policy packages installed. Recheck counts as a manual deployment: Audit Only doesn't hold it, but emergency suspensions do.
+
+**Agent run mode** (per Windows computer), which controls how the agent runs winget:
+- **System** (default): as the agent service. Works with nobody signed in.
+- **Hybrid**: as SYSTEM first. If that can't work (winget can't start, the installer needs a desktop…), the job is retried in the signed-in user's session.
+- **User session**: always in the signed-in user's session.
+  - It needs someone signed in; otherwise it waits and retries.
+  - For administrators it uses their full rights (no UAC prompt).
+  - For standard users the package's default scope is used, so some apps install for that user only. Installs from the update cache and the server repository aren't used in this mode.
+
+Where the run mode is set:
+- **On the server:** **Computers → Actions → Agent run mode…**, or **Fix it**.
+- **On the computer:** by an administrator, in its Software Centre window (*Run mode → Change…*, which asks for elevation).
+- **Precedence:** the newer choice applies. The server can **lock** it so it can't be changed on the computer. The Computers page shows the mode in effect and where it was set.
 
 ## Compliance Policies
 

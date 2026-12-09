@@ -681,5 +681,5 @@ public partial class SettingsPage : UserControl, IPage
         Process.Start(new ProcessStartInfo("explorer.exe", $"\"{AppPaths.Ensure(AppPaths.UserData)}\"") { UseShellExecute = true });
 
     void GitHub_Click(object sender, RoutedEventArgs e) =>
-        Process.Start(new ProcessStartInfo("https://github.com/jacksontechworks-uk/softwarecenter") { UseShellExecute = true });
+        Process.Start(new ProcessStartInfo("https://github.com/jacksontechworks-uk/softwarecentre") { UseShellExecute = true });
 }
