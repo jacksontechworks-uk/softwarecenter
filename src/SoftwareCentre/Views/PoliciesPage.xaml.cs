@@ -604,6 +604,8 @@ public partial class PoliciesPage : UserControl, IPage
         if (newParent != null) node.InheritFromPolicyId = null;          // only top-level folders pick a policy to inherit
         _nodes.Where(n => n.ParentId == null && n.InheritFromPolicyId == id && node.ParentId != null).ToList()
               .ForEach(n => n.InheritFromPolicyId = null);              // that policy is no longer top-level
+        // A folder moved under a policy sorts computers: they keep the policy above (unless it has policies of its own).
+        PolicyTree.ReattachFolders(_nodes);
         if (newParent != null) _expanded.Add(newParent);
         _selectedId = id;
         MarkChanged();
@@ -735,9 +737,11 @@ public partial class PoliciesPage : UserControl, IPage
         PolicyDeployButton.IsEnabled = deployable > 0;
         RenderPolicyUpdates(node, updates);
         RenderInherited(node);
-        var here = ComputersAt(node.Id);
+        // Computers placed in the policy and in folders below it (folders only sort them).
+        var here = ComputersIn(node.Id);
         PolicyComputers.ItemsSource = here;
-        PolicyComputersHeader.Text = $"Computers here ({here.Count})";
+        var below = here.Count(c => _placements.GetValueOrDefault(c.Id) != node.Id);
+        PolicyComputersHeader.Text = below > 0 ? $"Computers in this policy ({here.Count}, {below} in folders below)" : $"Computers in this policy ({here.Count})";
     }
 
     /// <summary>Updates found by agents (and by the server's scan) for the software in this policy, with their status.</summary>
@@ -868,6 +872,18 @@ public partial class PoliciesPage : UserControl, IPage
             .Concat(_linux.Where(h => _placements.GetValueOrDefault(h.Id) == nodeId).OrderBy(h => h.Name)
                 .Select(h => new ComputerLine(h.Id, $"{h.Name}   ·   {h.Code}   ·   Linux ({h.Os.PrettyName})"))).ToList();
 
+    /// <summary>Windows computers that get this (Windows) policy: placed in it, or in folders (at any depth) below it.</summary>
+    List<ComputerLine> ComputersIn(string policyId)
+    {
+        string Where(string id)
+        {
+            var placed = _placements.GetValueOrDefault(id);
+            return placed == null || placed == policyId ? "" : $"   ·   in {RelativePath(placed, policyId)}";
+        }
+        return _clients.Where(c => PolicyTree.Receives(_nodes, _placements.GetValueOrDefault(c.Id), policyId)).OrderBy(c => c.Name)
+            .Select(c => new ComputerLine(c.Id, $"{c.Name}   ·   {c.Record.Code}   ·   {c.StatusText}{Where(c.Id)}")).ToList();
+    }
+
     void ShowUnassigned()
     {
         UnassignedPanel.Visibility = Visibility.Visible;
@@ -991,6 +1007,14 @@ public partial class PoliciesPage : UserControl, IPage
     void FolderInherit_Click(object sender, RoutedEventArgs e)
     {
         if (SelectedNode is not { } node) return;
+        if (FolderInherit.IsChecked != true && !PolicyTree.HasPolicyInside(_nodes, node.Id))
+        {
+            // With no policy of its own inside, a folder that doesn't inherit leaves its computers with no policy at all.
+            FolderInherit.IsChecked = true;
+            Ui.Info("Folder inheritance", "This folder has no policy inside it, so its computers get their software from the policy above. " +
+                                          "To give them different software, add a policy inside the folder first, then you can turn inheritance off.");
+            return;
+        }
         node.InheritParent = FolderInherit.IsChecked == true;
         MarkChanged();
         BuildTree();

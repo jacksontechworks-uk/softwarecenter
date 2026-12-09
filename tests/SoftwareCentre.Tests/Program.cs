@@ -340,6 +340,65 @@ Section("Simulation is read-only and uses the production engine");
     Check(svc.Simulate(proposed, new() { "p1" }, "t").Rings[3].Warnings.Any(w => w.Contains("longer than the shortest deadline")), "ring delays longer than deadlines are flagged");
 }
 
+// ------------------------------------------------------------------ folders under policies (1.0.9.1 bug fix)
+
+Section("Folders under a policy keep their computers in that policy");
+{
+    // The reported case: a Linux policy with a computer, a folder created at the top level (nothing to inherit there),
+    // dragged under the policy, and the computer dragged into the folder.
+    var pl = Policy("pl", "Linux servers", linux: true);
+    var f = Folder("f", "Web");
+    f.InheritParent = false;
+    var host = new LinuxHost { Id = "h1", Name = "web01", PolicyNodeId = "pl", Os = new LinuxOsInfo { Family = PackageFamily.Dnf, PrettyName = "Rocky Linux 9" } };
+    var (store, _, dir) = Server(new ServerState { Policies = new() { pl, f }, LinuxHosts = new() { host } });
+    var tree = store.PoliciesSnapshot();
+    tree.First(n => n.Id == "f").ParentId = "pl";
+    var err = store.ApplyPolicyTree(new PolicyTreeUpdate { Nodes = tree, Placements = new() { ["h1"] = "f" } }, "tester");
+    var nodes = store.PoliciesSnapshot();
+    Check(err == null, "moving the folder under the policy and the computer into it is accepted");
+    Check(nodes.First(n => n.Id == "f").InheritParent, "the folder inherits the policy above it");
+    Check(PolicyTree.GoverningLinuxPolicy(nodes, "f")?.Id == "pl", "a Linux computer in the folder is still governed by the Linux policy");
+    Check(PolicyTree.Receives(nodes, "f", "pl"), "the policy counts the computer in its folder (not unassigned)");
+    Check(ComplianceEngine.Resolve(nodes, "f", true).OperatingPolicyId == "pl", "compliance resolves the same Operating Policy");
+
+    // Deeper: a sub-folder (also created elsewhere) inside that folder.
+    tree = store.PoliciesSnapshot();
+    var g = Folder("g", "Databases");
+    g.InheritParent = false;
+    g.ParentId = "f";
+    tree.Add(g);
+    store.ApplyPolicyTree(new PolicyTreeUpdate { Nodes = tree, Placements = new() { ["h1"] = "g" } }, "tester");
+    nodes = store.PoliciesSnapshot();
+    Check(PolicyTree.GoverningLinuxPolicy(nodes, "g")?.Id == "pl" && PolicyTree.Receives(nodes, "g", "pl"), "folders at any depth below the policy keep it");
+
+    // A folder with its own policy inside may deliberately not inherit: left alone.
+    tree = store.PoliciesSnapshot();
+    var own = Folder("o", "Lab");
+    own.InheritParent = false;
+    own.ParentId = "pl";
+    var inner = Policy("pi", "Lab servers", linux: true, parent: "o");
+    tree.Add(own);
+    tree.Add(inner);
+    store.ApplyPolicyTree(new PolicyTreeUpdate { Nodes = tree }, "tester");
+    Check(!store.PoliciesSnapshot().First(n => n.Id == "o").InheritParent, "a folder with its own policy inside keeps 'don't inherit'");
+
+    // Windows, and an empty policy (no software yet) still counts its computers.
+    var pw = Policy("pw", "Office");
+    var fw = Folder("fw", "Finance");
+    fw.InheritParent = false;
+    fw.ParentId = "pw";
+    PolicyTree.ReattachFolders(new List<PolicyNode> { pw, fw });
+    Check(fw.InheritParent && PolicyTree.Receives(new List<PolicyNode> { pw, fw }, "fw", "pw"), "Windows: a computer in a folder under an empty policy is in that policy");
+
+    // Already-broken trees are repaired when the server starts.
+    var broken = new ServerState { Policies = new() { Policy("p", "Servers", linux: true), Folder("b", "Sorted", "p") }, SchemaVersion = 3 };
+    broken.Policies[1].InheritParent = false;
+    var bdir = TempDir();
+    Json.WriteFile(Path.Combine(bdir, "state.json"), broken);
+    var repaired = new ServerStore(Path.Combine(bdir, "state.json")).PoliciesSnapshot();
+    Check(repaired.First(n => n.Id == "b").InheritParent, "a folder cut off from its policy is repaired at start-up");
+}
+
 // ------------------------------------------------------------------ the four independent states
 
 Section("Four independent states");

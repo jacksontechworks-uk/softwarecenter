@@ -37,6 +37,12 @@ public sealed partial class ServerStore
             _state.SchemaVersion = 3;
             changed = true;
         }
+        // 1.0.9.1: folders that were cut off from the policy above them (computers lost their policy).
+        if (PolicyTree.ReattachFolders(_state.Policies) is { Count: > 0 } reattached)
+        {
+            AuditLog.Warn("Policies", $"Folder(s) {string.Join(", ", reattached.Select(f => $"\"{f.Name}\""))} were set to inherit the policy above them again, so their computers keep that policy.");
+            changed = true;
+        }
         if (changed) Save();
         if (_state.Policies.Count == 0 && path == null) AutoImportPolicyFiles();
     }
@@ -793,6 +799,10 @@ public sealed partial class ServerStore
                     return isLinuxHost ? $"A Linux computer can't go in the Windows policy \"{t.Name}\"." : $"A Windows computer can't go in the Linux policy \"{t.Name}\".";
             }
 
+            // A folder dragged under a policy sorts computers; it mustn't cut them off from that policy.
+            foreach (var f in PolicyTree.ReattachFolders(nodes))
+                AuditLog.Info("Policies", $"Folder \"{f.Name}\" is under a policy and has no policy of its own inside, so it inherits the policy above (its computers keep that policy).");
+
             var nameError = PolicyTree.ValidateNames(nodes);
             if (nameError != null) return nameError;
             foreach (var n in nodes) n.Name = n.Name.Trim();
@@ -1167,6 +1177,7 @@ public sealed partial class ServerStore
                     }
                 }
                 _state.Policies.AddRange(imported);
+                PolicyTree.ReattachFolders(_state.Policies);
                 result.Policies++;
                 result.Folders += f.Folders.Count;
 

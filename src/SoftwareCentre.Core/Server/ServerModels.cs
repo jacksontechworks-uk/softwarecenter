@@ -295,8 +295,60 @@ public static class PolicyTree
     }
 
     /// <summary>The computers (placement node ids) that receive a given policy's software.</summary>
+    /// <summary>Does a computer placed at <paramref name="placementNodeId"/> get this policy (directly or through folders below it)?</summary>
     public static bool Receives(IReadOnlyList<PolicyNode> nodes, string? placementNodeId, string policyId) =>
-        EffectiveItems(nodes, placementNodeId).Any(e => e.FromNodeId == policyId) || placementNodeId == policyId;
+        placementNodeId == policyId || PolicyChain(nodes, placementNodeId).Contains(policyId);
+
+    /// <summary>Is there a policy anywhere inside this node (at any depth)?</summary>
+    public static bool HasPolicyInside(IReadOnlyList<PolicyNode> nodes, string nodeId)
+    {
+        var stack = new Stack<string>();
+        stack.Push(nodeId);
+        var seen = new HashSet<string>();
+        while (stack.Count > 0)
+        {
+            var id = stack.Pop();
+            if (!seen.Add(id)) continue;
+            foreach (var child in nodes.Where(n => n.ParentId == id))
+            {
+                if (child.IsPolicy) return true;
+                stack.Push(child.Id);
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Folders below a policy only sort computers: a folder under a policy that doesn't inherit it, and has no policy of
+    /// its own inside, would leave its computers with no policy at all. That happened when a folder was created at the
+    /// top level (where there is nothing to inherit) and then dragged under a policy. Such folders are set to inherit
+    /// again. Folders that contain their own policies keep their setting (not inheriting can be deliberate there).
+    /// Returns the folders changed.
+    /// </summary>
+    public static List<PolicyNode> ReattachFolders(IReadOnlyList<PolicyNode> nodes)
+    {
+        var changed = new List<PolicyNode>();
+        int Depth(PolicyNode n)
+        {
+            var d = 0;
+            for (var cur = n; cur.ParentId != null && d < 64; d++)
+            {
+                var parent = nodes.FirstOrDefault(x => x.Id == cur.ParentId);
+                if (parent == null) break;
+                cur = parent;
+            }
+            return d;
+        }
+        // Top-down, so a repaired parent lets its sub-folders see the policy above too.
+        foreach (var f in nodes.Where(n => n.IsFolder && n.ParentId != null).OrderBy(Depth))
+        {
+            if (f.InheritParent || HasPolicyInside(nodes, f.Id)) continue;
+            if (NearestPolicyAbove(nodes, new PolicyNode { ParentId = f.ParentId }) == null) continue;
+            f.InheritParent = true;
+            changed.Add(f);
+        }
+        return changed;
+    }
 
     /// <summary>
     /// Updates found on agents for software their policies deploy: one entry per policy and app, with the computers
